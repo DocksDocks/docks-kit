@@ -100,15 +100,20 @@ Do only the jobs that the request asks for:
 5. **Map the values.** Move each repeated or copied value to its domain owner
    and replace every use with an import, following the constant-map, data-owner,
    and test-data rules in [`references/value-mapping.md`](references/value-mapping.md).
-6. **Report.** End with one table row per change (`| Change | File | Reason |`),
-   then list uninstalled tools and open questions.
+6. **Report.** End with one table row per change (`| Change | File | Reason |`,
+   see the sample report in
+   [`references/value-mapping.md`](references/value-mapping.md#report)), then
+   list uninstalled tools and open questions.
 
 ## Find scattered values
 
 Run from the repository root (outside the omp bash tool, replace
 `skill://code-guardrails` with the skill folder path; see
 [`references/value-mapping.md`](references/value-mapping.md#find-scattered-values)
-for pathspec options, caveats, environment rules, and candidate triage):
+for pathspec options, caveats, environment rules, and candidate triage).
+Before you run the command, remove any shell function named `command`, and turn
+on a `command` builtin that `enable -n command` turned off: each one changes
+the start line:
 
 ```bash
 \command /usr/bin/env -u POSIXLY_CORRECT -u BASH_COMPAT -u BASH_XTRACEFD -u TMOUT \
@@ -121,14 +126,14 @@ A line starting with `scan failed` or a nonzero exit means the scan failed, not
 
 ## References
 
-| Topic or language | Reference |
+| Reference | Load when |
 |---|---|
-| Constant map, data owners, scattered-value scan command and triage, test data, gotchas | [`references/value-mapping.md`](references/value-mapping.md) |
-| TypeScript, JavaScript (oxlint, upstream anti-slop ruleset) | [`references/typescript.md`](references/typescript.md) |
-| Rust (clippy `[lints.clippy]` or `[workspace.lints.clippy]`) | [`references/rust.md`](references/rust.md) |
-| Swift (SwiftLint) | [`references/swift.md`](references/swift.md) |
-| Python (Ruff) | [`references/python.md`](references/python.md) |
-| Bash, sh (ShellCheck) | [`references/bash.md`](references/bash.md) |
+| [`references/value-mapping.md`](references/value-mapping.md) | On value-mapping jobs (steps 4-6) for the constant map, data owners, scattered-value scan options and triage, test data, gotchas, and sample report |
+| [`references/typescript.md`](references/typescript.md) | At steps 1-3 when the project uses TypeScript or JavaScript (oxlint, upstream anti-slop ruleset) |
+| [`references/rust.md`](references/rust.md) | At steps 1-3 when the project uses Rust (clippy `[lints.clippy]` or `[workspace.lints.clippy]`) |
+| [`references/swift.md`](references/swift.md) | At steps 1-3 when the project uses Swift (SwiftLint) |
+| [`references/python.md`](references/python.md) | At steps 1-3 when the project uses Python (Ruff) |
+| [`references/bash.md`](references/bash.md) | At steps 1-3 when the project uses Bash or sh (ShellCheck) |
 
 ## BAD / GOOD
 

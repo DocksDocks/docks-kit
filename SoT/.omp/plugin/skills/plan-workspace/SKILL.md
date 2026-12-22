@@ -99,12 +99,12 @@ GOOD: Preserve the file and use only the user's restated title and goal.
 
 ## References
 
-| Topic | Reference |
+| Reference | Load when |
 |---|---|
-| Legacy `CLAUDE.md` rules, Bootstrap/Migrate/Refresh steps, generated `## Plans` block, verification output rules | [`references/operations.md`](references/operations.md) |
-| `docs/PLAN.md` terminal-fence template | [`references/plan-md-template.md`](references/plan-md-template.md) |
-| Pull-request template, detection, and write gate | [`references/pull-request-template.md`](references/pull-request-template.md) |
-| Project `verify` skill template and recipes | [`references/verify-skill-template.md`](references/verify-skill-template.md) |
+| [`references/operations.md`](references/operations.md) | When running Bootstrap, Migrate, or Refresh, handling legacy `CLAUDE.md` files, writing the root `## Plans` block, or interpreting verification output |
+| [`references/plan-md-template.md`](references/plan-md-template.md) | On Bootstrap or Refresh when writing `docs/PLAN.md` |
+| [`references/pull-request-template.md`](references/pull-request-template.md) | On Bootstrap or Refresh when offering or writing `.github/pull_request_template.md` |
+| [`references/verify-skill-template.md`](references/verify-skill-template.md) | On Bootstrap or Refresh when offering, creating, or re-verifying `.agents/skills/verify/SKILL.md` |
 
 ## Report a problem with this skill
 

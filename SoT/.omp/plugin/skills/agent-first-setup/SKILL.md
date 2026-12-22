@@ -63,9 +63,11 @@ docks-kit agent-docs agent-first detect
 
 The first line is the repository root; run all later commands from there.
 Route `root AGENTS.md: missing`/`legacy:`/`legacy link:`/`personal:` to Step 1,
-`node:` to Step 2, `.claude` legacy lines to Step 2a, `verify skill:`/`verify unverified:`
-to Step 2b, and `pull-request template:` to Step 2c. Report every `ERROR` line
-(exit 2; not a missing item).
+`node:` to Step 2, `legacy skills`/`legacy agents`/`legacy settings`/
+`legacy other`/`not-a-symlink` to Step 2a, `verify skill:`/`verify unverified:`
+to Step 2b, and `pull-request template:` to Step 2c. Report every `ERROR` line:
+an error is not a missing item, exits with status 2 with its cause on stderr,
+and you must read every line printed on stdout and stderr.
 
 #### Path fields
 
@@ -129,13 +131,13 @@ GOOD: Report FINDING with fix owner (`context-tree refresh`).
 
 ## References
 
-| Topic | Reference |
+| Reference | Load when |
 |---|---|
-| Steps 1-4 procedures, accepted `FINDING` rules, C1-C10 report table, idempotency, trap table | [`references/steps-and-traps.md`](references/steps-and-traps.md) |
-| Root `AGENTS.md` template (Step 1) | [`references/agents-md-template.md`](references/agents-md-template.md) |
-| Claim classes and enforcement order (Step 1) | [`claim-gate.md`](skill://setup/references/claim-gate.md) |
-| Project `verify` skill template and recipes (Step 2b) | [`verify-skill-template.md`](skill://plan-workspace/references/verify-skill-template.md) |
-| Pull-request template and write gate (Step 2c) | [`pull-request-template.md`](skill://plan-workspace/references/pull-request-template.md) |
+| [`references/steps-and-traps.md`](references/steps-and-traps.md) | At Steps 1 to 4 for migration procedures, accepted `FINDING` rules, the C1-C10 report table, idempotency checks, and the trap table |
+| [`references/agents-md-template.md`](references/agents-md-template.md) | At Step 1 when drafting a missing root `AGENTS.md` after the legacy context gate clears |
+| [`claim-gate.md`](skill://setup/references/claim-gate.md) | At Step 1 before writing any claim into root `AGENTS.md` or migrating legacy `CLAUDE.md` sections |
+| [`verify-skill-template.md`](skill://plan-workspace/references/verify-skill-template.md) | At Step 2b when creating or re-verifying the project `verify` skill |
+| [`pull-request-template.md`](skill://plan-workspace/references/pull-request-template.md) | At Step 2c when Step 0 reports `pull-request template: none` |
 
 Companion skills: `context-tree` (Step 2), `setup` (full pass), `skill-maintenance` (C5/C6 in skills).
 omp docs: `context-files.md`, `skills.md`, `task-agent-discovery.md`.

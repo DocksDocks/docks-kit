@@ -51,11 +51,18 @@ line count.
 
 ## Workflow
 
+For an assessment-only request, establish the explanation surface (step 1) and
+report evidenced findings without editing, using the review output format in
+[`references/examples-and-review.md`](references/examples-and-review.md#assessment-only-review-output).
+Skip steps 2 to 4.
+
 1. **Establish the explanation surface.** Read target, callers, tests, and
    docs. Inventory observable behavior, state transitions and failure modes,
    guessing points in names or optional fields, comments/docs with unique
-   rationale, and tests acting as executable specs. Trace downstream call sites
-   and serialized forms before renaming any public symbol.
+   rationale, and tests acting as executable specs. Trace symbols before
+   renaming or moving them: for a public function or type, include downstream
+   call sites and serialized forms so a locally clearer rename never breaks a
+   wire or file format.
 2. **Improve in leverage order.** Apply the smallest useful level and stop once
    confusion is gone:
    1. Replace vague or overloaded names with domain vocabulary.
@@ -69,8 +76,9 @@ line count.
    6. Make tests narrate the contract via scenario names and exact outputs.
    7. Rewrite comments and docs only after code and tests expose what can move.
    Escalate structural smells (dead code, widespread duplication, multi-axis
-   files) to `refactor`, new public ID/union/serialized-state redesigns to
-   `type-safety-discipline`, and Seam abstractions to `solid`.
+   files) to `refactor`, and new public ID, newtype, tagged-union, or
+   serialized-state redesigns to `type-safety-discipline`. Use `solid` only
+   after its smell thresholds and Seam tests are met.
 3. **Keep comments that earn their place.** Retain ordering, security,
    compatibility, platform, and rejected-shortcut rationale; keep module
    lifecycle overviews near the owning module; delete syntax narration.
@@ -99,9 +107,9 @@ or shorter files. Full 6-step ladder in
 
 ## References
 
-| Topic | Reference |
+| Reference | Load when |
 |---|---|
-| Comment and Rust test examples, 8-row BAD/GOOD transformation table, assessment-only review template, verification ladder | [`references/examples-and-review.md`](references/examples-and-review.md) |
+| [`references/examples-and-review.md`](references/examples-and-review.md) | For an assessment-only report template, comment and Rust test examples, the 8-row BAD/GOOD transformation table, or the full 6-step verification ladder |
 
 ## Report a problem with this skill
 

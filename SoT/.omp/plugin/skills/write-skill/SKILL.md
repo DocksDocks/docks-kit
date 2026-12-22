@@ -52,15 +52,20 @@ metadata:
 
 # Skill Name
 
-<short framing paragraph>
+<short paragraph framing the problem this skill addresses>
 
 <constraint>
-<non-negotiable rule>
+<non-negotiable rule the agent must follow when this skill is active>
 </constraint>
 
 ## Quick BAD/GOOD or Decision Tree
+<concrete pattern matching the agent can do without reading paragraphs>
+
 ## When to Use / NOT to Use
+<crisp triggers + exclusions>
+
 ## References
+<links to references/ files, companion skills, official docs>
 ```
 
 ## Score and authoring loop
@@ -70,26 +75,34 @@ metadata:
 `cli/scripts/pluginContent/config.json`. Aim for 14+ on new skills.
 
 0. **Record gaps first.** Give 2-3 realistic prompts to a fresh agent without
-   the skill; record what it gets wrong or guesses. Target only those gaps.
+   the skill; record what it gets wrong or guesses. Target only those gaps, and
+   keep the prompts and outputs as the "without" arm of the baseline check.
 1. **Draft description.** Write 3 candidates; verify <=500 chars with
    `echo -n "$desc" | wc -m` (characters, not bytes).
 2. **Collision-check triggers.** Test 3 should-trigger and 3 near-miss prompts
    against the 2-3 closest sibling skills; route every near-miss via `Not for...`
    (see [`references/checks-and-patterns.md`](references/checks-and-patterns.md#near-miss-negatives-trigger-collision)).
 3. **Gate claims and draft body.** Run [`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md)
-   on planned claims: turn enforceable claims into checks or scripts; write
-   only judgment claims (80-310 lines, at least one `<constraint>`, BAD/GOOD
-   pair, table, and tagged fenced code block). For transforming skills that
-   move/split/rewrite files, follow [`references/data-preservation.md`](references/data-preservation.md).
-4. **Behavioral checks & fresh-instance QA.** Run baseline check, trigger
-   check, and fresh-reviewer QA per [`references/checks-and-patterns.md`](references/checks-and-patterns.md#behavioral-checks).
+   on planned claims: turn enforceable claims into checks or scripts; when most
+   planned claims restate code or are enforceable, do not write the skill.
+   Write only judgment claims (80-310 lines, at least one `<constraint>`,
+   BAD/GOOD pair, table, and tagged fenced code block). For transforming skills
+   that move, split, or rewrite files, follow
+   [`references/data-preservation.md`](references/data-preservation.md).
+4. **Behavioral checks and fresh-instance QA.** Run baseline check, trigger
+   check, and fresh-reviewer QA per
+   [`references/checks-and-patterns.md`](references/checks-and-patterns.md#behavioral-checks).
 5. **Score, structural, and docs checks.** Run `docks-kit skill score`,
    `docks-kit skill guard <skill-dir>` (`--strict` outside docks-kit),
    `bun run test:unit cli/test/unit/plugin/skills.test.ts` (in docks-kit), and
    the self-check in [`references/durable-anchors.md`](references/durable-anchors.md)
+   on the complete `SKILL.md` (frontmatter included) and on every reference,
    plus durable-doc checks A-D.
-6. **Full CI once.** In docks-kit, run `bun run check` once before commit. Stop
-   when behavioral checks pass; do not add boilerplate only for rubric points.
+6. **Targeted checks while iterating and full CI once.** In docks-kit, run
+   `bun run test:unit cli/test/unit/plugin` after each meaningful change, then
+   run `bun run check` once at the pre-commit gate (it must be green before
+   commit). Stop when behavioral checks pass; do not add boilerplate only for
+   rubric points.
 
 ## BAD / GOOD descriptions
 
@@ -108,11 +121,11 @@ description: "Use when running bun/pnpm/npm/yarn audit, pip-audit, cargo audit, 
 
 ## References
 
-| Topic | Reference |
+| Reference | Load when |
 |---|---|
-| Behavioral checks (baseline, trigger, assertions), fresh-instance QA, near-miss table, `references/`/`scripts/`/`assets/` rules, constraint discipline, degrees of freedom, durable-doc checks A-D, authoring traps, transforming skills | [`references/checks-and-patterns.md`](references/checks-and-patterns.md) |
-| Line-anchor rule, durable references, BAD/GOOD pairs, self-check | [`references/durable-anchors.md`](references/durable-anchors.md) |
-| Data-preservation pattern for skills that move, split, or rewrite files | [`references/data-preservation.md`](references/data-preservation.md) |
+| [`references/checks-and-patterns.md`](references/checks-and-patterns.md) | At steps 2-5 for behavioral checks (baseline, trigger, assertions), fresh-instance QA, near-miss table, `references/`/`scripts/`/`assets/` rules, constraint discipline, degrees of freedom, durable-doc checks A-D, authoring traps, and transforming skills |
+| [`references/durable-anchors.md`](references/durable-anchors.md) | At step 5 for the line-anchor rule, durable references, BAD/GOOD pairs, and the inline self-check |
+| [`references/data-preservation.md`](references/data-preservation.md) | At step 3 whenever authoring a transforming skill that moves, splits, or rewrites existing files |
 
 Step 0, baseline/trigger checks, stop condition, and assertion rules adapt
 Anthropic's `skill-creator` (Apache-2.0); see `THIRD_PARTY_NOTICES`.

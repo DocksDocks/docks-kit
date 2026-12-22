@@ -46,7 +46,7 @@ Load each reference at the point below. A change, and a new plan-only run that
 drafts no gated plan and holds no grant, read neither `contract-landing.md` nor
 `contract-grants.md`.
 
-| Reference | When to load |
+| Reference | Load when |
 |---|---|
 | [`references/plan-contract.md`](references/plan-contract.md) | Before phase 1: canonical record shapes, helper commands, review loop, pass rules, follow-ups |
 | [`references/contract-landing.md`](references/contract-landing.md) | Before confirming plan target, setting up a linked branch, or drafting a gated plan (a Goal with a closing reference, the contract's Disposition gate): in phase 2 for a gated plan, on resume, after compaction, in phase 5, at yolo/ultra-yolo start, and again before the landing PR after compaction |
@@ -102,15 +102,18 @@ succeeds with no unresolved advice.
 
 ### 4. Plan review
 
-Run the contract's review loop with `plan-reviewer` per
+Start each reviewer dispatch with
+`Dispatch: <host>/<owner>/<repo>#<n> <plan|code> round <k> <lens>; reason <reason>`
+and run the contract's review loop with `plan-reviewer` per
 [`references/review-dispatch.md`](references/review-dispatch.md). Never
 implement an unreviewed repaired plan; repair per practices Plan repairs
 (remove or narrow before adding). Apply the contract's Plan pass (grading notes
-via `plan-reviewer`'s Grade table). Plan-only runs stop at planned with no
-branch or PR. Done when: `show <n>` reports `plan=pass`, Plan pass verifies
-current evidence, any resume Follow-up issues filing check passed, and a gated
-plan's record comment (the contract's Disposition gate) follows the pass
-response.
+via `plan-reviewer`'s Grade table). A plan-only run stops after the pass, at
+planned. Report the issue and verdict. Do not create a branch or pull request,
+or implement, without a new instruction. Done when: `show <n>` reports
+`plan=pass`, Plan pass verifies current evidence, any resume Follow-up issues
+filing check passed, and a gated plan's record comment (the contract's
+Disposition gate) follows the pass response.
 
 ### 5. Implement
 
@@ -119,15 +122,16 @@ branch (the contract's Linked branch) before editing code. Mark steps
 in-flight, implement or delegate, run proof, then mark done. Honor the Effect
 confirmation gate; before blocking after file edits, run the contract's Work
 preservation. Follow practices Engineering standards, Red baseline, Commits,
-Checks that fail outside the goal, and Delegated work. Run end-to-end
-Acceptance rows through `.agents/skills/verify/SKILL.md` when covered (else
-directly), recording real results in Verification Results via export/edit
-(skipping the Disposition gate row until its section says). Review post-pass
-edits per the contract's Phases and review comments; once started, move new
-scope to child plans and act on split advice (the contract's Status, ownership,
-and frozen state). Every commit carries a `Verified:` trailer
-(`commit-discipline`, or `Verified: none - <reason>`). Done when: all pre-merge
-steps are done or skipped and Verification Results hold real acceptance results.
+Checks that fail outside the goal, and Delegated work. Run each end-to-end
+Acceptance row through `.agents/skills/verify/SKILL.md` when covered (else
+directly). Run all acceptance commands and record real results in Verification
+Results via export/edit (skipping the Disposition gate row until its section
+says). Review post-pass edits per the contract's Phases and review comments;
+once started, move new scope to child plans and act on split advice (the
+contract's Status, ownership, and frozen state). Every commit carries a
+`Verified:` trailer (`commit-discipline`, or `Verified: none - <reason>`). Done
+when: all pre-merge steps are done or skipped and Verification Results hold
+real acceptance results.
 
 ### 6. Code review
 
@@ -189,8 +193,9 @@ merge only on `Merge now`. No partial merge on v5 (only started v4 runs
 check before the first parent write, set its parent row done, and archive the
 parent when all children are terminal and `done` rows own every Goal outcome
 (the contract's Archive). Run the contract's Teardown (or exit without merge),
-report Kept resources, and run `self-improvement` if triggered. Render bodies
-only when asked; after writes, report header strip and changed lines.
+report Kept resources, and run `self-improvement` if triggered. Render the body
+only when the user names the plan and asks to see it; after writes, report the
+header strip and changed lines.
 
 Done when: `archive <n> --pr <pr>` prints `plan #<n> finished (closed by <pr-url>)`
 (and `archive <parent>` for the last child) with Kept resources reported, or

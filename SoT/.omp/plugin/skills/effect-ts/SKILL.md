@@ -57,8 +57,12 @@ Not for: React `useEffect` (`react-component-patterns`), generic lint rules
 3. **Write Effect 4 code** using the patterns below; confirm each export in
    `node_modules/effect/src/`.
 4. **Test** with `@effect/vitest`: see [`references/testing.md`](references/testing.md).
-5. **Run the checks**: run the gate (`effect-tsgo tsc --noEmit -p tsconfig.json`),
-   tests (`vitest run` or `bun --bun vitest run`), and the entry-file
+5. **Run the checks**: route the diagnostic gate by the TypeScript major
+   detected in step 1 (see [`references/lint-setup.md`](references/lint-setup.md#pick-the-package)):
+   on TypeScript 7, run `effect-tsgo tsc --noEmit -p tsconfig.json` (or
+   `effect-tsgo tsrs` under its conditions); on TypeScript 5 or 6, run
+   `tsc --noEmit` and `effect-language-service diagnostics --project tsconfig.json --strict`.
+   Then run tests (`vitest run` or `bun --bun vitest run`) and the entry-file
    `Effect.run*` check through a package script, `pnpm exec`, or
    `bun x --no-install` (never bare `bun x` or `npx`). See
    [`references/patterns-and-gotchas.md`](references/patterns-and-gotchas.md#checks-and-entry-file-script)
@@ -73,12 +77,12 @@ or a section of the shipped `AGENTS.md`.
 
 | Need | Effect 4 pattern | Read more |
 |---|---|---|
-| Service with dependencies | `class X extends Context.Service<X, {...}>()("app/X")` with `static readonly layer = Layer.effect(X, Effect.gen(...))`. Write methods with `Effect.fn("X.method")`, return `X.of({...})` | `01_effect/03_services`; "Writing Effect services" |
+| Service with dependencies | `class X extends Context.Service<X, {...}>()("app/X")` with `static readonly layer = Layer.effect(X, Effect.gen(...))`. Get dependencies inside the layer. Write methods with `Effect.fn("X.method")`, return `X.of({...})` | `01_effect/03_services`; "Writing Effect services" |
 | Reusable traced function | `Effect.fn("name")(function*() {...}, ...combinators)`. Pass combinators as extra args (no `.pipe` on `Effect.fn`). Use `Effect.fnUntraced` on hot paths | "Using Effect.fn and Effect.fnUntraced" |
 | Typed error | `Schema.TaggedError` or `Data.TaggedError`. Fail with `return yield* new MyError({...})`. Recover with `Effect.catchTag` / `Effect.catchTags` | `01_effect/04_errors`; "Error handling" |
 | Rejectable promise | `Effect.tryPromise({ try, catch })` with a typed error. Never `Effect.promise` (turns rejections into defects) | `01_effect/01_basics` |
 | Untrusted input | Decode with `Schema` (`Schema.decodeUnknownEffect`); use `Predicate` instead of custom `isString`/`isRecord` | `01_effect/02_schema`; `10_predicate` |
-| Time, logs, randomness | `Clock` / `DateTime`, `Effect.log`, `Random` or `SecureRandom` from `effect/crypto` | `07_datetime`; `08_observability` |
+| Time, logs, randomness | `Clock` and `DateTime`, not `Date.now()`. `Effect.log`, not `console.log`. `Random`, or `SecureRandom` from `effect/crypto` | `07_datetime`; `08_observability` |
 | HTTP calls | `HttpClient` from `effect/http`, not global `fetch` | `50_http-client` |
 | Running & layers | `BunRuntime.runMain` / `NodeRuntime.runMain` once in the entry file (`ManagedRuntime` for non-Effect hosts, `Layer.launch` for daemons). Compose with `Layer.provide` / `provideMerge` / `mergeAll` and provide once at entry | `01_effect/03_services`; `01_effect/06_running`; `04_integration` |
 
@@ -117,12 +121,12 @@ in [`references/patterns-and-gotchas.md`](references/patterns-and-gotchas.md#nam
 
 ## References
 
-| Topic | Reference |
+| Reference | Load when |
 |---|---|
-| Full BAD/GOOD example, removed Effect 3/beta rename table, check & entry-file scripts, gotchas, official sources | [`references/patterns-and-gotchas.md`](references/patterns-and-gotchas.md) |
-| Package pins, `tsconfig.json` plugin block, scripts, severities, unstable APIs, CI step, editor setup, `effect-tsgo` modes, support table check | [`references/lint-setup.md`](references/lint-setup.md) |
-| `@effect/vitest` install, helpers, test doubles as layers, failure assertions, minimal test | [`references/testing.md`](references/testing.md) |
-| Project `AGENTS.md` block for Effect, trusted sources, agent feedback loop | [`references/agents.md`](references/agents.md) |
+| [`references/patterns-and-gotchas.md`](references/patterns-and-gotchas.md) | At steps 3 and 5 for the full BAD/GOOD example, removed Effect 3/beta rename table, check and entry-file scripts, gotchas, and official sources |
+| [`references/lint-setup.md`](references/lint-setup.md) | At steps 5 and 6 for TS 5/6 vs TS 7 package selection, pins, `tsconfig.json` plugin block, scripts, severities, unstable APIs, CI step, editor setup, `effect-tsgo` modes, and support table check |
+| [`references/testing.md`](references/testing.md) | At step 4 when writing or setting up `@effect/vitest` tests, test-double layers, and failure assertions |
+| [`references/agents.md`](references/agents.md) | At step 6 when authoring a project `AGENTS.md` Effect block or trusted-source feedback rules |
 
 ## Report a problem with this skill
 

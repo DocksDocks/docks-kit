@@ -65,33 +65,64 @@ Do stages 1 to 6 in order, also in a text-only run. Every `gh` command names
 `gh repo view github.com/<owner>/<repo>`, or `gh api --hostname github.com`);
 never use `gh search issues` (its `--repo` flag takes no host).
 
-**Unsolicited reports** (triggered by `self-improvement` or a skill's Report
-section, not by a user request): do stages 1 and 2 without any `gh` call, draft
-stage 4 from local evidence treating every repository other than
-DocksDocks/docks-kit as private, show the draft, and ask once with
-`Search for a duplicate and prepare the report` vs `Skip`, stating exactly what
-the first option sends (search query with skill name + 2-3 words, reading
-matched issues/PRs, reading GitHub username, and later only approved text).
-Never look up releases or repo visibility in an unsolicited run; strip every
-other repo name in pre-filing scan 3. If unable to ask, use the draft-only
-route and state that no search ran. Security problems stay private without
-lookups unless the user asks.
+**Unsolicited reports** (when the user did not ask you to report, such as
+`self-improvement` or a skill's Report section): ask before the first request
+to GitHub. Do stages 1 and 2 without any `gh` call, draft stage 4 from local
+evidence treating the project and every other repository as private, show the
+draft, and ask one question with `Search for a duplicate and prepare the
+report` and `Skip`. State what the first option sends: a search of
+DocksDocks/docks-kit with the skill name and two or three words of the problem,
+a read of the matched issues and pull requests, a read of the user's GitHub
+account name, and later only the text that the user approves. Proceed to GitHub
+requests only if the user chooses `Search for a duplicate and prepare the
+report`; after they choose it, these are the only requests to GitHub: the
+commands of stage 3, the read of the account in stages 5 and 6, and the filing
+of the approved text. Never look up a release or repository visibility in an
+unsolicited run: every repository other than DocksDocks/docks-kit stays private
+to the end, and in pre-filing scan 3 remove every other repository name instead
+of looking it up. If unable to ask, use the draft-only route
+([`references/procedure-and-template.md`](references/procedure-and-template.md#without-gh-or-without-a-way-to-ask))
+and state that no search ran. Security problems keep their private route
+([`references/procedure-and-template.md`](references/procedure-and-template.md#security-problems))
+without the step-4 lookup unless the user asks.
 
 1. **Confirm defect.** Re-read the exact loaded copy; rule out environment and
-   agent deviation.
-2. **Identify exact text.** Collect `<plugin>:<skill>`, docks-kit version,
-   12-char `SKILL.md` SHA-256 digest, `omp --version`, and model from the
-   loaded copy (`unknown` if unreadable).
-3. **Search duplicates.** Search open/closed issues and open PRs using public
-   words only; route matches to a comment, update notice, or linked new issue.
-4. **Draft & redact.** Fill the template (one problem per issue, UTC times),
-   verify repo visibility via `gh repo view` (private unless every remote is on
-   `github.com` and prints `PUBLIC`), and run the pre-filing checklist & scans.
-5. **Get approval** (skip on draft-only route). Show target, exact title/body,
-   exact `gh` command, and active GitHub login, then end your turn.
-6. **File approved text.** Write unchanged title/body to `mktemp` files, rerun
-   redaction scans, confirm active login matches approval, file via
-   `--title "$(cat "$title")" --body-file "$body"`, and delete both temp files.
+   agent deviation (see
+   [`references/procedure-and-template.md`](references/procedure-and-template.md#stage-1-and-2-confirm-and-identify-the-loaded-copy)).
+2. **Identify exact text.** Using the commands in
+   [`references/procedure-and-template.md`](references/procedure-and-template.md#stage-1-and-2-confirm-and-identify-the-loaded-copy),
+   collect `<plugin>:<skill>`, docks-kit version, 12-char `SKILL.md` SHA-256
+   digest (and, when the offending instruction lives in an extracted reference
+   file under `references/`, that reference file's path relative to the plugin
+   root and its own 12-char SHA-256 digest), `omp --version`, and model from
+   the loaded copy (`unknown` if unreadable). Skip release lookups on an
+   unsolicited run.
+3. **Search duplicates** (on an unsolicited run, only after the user chooses
+   `Search for a duplicate and prepare the report`). Load the search commands
+   and routing table in
+   [`references/procedure-and-template.md`](references/procedure-and-template.md#stage-3-search-for-an-existing-report);
+   search open/closed issues and open PRs using public words only.
+4. **Draft and redact.** Load the template, visibility lookup, and pre-filing
+   checklist and redaction scans in
+   [`references/procedure-and-template.md`](references/procedure-and-template.md#template)
+   (and `#stage-4-decide-which-repositories-are-public` and
+   `#check-before-filing`). Fill every section (one problem per issue, UTC
+   times). On a user-requested run, verify repo visibility via `gh repo view`
+   (private unless every remote is on `github.com` and prints `PUBLIC`); on an
+   unsolicited run, keep every repo other than DocksDocks/docks-kit private
+   without calling `gh repo view`. Run all pre-filing checks and redaction
+   scans.
+5. **Get approval** (skip on draft-only route; security problems stop here with
+   a private draft). Following
+   [`references/procedure-and-template.md`](references/procedure-and-template.md#stage-5-and-6-approval-and-filing),
+   show target, exact title and body, exact `gh` command, and active GitHub
+   login, then end your turn.
+6. **File approved text.** Using the commands in
+   [`references/procedure-and-template.md`](references/procedure-and-template.md#stage-5-and-6-approval-and-filing),
+   write unchanged title and body to `mktemp` files, rerun the redaction scans
+   (`#check-before-filing`), confirm active login matches approval, file via
+   `--title "$(cat "$title")" --body-file "$body"`, delete both temp files, and
+   give the user the resulting issue or comment URL that `gh` prints.
 
 ## BAD / GOOD
 
@@ -111,9 +142,9 @@ GOOD action: no public issue; a private draft for the repository owner, and advi
 
 ## References
 
-| Topic | Reference |
+| Reference | Load when |
 |---|---|
-| Full stage 1-6 commands, repo visibility & redaction rules, draft-only URL scripts, security-report steps, issue template, gotchas, and pre-filing grep scans | [`references/procedure-and-template.md`](references/procedure-and-template.md) |
+| [`references/procedure-and-template.md`](references/procedure-and-template.md) | At stage 2 for identification commands, stage 3 for search commands and match routing, stage 4 for repo visibility lookups, issue template, and pre-filing redaction scans, stages 5-6 for approval/filing commands, or on the draft-only or security-problem route |
 
 ## Report a problem with this skill
 

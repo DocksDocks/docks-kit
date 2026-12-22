@@ -113,12 +113,12 @@ hand cross-file fixes to `fix-workflow` and lint suppressions to
 
 ## References
 
-| Topic | Reference |
+| Reference | Load when |
 |---|---|
-| Branch scope, `base-blob` instruction files, triggered checks, false-positive guard, fix application, Two-Axis Mode, output example | [`references/two-axis-and-scope.md`](references/two-axis-and-scope.md) |
-| Security: OWASP Top 10, auth, crypto, deserialization, SSRF, IDOR | [`references/security.md`](references/security.md) |
-| Performance: N+1, render cascades, sync I/O, hot-path allocation | [`references/perf.md`](references/perf.md) |
-| Maintainability / AI slop and Fowler smell baseline | [`references/maintainability.md`](references/maintainability.md) |
+| [`references/two-axis-and-scope.md`](references/two-axis-and-scope.md) | When scoping a branch diff with `base-blob` instruction files, applying triggered checks, running the false-positive guard, applying approved fixes, or running Two-Axis Mode |
+| [`references/security.md`](references/security.md) | At step 3 when reviewing security-sensitive paths (OWASP Top 10, auth, crypto, deserialization, SSRF, IDOR) |
+| [`references/perf.md`](references/perf.md) | At step 3 when reviewing hot paths, queries, I/O, or rendering (N+1, render cascades, sync I/O, allocation) |
+| [`references/maintainability.md`](references/maintainability.md) | At step 3 when evaluating maintainability, AI slop, or Fowler code smells |
 
 ## Report a problem with this skill
 

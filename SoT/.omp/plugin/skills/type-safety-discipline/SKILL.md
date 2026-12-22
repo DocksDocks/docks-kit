@@ -27,20 +27,14 @@ library and issue link. Everything else has a parser, a type guard, or a
 <constraint>
 Boundaries get parsers, not casts. Inside the typed core, never use `as` (or
 equivalents) to widen or silence the compiler; narrow with type guards or
-refactor the type. TypeScript `class` is justified in exactly three cases:
-(a) `Error` subtypes (`class NotFoundError extends Error`), (b) long-lived
-stateful objects with invariants and a lifecycle (connection pool, parser, FSM,
-evicting cache, `Subject`-like event bus), (c) framework-mandated shapes
-(NestJS `@Injectable`, TypeORM/Mikro-ORM entities, `class-validator` DTOs,
-Angular components, RxJS `Subject` subclasses). Default to top-level functions
-or factory closures for everything else.
+refactor the type.
 </constraint>
 
 ## When to use
 
 - Defining function signatures, structs/classes, or exported APIs.
 - Choosing object-shape vs sum-type representations (`interface`/`type`, `struct`/`enum`, `data class`/`sealed interface`, `@dataclass`/tagged union).
-- About to write `class Foo` in TypeScript (verify against the three class exceptions above and [`references/typescript-class-vs-function.md`](references/typescript-class-vs-function.md)).
+- About to write `class Foo` in TypeScript (verify against section 9 below and [`references/typescript-class-vs-function.md`](references/typescript-class-vs-function.md)).
 - Tempted to widen with `any`/`Any`/`object`, leave a parameter untyped, or use an unchecked cast.
 - Modeling closed state sets, multi-shape API responses, cross-entity IDs (`UserId`, `OrgId`, `InvoiceId`), external I/O parsing, or exhaustive `switch`/`match`/`when`.
 
@@ -66,7 +60,19 @@ or factory closures for everything else.
 5. **Branded IDs.** Brand IDs and security-critical strings once at the boundary; do not brand ordinary fields like `name` or `title`.
 6. **Parse, narrow, or `satisfies`.** Validate all external I/O (env, API bodies, JSON, untyped DB rows, messages) with schema parsers at startup or boundary; use `satisfies` for conformance without widening; keep explicit return types on exported APIs.
 7. **Exhaustive matching.** Terminate TS `switch` with `const _exhaustive: never = e; throw ...`, use Kotlin sealed/enum `when`, or Python `assert_never`.
-8. **TS classes.** Only `Error` subtypes, stateful lifecycle objects, or framework-mandated shapes; never pass class instances across `postMessage`, `localStorage`, RSC props, or `IndexedDB`.
+
+## 9. Classes — narrow sweet spot in TypeScript
+
+TypeScript `class` is justified in exactly three cases: (a) `Error` subtypes
+(`class NotFoundError extends Error`, preserving stack and `instanceof`),
+(b) long-lived stateful objects with invariants and a lifecycle (connection
+pool, parser, FSM, evicting cache, `Subject`-like event bus), and
+(c) framework-mandated shapes (NestJS `@Injectable`, TypeORM/Mikro-ORM
+entities, `class-validator` DTOs, Angular components, RxJS `Subject`
+subclasses). Default to top-level functions or factory closures for everything
+else, and never pass class instances across `postMessage`, `localStorage`, RSC
+props, or `IndexedDB`. Full BAD/GOOD and anti-pattern table in
+[`references/typescript-class-vs-function.md`](references/typescript-class-vs-function.md).
 
 ## BAD / GOOD
 
@@ -106,13 +112,13 @@ when a factory closure or `readonly` interface suffices.
 
 ## References
 
-| Topic | Reference |
+| Reference | Load when |
 |---|---|
-| Full TS examples, Rust/Kotlin/Python equivalents (rules 1 to 8), all 11 gotchas, external handbook links | [`references/patterns-and-gotchas.md`](references/patterns-and-gotchas.md) |
-| TypeScript `class` vs function/closure BAD/GOOD and anti-pattern table | [`references/typescript-class-vs-function.md`](references/typescript-class-vs-function.md) |
-| Rust newtypes, `From`/`TryFrom`, and `serde` patterns | [`references/rust-newtype.md`](references/rust-newtype.md) |
-| Kotlin `@JvmInline value class` and sealed `when` patterns | [`references/kotlin-value-class.md`](references/kotlin-value-class.md) |
-| Python `NewType`, `Literal`, `assert_never`, and Pydantic v2 | [`references/python-typing.md`](references/python-typing.md) |
+| [`references/patterns-and-gotchas.md`](references/patterns-and-gotchas.md) | When you need full TS examples, Rust/Kotlin/Python equivalents for rules 1 to 8, all 11 gotchas, or external handbook links |
+| [`references/typescript-class-vs-function.md`](references/typescript-class-vs-function.md) | Before writing a TypeScript `class` to check BAD/GOOD alternatives and the anti-pattern table |
+| [`references/rust-newtype.md`](references/rust-newtype.md) | When writing Rust newtypes, `From`/`TryFrom`, or `serde` boundary patterns |
+| [`references/kotlin-value-class.md`](references/kotlin-value-class.md) | When writing Kotlin `@JvmInline value class` or sealed `when` patterns |
+| [`references/python-typing.md`](references/python-typing.md) | When writing Python `NewType`, `Literal`, `assert_never`, or Pydantic v2 parsers |
 
 ## Report a problem with this skill
 

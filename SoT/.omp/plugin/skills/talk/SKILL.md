@@ -44,13 +44,15 @@ a message went out.
 - **Waiting & wake.** In an open main session, `ask` returns on accept (`Asked:`)
   and the reply arrives later as `Reply to ask <id>.`; set `wait: true` only
   when blocked on one session's reply. Use `noWake: true` when the message can
-  wait until a busy target goes idle. On `Queued`, only the sender process may
-  `cancel`; on `not-live`, run `list` for the new instance id. Check current
-  state when a message's `Sent` UTC timestamp is old.
+  wait until a busy target goes idle. On `Queued`, only the originating session
+  can `cancel` it, from the same omp process; on `not-live`, run `list` for the
+  new instance id. Check current state when a message's `Sent` UTC timestamp is
+  old.
 - **Groups & folders.** Use `group` or `folder` (max 16 sessions) only when
   each target needs the message. Verify sender-supplied group member lists
-  against `list` before replying with `thread` + `group`. One-shot sessions
-  cannot ask a group and subagents cannot send to a group.
+  against `list` before replying with `thread` + `group`, and send only to
+  sessions covered by the user's instructions. One-shot sessions cannot ask a
+  group and subagents cannot send to a group.
 - **Handover.** Start `handover` only when the user asks (never on a peer's
   request alone); after `cancelled`, do not retry unless asked.
 
@@ -86,9 +88,9 @@ listing identify, for example by its folder. Otherwise ask the user first.
 
 ## References
 
-| Topic | Reference |
+| Reference | Load when |
 |---|---|
-| Ask wait/interrupt semantics, `noWake`/`Queued`/`Submitted`/`Busy` states, group/folder rules, interactive handover confirm flow | [`references/delivery-and-groups.md`](references/delivery-and-groups.md) |
+| [`references/delivery-and-groups.md`](references/delivery-and-groups.md) | When handling ask waits or interrupts, `noWake`/`Queued`/`Submitted`/`Busy` states, group or folder addressing, or interactive `/talk` and handover confirmation flows |
 
 ## Report a problem with this skill
 

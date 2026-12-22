@@ -150,6 +150,11 @@ file is written (verify with `git status --short`). Any write is a defect.
 
 ## Common traps
 
+```text
+BAD:  Move a .claude folder when the scan found no legacy context.
+GOOD: Report the cleanup proposal. The user checks dependents and moves files.
+```
+
 | Trap | Wrong fix | Right fix |
 |---|---|---|
 | Claude agent has `disallowedTools`, `permissionMode`, or `Bash(...)` pattern | Drop the field and convert the rest | Report refusal and leave file; user ports by hand so limits are not lost |

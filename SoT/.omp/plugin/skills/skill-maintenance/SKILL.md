@@ -94,15 +94,20 @@ description: "Use when editing routes: checkout, account, webhook, or fixing esl
 ## Verification
 
 Use the narrowest available command (never depend on `docks-kit skill`; fall
-back to generic checks and the Compatibility matrix if absent):
+back to generic checks and the Compatibility matrix if absent). Run explicit
+YAML validity and 1024-char description length checks in addition to the omp
+loader check, because `omp skill list --json` reads past invalid YAML and
+overlong descriptions without warning:
 
 ```bash
 # project validator/loader-check if shipped, or portable kit validator (--strict for kit conventions):
 docks-kit skill guard .agents/skills
 
-# full YAML check without project tooling: see references/REFERENCES.md (Validation Without Project Scripts)
+# full YAML and length check without project tooling: see references/REFERENCES.md (Validation Without Project Scripts)
 
-# omp loader check: lists "skills" and "warnings" (does not check YAML validity or 1024 cap)
+# omp loader check: lists each skill and its "warnings"; a missing skill is not
+# in "skills". It does not check YAML validity or the 1024 cap of a project
+# skill (it reads past both without a warning), so run the checks above too.
 omp skill list --json
 
 # generic filesystem check
@@ -111,11 +116,11 @@ find .agents/skills .claude/skills -name SKILL.md -maxdepth 3 -print 2>/dev/null
 
 ## References
 
-| Topic | Reference |
+| Reference | Load when |
 |---|---|
-| Drift detection catalog (14 signals), idempotency rules, optional rewrite comparison steps, review-rule pruning, local cleanup, BAD/GOOD table | [`references/drift-and-pruning.md`](references/drift-and-pruning.md) |
-| Multi-root maintenance, `source_files` targeting, full YAML validation without project scripts, non-quoting loader warnings | [`references/REFERENCES.md`](references/REFERENCES.md) |
-| Blind old-vs-new rewrite comparison (judge/analyzer prompts, rubric, decision table) | [`references/blind-comparison.md`](references/blind-comparison.md) |
+| [`references/drift-and-pruning.md`](references/drift-and-pruning.md) | For the 14-signal drift catalog, idempotency rules, review-rule pruning steps, local cleanup rules, and BAD/GOOD table |
+| [`references/REFERENCES.md`](references/REFERENCES.md) | When maintaining multiple skill roots, targeting via `source_files`, running full YAML validation without project scripts, or debugging non-quoting loader warnings |
+| [`references/blind-comparison.md`](references/blind-comparison.md) | When running a blind old-vs-new rewrite comparison (judge/analyzer prompts, rubric, decision table) |
 
 ## Report a problem with this skill
 

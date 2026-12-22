@@ -43,6 +43,7 @@ fact; never guess a version or digest.
 | `<plugin>:<skill>` | `name` in plugin root `package.json` and `name` in skill frontmatter (or path relative to plugin root for agent/extension/script) |
 | docks-kit version | `version` in plugin root `package.json` (equals `docks-kit --version`; if they differ, report both) |
 | SKILL.md digest | First 12 characters of SHA-256 of the read `SKILL.md` (`unknown` if neither `sha256sum` nor `shasum` exists) |
+| Reference file and digest | When the offending instruction lives in an extracted reference file under `references/`, that file's path relative to the plugin root (`skills/<skill>/references/<file>.md`) and the first 12 characters of its own SHA-256 digest (`none` if the instruction is in `SKILL.md`) |
 | omp version | Output of `omp --version` |
 | Model | Model name if the runtime shows it |
 
@@ -52,13 +53,17 @@ grep -m1 '"name"' package.json
 grep -m1 '"version"' package.json
 docks-kit --version
 { sha256sum skills/<skill>/SKILL.md 2>/dev/null || shasum -a 256 skills/<skill>/SKILL.md; } | cut -c1-12
+# When the offending instruction lives in a reference file, hash it too:
+{ sha256sum skills/<skill>/references/<file>.md 2>/dev/null || shasum -a 256 skills/<skill>/references/<file>.md; } | cut -c1-12
 ```
 
 Maintainers compare the digest with
-`git show cli-v<version>:SoT/.omp/plugin/skills/<skill>/SKILL.md | sha256sum`.
-Release tags use `cli-v<version>`
-(`gh release list --repo github.com/DocksDocks/docks-kit` lists them). If the
-user's version is older than the latest release, note that in the draft.
+`git show cli-v<version>:SoT/.omp/plugin/<relative-path> | sha256sum` (for
+`skills/<skill>/SKILL.md` and, when applicable,
+`skills/<skill>/references/<file>.md`). Release tags use `cli-v<version>`
+(`gh release list --repo github.com/DocksDocks/docks-kit` lists them; skip this
+lookup on an unsolicited run). If the user's version is older than the latest
+release, note that in the draft.
 
 ## Stage 3: search for an existing report
 
@@ -130,7 +135,9 @@ Ask the user to approve or change each draft, then end your turn.
 After approval, write the approved title and body unchanged to two new
 temporary files, run the scans in [Check before filing](#check-before-filing),
 and verify `gh api --hostname github.com user --jq .login` prints the exact
-approved account (otherwise remove both files, tell the user, and stop):
+approved account (otherwise remove both files, tell the user, and stop). Then
+file the text, delete both temporary files, and give the user the issue or
+comment URL that `gh` prints:
 
 ```bash
 title=$(mktemp)
@@ -201,12 +208,14 @@ Title: <plugin>:<skill>: <symptom in one line>
 - Skill: `<plugin>:<skill>` (or the agent, omp extension, or script path relative to the plugin root)
 - docks-kit version: <x.y.z or unknown>
 - SKILL.md digest: <first 12 characters of the SHA-256 digest, or unknown>
+- Reference file: <path relative to plugin root, e.g. skills/<skill>/references/<file>.md, or none>
+- Reference digest: <first 12 characters of the SHA-256 digest of that reference file, or none>
 - omp: <version or unknown>
 - Model: <model name or unknown>
 
 ## What the skill says
 
-Under "<heading>":
+Under "<heading>" in `<file path relative to plugin root>`:
 
 > <the instruction, quoted exactly>
 
@@ -260,15 +269,17 @@ Verify before showing the draft and again before filing:
 - Before filing: user approved this exact title and body after seeing it.
 
 Run all three scans on `"$title"` and `"$body"` (and manually read for other
-private names, hostnames, titles, branch names, and private `#<n>` prose refs):
+private names, hostnames, titles, branch names, and private `#<n>` prose refs).
+For scan 2, pass one `-e` for each owner and each repository name from the
+project's remotes (stage 4); for a private project, it must print nothing:
 
 ```bash
 # 1. Machine paths and token-shaped strings (must print nothing)
 grep -nE '/home/[^/ ]+/|/Users/[^/ ]+/|[A-Za-z]:\\Users\\|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|AKIA[0-9A-Z]{16}|xox[abprs]-|BEGIN [A-Z ]*PRIVATE KEY' "$title" "$body"
 
-# 2. Project remote owners/repos (must print nothing for a private project)
+# 2. Project remote owners and repos (pass one -e per remote owner and per repo name; must print nothing for a private project)
 grep -n -i -F -e '<owner>' -e '<repo>' "$title" "$body"
 
-# 3. Every GitHub repo reference (verify PUBLIC via stage 4 or remove)
+# 3. Every GitHub repo reference (verify PUBLIC via stage 4, or remove on an unsolicited run)
 grep -noE 'github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+' "$title" "$body"
 ```

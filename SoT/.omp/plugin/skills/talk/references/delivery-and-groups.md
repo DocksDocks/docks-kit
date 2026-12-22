@@ -54,9 +54,10 @@ and interactive handover in `SKILL.md`.
   talk can no longer withdraw it.
 - After `Queued`, talk holds the message (until a target session change ends, a
   `noWake` target goes idle, an earlier message clears, or omp's in-flight
-  slot frees up), and the sending omp process can withdraw it via `cancel`. If
-  the target unregisters first, talk drops the message: run `list` and resend
-  to the new instance if still relevant.
+  slot frees up), and only the originating session can withdraw it via
+  `cancel`, from the same omp process. If the target unregisters first, talk
+  drops the message: run `list` and resend to the new instance if still
+  relevant.
 - After `not-live`, run `list` and use the new instance id.
 - Every message carries a `Sent` UTC timestamp (and held duration if queued).
   Verify current state before acting on an old message. Leave secrets out of

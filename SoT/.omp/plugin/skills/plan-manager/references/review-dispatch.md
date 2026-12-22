@@ -104,7 +104,8 @@ First check the default branch name: it passes the name rule of the contract's
 Branch check, does not start with `-`, and
 `git check-ref-format --branch "<default>"` exits 0 and prints it unchanged;
 otherwise stop and dispatch nothing. Run this block, and each run of the
-base-instructions block below, with `GIT_NO_REPLACE_OBJECTS=1` exported:
+base-instructions block in [`../SKILL.md`](../SKILL.md#6-code-review), with
+`GIT_NO_REPLACE_OBJECTS=1` exported:
 
 ```bash
 export GIT_NO_REPLACE_OBJECTS=1
@@ -123,7 +124,8 @@ build. Dispatch no reviewer while a required check fails.
 
 A code round reviews only committed bytes, as the contract's Code-review rounds
 says: every input comes from `$base`, `$head`, and `$prev`, never from the
-working tree. The base-instructions block below and
+working tree. The base-instructions block in
+[`../SKILL.md`](../SKILL.md#6-code-review) and
 `docks-kit plan review-inputs` take the same three variables.
 
 Right before the dispatch, read
@@ -205,7 +207,8 @@ and the plan diff `plan.diff`.
   Files cells.
 
 Right before the post, build the base-instructions folder again in a new folder
-with the block above (with `GIT_NO_REPLACE_OBJECTS=1` exported), and run the
+with the base-instructions block in [`../SKILL.md`](../SKILL.md#6-code-review)
+(with `GIT_NO_REPLACE_OBJECTS=1` exported), and run the
 publication preflight of
 [`github-issue-publication.md`](github-issue-publication.md) on the exact block
 and response files: when they disclose a credential or a sensitive finding,

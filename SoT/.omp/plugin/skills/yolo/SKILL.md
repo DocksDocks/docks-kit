@@ -52,15 +52,15 @@ practice.
 Read these files from the installed docks-kit kit plugin (`docks-kit-omp`)
 before starting:
 
-| Reference | Owns |
+| Reference | Load when |
 |---|---|
-| [`references/lifecycle.md`](references/lifecycle.md) | Step-by-step Adoption, Draft, Review loops verdict table, and Landing steps 1 to 11 |
-| `skill://plan-manager/SKILL.md` | The six phases and phase completion gates |
-| `skill://plan-manager/references/plan-contract.md` | Core contract rules, helper commands, review loop, pass rules, follow-ups |
-| `skill://plan-manager/references/contract-grants.md` | The contract's Delegated decisions and Yolo runs sections |
-| `skill://plan-manager/references/contract-landing.md` | The contract's Plan target, Linked branch, and landing safeguards |
-| `skill://plan-manager/references/github-issue-publication.md` | Publication preflight and sensitivity boundaries |
-| `skill://plan-manager/references/practices.md` | Named run practices (delegated questions governed by Delegated decisions) |
+| [`references/lifecycle.md`](references/lifecycle.md) | Before starting: step-by-step Adoption, Draft, Review loops verdict table, and Landing steps 1 to 11 |
+| `skill://plan-manager/SKILL.md` | Before starting: the six phases and phase completion gates |
+| `skill://plan-manager/references/plan-contract.md` | Before starting: core contract rules, helper commands, review loop, pass rules, follow-ups |
+| `skill://plan-manager/references/contract-grants.md` | Before starting: the contract's Delegated decisions and Yolo runs sections |
+| `skill://plan-manager/references/contract-landing.md` | Before starting: the contract's Plan target, Linked branch, and landing safeguards |
+| `skill://plan-manager/references/github-issue-publication.md` | Before starting: publication preflight and sensitivity boundaries |
+| `skill://plan-manager/references/practices.md` | Before starting: named run practices (delegated questions governed by Delegated decisions) |
 
 ## Run order
 

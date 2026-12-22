@@ -69,8 +69,8 @@ outcome. Archive the parent only when `done` rows own every Goal outcome.
 Before the first parent write on any child path, run the filing check of
 Follow-up issues on the parent; when it stops, stop.
 
-Settle Mode before implementation: `plan-and-implement` authorizes the full
-lifecycle; `plan-only` stops after plan review. A defaulted Mode never
+Settle Mode with the user before implementation: `plan-and-implement` authorizes
+the full lifecycle; `plan-only` stops after plan review. A defaulted Mode never
 authorizes implementation. The settled Mode covers routine issue publication
 and landing work, which stay outside Steps.
 
@@ -129,16 +129,18 @@ completion (not activity). Two steps listing the same path need a Depends chain
 or one owner for the shared edit.
 
 Acceptance rows name portable commands with repo-relative paths and expected
-results covering the goal (not only single steps), including every required
-repo check for paths in Files. A test row runs selected tests to prove a named
-outcome (practices Test rows, `practices.md`); a text row proves changed text
-by phrases (practices Text rows).
+results covering the goal (not only single steps). Add one Acceptance row for
+each check that the repository instructions require for the paths in Files. A
+test row runs selected tests to prove a named outcome (practices Test rows,
+`practices.md`); a text row proves changed text by phrases (practices Text
+rows).
 
 When Files changes code or config of a user- or program-driven surface, such as
 a CLI, hook, service, or UI, at least one Acceptance row drives that surface
-end to end as its user does and names the observable result. A test file starting the real
-surface counts; a unit test of internal functions does not. Prose, skill text,
-or reviewer prompts alone have no driven surface.
+end to end as its user does and names the observable result. A test file that
+starts the real surface and checks its output counts; a unit test of internal
+functions does not. Prose, skill text, or reviewer prompts alone have no driven
+surface.
 
 | Token | Meaning |
 |---|---|
@@ -260,8 +262,8 @@ Run this review loop for plan review and code review:
    `show <n>` reads `none`, `complete`, or an open loop without a ceiling mark;
    otherwise block.
 
-The manager response to round k starts with `#### Manager response to round <k>`
-and holds these lists:
+The manager response to round k starts with the exact line
+`#### Manager response to round <k>` and holds these lists:
 
 - `Repaired`: per fixed finding, its round and locator, the commit or plan line
   that fixes it, and under it each class instance fixed (Repairs). In every
@@ -273,8 +275,8 @@ and holds these lists:
   area), one line `Transferred: <finding> to #<sibling>` per finding and
   sibling naming the original round and only the moved locators. Each locator
   has one owner (the named sibling or this plan). A transfer closes no finding:
-  the sibling reproduces, repairs, or rejects it before starting work. This
-  plan's next round reviews the whole export, not a `delta`.
+  the sibling reproduces it, then repairs or rejects it before starting work.
+  This plan's next round reviews the whole export, not a `delta`.
 - `Redesigned`: per returned finding (item 5), the new approach, rejected
   approaches with reasons, and evidence. A partly fixed finding gets both a
   `Repaired` line and a `Rejected` line; a wholly rejected finding gets no
@@ -328,10 +330,10 @@ After `plan=pass`, only an edit changing goal or scope needs a plan-review
 round (`delta` when offered, with a plan diff from the passed export), before
 dependent code or the next code-review round if sooner:
 
-- An edit to Goal or Do not touch, except adding the yolo delegation line
-  (Yolo runs), setting Mode in a Goal with a yolo or ultra-yolo delegation
-  line, or removing a child's line after a newer parent event (Authority
-  events).
+- An edit to Goal or Do not touch, except one that only adds the delegation
+  line (Yolo runs) that a yolo invocation decides, sets the Mode line in a Goal
+  that holds one yolo or ultra-yolo delegation line, or removes the line of a
+  child after a newer parent event (Authority events).
 - Removing, reordering, or renaming a step, changing text around the Steps
   table, adding a non-`local` step, or changing a step unless its Effect stays
   `local` or only a Files path is added.
@@ -399,8 +401,9 @@ repair.
    round k.
 3. Before round k+1, give every finding of round k (and every locator moved by
    a split) a `Repaired`, `Rejected`, or `Transferred` line; repair or reject
-   any without one. Open findings of a landing code pass, a completing plan
-   pass, or Code pass item 5 need none.
+   any without one. The open findings of a code pass that lands or a plan pass
+   that completes need no repair and no rejection, nor does a finding that Code
+   pass item 5 leaves open.
 4. A code repair adding no decision edits only paths listed in a Files cell and
    no plan section except Verification Results (no step, Research text, or plan
    round; rewording an exact change quoted in Research without changing rules
@@ -507,16 +510,16 @@ A later round k is `delta` only when all hold:
 - No finding of round k-1 has both `Repaired` and `Rejected` lines.
 - The delta diff is at most half the full diff's size.
 
-Otherwise round k is `panel` if the full diff changes 50+ lines and concurrent
-reviewers are supported, else `full`. Merging the default branch into the
-linked branch always triggers `panel` or `full`.
+Otherwise round k is `panel` if the full diff changes 50+ lines and the runtime
+can run three simultaneous reviewers, else `full`. Merging the default branch
+into the linked branch always triggers `panel` or `full`.
 
 Before posting a round, redispatch any reviewer that failed or returned no
 verdict block. If a code reviewer returns `blocked` for unread hunks
 (`code-reviewer` skill, Round modes), redispatch it with the same inputs and
 the unread paths it named, counting the block as a failed dispatch (a second
-such block on the same head hits review loop item 5). For `blocked` on another
-input, resolve that input first (`plan-manager` phase 6).
+such block from that reviewer on the same head hits review loop item 5). For
+`blocked` on another input, resolve that input first (`plan-manager` phase 6).
 
 ### Plan pass
 
@@ -588,8 +591,9 @@ in Plan pass.
    inferred step. Record each rating and evidence in that round's manager
    response.
 3. A pass with an open `Security` finding never lands and never goes to a
-   follow-up issue (even in a private repo). Fix and re-review (review loop
-   item 5), or stop before any write that would expose it publicly and report.
+   follow-up issue (even in a private repo). Fix it and re-review (review loop
+   item 5), or, when a write would make it public, stop before any write and
+   report.
 4. In any round, a pass with open findings lands when it has no open `Security`
    finding and no item-2 confirmed `HIGH` or `CRITICAL` finding, unless item 5
    takes it. Change no reviewed byte for its open findings; file or reuse the
@@ -656,7 +660,7 @@ reads issues.
 The session that posted the passing review block files right after Code pass
 decides; a later owner uses Filing recovery.
 
-1. Run the comment check. Post the pass response:
+1. Run the comment check. Post the pass response: exactly
    `#### Manager response to round <k>`, blank line,
    `Landing: Code pass item 4, reviewed head <sha>`, blank line,
    `Follow-up issue: pending`, `Filing lock: rocket`, blank line, then each
@@ -667,10 +671,10 @@ decides; a later owner uses Filing recovery.
    `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title 'Follow-up review findings (#<n>, code pass round <k>)' --body-file <file> --reviewed-blob - --locked`
    using the host and repo Plan target verified. Exit 3: rerun once with
    `--reuse-only`. On confirmation, waiting, or permit text, follow Filing
-   recovery. On argument refusal or failed GitHub request, fix and rerun with
-   the same `<c>`. Any other exit 1 names historical or conflicting evidence
-   (older pending response, duplicate matching issues): stop and report without
-   rerunning.
+   recovery. On an argument or option refusal or a failed GitHub request, fix
+   the cause and rerun with the same `<c>`. Any other exit 1 names historical
+   or conflicting evidence (older pending response, duplicate matching issues):
+   stop and report without rerunning.
 3. Only the run that created the issue posts the receipt and then (for a gated
    plan) the record; so does, on `reused:`, the same session's one rerun after
    exit 3 for that `<c>`. After any other `reused:` or `resolved:`, or for any
@@ -716,7 +720,7 @@ times. Stop with no write and report the plan when:
   phase from round 3, or of the code phase, with a finding line lacks a trusted
   `#### Manager response to round <k>` in its own comment or after the next
   round's blocks;
-- a trusted `Landing: Code pass item 4` response lacks a bound receipt and a
+- a trusted `Landing: Code pass item 4` response has no bound receipt and no
   `Follow-up issue: <url>` line;
 - a trusted comment with `Follow-up issue: pending` lacks a bound receipt.
 
@@ -777,8 +781,8 @@ The header strip is `#<n> · <status> · <title> · <url>`.
 | `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate, then `land-check: all gates hold; ...` (Merge without the question in `skill://ultra-yolo/references/runs.md`) |
 | `land-confirm --pr <pr> --merge <sha> --base <sha> --head <sha>` | `check <i> <name>: ok` per check, then `land-confirm: the landing holds (<path> path)` (Merge without the question in `skill://ultra-yolo/references/runs.md`) |
 | `review-inputs <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> [--head <sha> --base <sha> [--prev <sha>] --instructions <folder>]` | Inputs folder, paths, and delta facts (review loop, Code-review rounds) |
-| `round-comment <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> --inputs <folder> --block <file>... [--response <file>] [--instructions <folder>]` | `round-comment: posted ... comment <id>` (exit 0), `round-comment: refused: <reason>` (exit 1, nothing posted), or `round-comment: unknown: ...` (exit 3: reconcile before retry) |
-| `record <n> --repo <host>/<owner>/<repo> --phase <plan\|code> --round <k> [--file <record>] [--print]` | Gated-plan pass record comment (Disposition gate): `record: posted ...` (exit 0), `record: refused: <reason>` (exit 1), or `record: unknown: ...` (exit 3: reconcile before retry) |
+| `round-comment <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> --inputs <folder> --block <file>... [--response <file>] [--instructions <folder>]` | `round-comment: posted ... comment <id>` (exit 0), `round-comment: refused: <reason>` (exit 1, nothing posted), or `round-comment: unknown: ...` (exit 3: reconcile with the issue comments before any retry) |
+| `record <n> --repo <host>/<owner>/<repo> --phase <plan\|code> --round <k> [--file <record>] [--print]` | Gated-plan pass record comment (Disposition gate): `record: posted ...` (exit 0), `record: refused: <reason>` (exit 1, nothing posted), or `record: unknown: ...` (exit 3: reconcile with the issue comments before any retry) |
 | `base-blob <commit> <path>` | Blob ID of regular file at `<path>` in `<commit>` (following in-tree symlinks); exit 1 if absent, exit 2 on failure |
 | `checkout-state <checkout>` | One line per tracked/untracked path: blob ID, link target, submodule head, `special`, or `missing` (ignored omitted) |
 

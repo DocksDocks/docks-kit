@@ -10,6 +10,7 @@ scattered-value scan, handling test data, and avoiding common guardrails traps.
 - [Find scattered values](#find-scattered-values)
 - [Test data](#test-data)
 - [Gotchas](#gotchas)
+- [Report](#report)
 
 ## The constant map
 
@@ -141,3 +142,16 @@ expect(() => upload(fileOfSize(MAX_UPLOAD_BYTES + 1))).toThrow();
 | Replace ESLint or Prettier with oxlint or oxfmt without a request | Add the rule to the tool the project uses; ask before a migration |
 | Name every literal, including `0` and `1` in loops | Name values that carry a meaning only |
 | Assume Rust and Bash linters catch raw values | They have no such rule; run "Find scattered values" |
+
+## Report
+
+End with this report, one row per change:
+
+```markdown
+| Change | File | Reason |
+|---|---|---|
+| Added `eslint/no-magic-numbers` | `.oxlintrc.json` | No rule caught raw numbers |
+| Moved `MAX_UPLOAD_BYTES` to `src/limits.ts` | `src/api/upload.ts`, `src/ui/drop.ts` | Two copies of one limit |
+```
+
+Then list the tools you did not install and the questions for the user.

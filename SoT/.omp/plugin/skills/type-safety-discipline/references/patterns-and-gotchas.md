@@ -95,7 +95,7 @@ type SubscriptionStatus = typeof STATUSES[number]
 Equivalents:
 - **Rust:** `enum SubscriptionStatus { Pending, Active, Cancelled }`.
 - **Kotlin:** `enum class SubscriptionStatus { PENDING, ACTIVE, CANCELLED }`.
-- **Python:** `Literal["pending", "active", "cancelled"]` or `class SubscriptionStatus(StrEnum)` (3.11+).
+- **Python:** `from typing import Literal; SubscriptionStatus = Literal["pending", "active", "cancelled"]` or `class SubscriptionStatus(StrEnum): PENDING = "pending"; ...` (3.11+).
 
 For repeated values and numeric constants, use `code-guardrails`.
 
@@ -125,8 +125,8 @@ contract on its own terms.
 
 Equivalents:
 - **Rust:** `enum Invite { User { id: UserId }, Guest { email: String, name: String } }`; `match` narrows and is exhaustive by default.
-- **Kotlin:** `sealed interface Invite { class User(val id: UserId): Invite; class Guest(val email: String, val name: String): Invite }`; `when` narrows and checks exhaustiveness.
-- **Python:** tagged dataclasses plus `match`: `Invite = UserInvite | GuestInvite`.
+- **Kotlin:** `sealed interface Invite { class User(val id: UserId): Invite; class Guest(val email: String, val name: String): Invite }`. `when (invite) { is User -> ...; is Guest -> ... }` narrows and is exhaustiveness-checked in expression and statement form (see section 7).
+- **Python:** tagged dataclasses plus `match`: `Invite = UserInvite | GuestInvite`; `match invite: case UserInvite(id): ...; case GuestInvite(email, name): ...`.
 
 ## 5. Branded types for IDs
 

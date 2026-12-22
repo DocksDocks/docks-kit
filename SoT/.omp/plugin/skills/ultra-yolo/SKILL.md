@@ -45,12 +45,12 @@ evidence against the finding itself, never because fixes failed.
 
 Load these after Start step 1:
 
-| Reference | Owns |
+| Reference | Load when |
 |---|---|
-| [`references/runs.md`](references/runs.md) | Ultra-yolo rules: Delegation line and grant event, Startup, Verified-grant check, Inherited grants, Adoption across kinds, Continuation, Stalls, Merge without the question, Gates that differ, Teardown |
-| [`references/procedures.md`](references/procedures.md) | Step-by-step startup/grant sequence, `land-check` / `land-confirm` landing procedure, and child selection |
-| `skill://yolo/SKILL.md` | Base yolo lifecycle (plus its referenced files) |
-| `skill://plan-manager/references/plan-contract.md` | Core contract, with `skill://plan-manager/references/contract-grants.md` (including Yolo runs) and `skill://plan-manager/references/contract-landing.md` |
+| [`references/runs.md`](references/runs.md) | Right after Start step 1: Ultra-yolo rules (Delegation line and grant event, Startup, Verified-grant check, Inherited grants, Adoption across kinds, Continuation, Stalls, Merge without the question, Gates that differ, Teardown) |
+| [`references/procedures.md`](references/procedures.md) | Right after Start step 1: step-by-step startup/grant sequence, `land-check` / `land-confirm` landing procedure, and child selection |
+| `skill://yolo/SKILL.md` | Right after Start step 1: base yolo lifecycle (plus its referenced files) |
+| `skill://plan-manager/references/plan-contract.md` | Right after Start step 1: core contract, with `skill://plan-manager/references/contract-grants.md` (including Yolo runs) and `skill://plan-manager/references/contract-landing.md` |
 
 ## What changes against yolo
 
@@ -97,9 +97,12 @@ Load these after Start step 1:
   with Landing without the merge question in
   [`references/procedures.md`](references/procedures.md#landing-without-the-merge-question):
   full Follow-up issues filing check, landing currency check, `land-check`,
-  synchronous REST merge (`sha=<reviewed-head>`), `land-confirm`, fallback
-  merge question when `land-check` exits 1, post-merge archive, local-only
-  Teardown (`references/runs.md`), and final report.
+  synchronous REST merge (`sha=<reviewed-head>`), `land-confirm`, routing
+  `land-check` exit 1 through the action named on its last line (`merge on
+  neither path`, `stop: ended grant`, `block the plan`, `back to landing`, or
+  `ask the merge question` only on the fallback route, per Gates that differ in
+  `references/runs.md`), post-merge archive, local-only Teardown
+  (`references/runs.md`), and final report.
 - **Children and named plans.** Select ready children and run named plans per
   [`references/procedures.md`](references/procedures.md#children-and-named-plans)
   and Continuation (`references/runs.md`), running the parent filing check
