@@ -14,18 +14,16 @@ import {
 } from "./args";
 import { baseBlob, checkoutState } from "./checkout";
 import { PLAN_COMMAND_CHOICES, PLAN_COMMAND_NAMES } from "./commandNames";
+import { isCalendarTime } from "./core";
+import { GH_MISSING, ghOutput, ghResult, graphqlData, runGh } from "./ghClient";
+import { gitCommand } from "./git";
 import {
   addComment,
   associatedNodes,
   closeIssue,
   createdLabelId,
   currentRepository,
-  GH_MISSING,
-  ghOutput,
-  ghResult,
   githubTime,
-  graphqlData,
-  isCalendarTime,
   issueSummaries,
   linkSubIssue,
   lockFiling,
@@ -39,7 +37,6 @@ import {
   readFollowUpIssue,
   readSnapshot,
   readWriteSnapshot,
-  runGh,
   sameCloseEvent,
   sameQualifyingPullRequest,
   unlockFiling,
@@ -134,13 +131,8 @@ import {
   strictPlan,
 } from "./dispositions";
 import { gateReason } from "./gateGit";
-import {
-  boundReceipt,
-  LAND_CHECK_FLAGS,
-  LAND_CONFIRM_FLAGS,
-  landCheck,
-  landConfirm,
-} from "./landing";
+import { LAND_CHECK_FLAGS, LAND_CONFIRM_FLAGS, landCheck, landConfirm } from "./landing";
+import { boundReceipt } from "./receipts";
 import { readTimelineTrust } from "./timelineTrust";
 import { checkLandingProof } from "./landingRecord";
 import { RECORD_FLAGS, recordComment } from "./recordComment";
@@ -1066,20 +1058,11 @@ const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<strin
 });
 
 const bodyBlobId = Effect.fn("plan.bodyBlobId")(function* (body: string) {
-  const processes = yield* PlanProcess;
-  const result = yield* processes.run(
-    "git",
+  const result = yield* gitCommand(
     ["--no-replace-objects", "hash-object", "--no-filters", "--stdin"],
+    "hash-object",
     { input: body },
   );
-  if (result.error?.code === "ENOENT")
-    return yield* new GitError({ message: "git is not installed or not on PATH" });
-  if (result.error)
-    return yield* new GitError({ message: `git hash-object failed: ${result.error.message}` });
-  if (result.status !== 0)
-    return yield* new GitError({
-      message: `git hash-object failed: ${result.stderr.trim() || `exit ${result.status}`}`,
-    });
   const oid = result.stdout.trim();
   if (!OBJECT_ID.test(oid))
     return yield* new GitError({ message: "git hash-object printed no blob ID" });

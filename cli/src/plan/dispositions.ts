@@ -1,6 +1,3 @@
-import { createHash } from "node:crypto";
-import fs from "node:fs";
-
 import { Effect } from "effect";
 
 import {
@@ -14,6 +11,7 @@ import {
   type FlagValues,
 } from "./args";
 import { argumentBytes } from "./bytes";
+import { gitBlobId } from "./core";
 import { readGrantState } from "./grant";
 import { OBJECT_ID } from "./objectId";
 import { currentRepository, readSnapshot } from "./github";
@@ -73,8 +71,13 @@ import {
   type ReviewKind,
 } from "./reviews";
 import { checkCheckout } from "./checkoutProof";
-import { escapeControls, gateReason, refusal, refused, requireGit, runGit } from "./gateGit";
+import { DISPOSITIONS_REFUSED, gateReason, refused } from "./gateGit";
+import { parseJson } from "./ghClient";
+import { escapeControls, refusal as makeRefusal, requireGit, runGit } from "./git";
+import { PlanFiles } from "./services";
 import { attempt, field, PlanRefusal, type IssueComment } from "./types";
+
+const refusal = (reason: string) => makeRefusal(reason, DISPOSITIONS_REFUSED);
 
 const USAGE =
   "dispositions requires an issue, --export, --head, --export-blob, --round, and --list or --results";
@@ -964,70 +967,77 @@ function readResults(
   });
 }
 
-export function readBoundedFile(file: string, bytes: string, limit: number): Buffer {
-  let fd: number | undefined;
-  try {
-    const nonBlocking = process.platform === "win32" ? 0 : fs.constants.O_NONBLOCK;
-    fd = fs.openSync(Buffer.from(bytes, "latin1"), fs.constants.O_RDONLY | nonBlocking);
-    const stats = fs.fstatSync(fd);
-    if (!stats.isFile()) refused(`${file} is not a regular file`);
-    if (stats.size > limit)
-      refused(`${file} holds ${stats.size} bytes, more than the ${limit} that the gate reads`);
-
-    let data = Buffer.allocUnsafe(stats.size + 1);
-    let length = 0;
-    for (;;) {
-      if (length === data.length) {
-        if (length > limit) break;
-        const grown = Buffer.allocUnsafe(Math.min(length * 2, limit + 1));
-        data.copy(grown, 0, 0, length);
-        data = grown;
-      }
-      const read = fs.readSync(fd, data, length, data.length - length, null);
-      if (read === 0) break;
-      length += read;
-    }
-    if (length > limit) refused(`${file} holds more than the ${limit} bytes that the gate reads`);
-    return data.subarray(0, length);
-  } catch (error) {
-    if (error instanceof PlanRefusal) throw error;
-    return refused(
-      `cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`,
+export const readBoundedPlanFile = Effect.fn("plan.dispositions.readBoundedPlanFile")(function* (
+  file: string,
+  bytes: string,
+  limit: number,
+) {
+  const read = yield* (yield* PlanFiles)
+    .readBounded(Buffer.from(bytes, "latin1"), limit)
+    .pipe(
+      Effect.catchTag("FileError", (error) =>
+        Effect.fail(refusal(`cannot read ${file}: ${error.message}`)),
+      ),
     );
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
+  if (read.kind === "not-file") return yield* refusal(`${file} is not a regular file`);
+  if (read.kind === "too-large")
+    return yield* refusal(
+      read.size === undefined
+        ? `${file} holds more than the ${limit} bytes that the gate reads`
+        : `${file} holds ${read.size} bytes, more than the ${limit} that the gate reads`,
+    );
+  return read.bytes;
+});
+
+export function readBoundedFile(file: string, bytes: string, limit: number): Buffer {
+  const outcome = Effect.runSync(
+    Effect.result(
+      readBoundedPlanFile(file, bytes, limit).pipe(
+        Effect.provideService(PlanFiles, PlanFiles.direct),
+      ),
+    ),
+  );
+  if (outcome._tag === "Failure") throw outcome.failure;
+  return outcome.success;
 }
 
 const checkoutRoot = Effect.fn("plan.dispositions.checkoutRoot")(function* () {
   return Buffer.from(
-    (yield* runGit(["rev-parse", "--show-toplevel"], "latin1")).replace(/\n$/, ""),
+    (yield* runGit(["rev-parse", "--show-toplevel"], {
+      prefix: DISPOSITIONS_REFUSED,
+      encoding: "latin1",
+    })).replace(/\n$/, ""),
     "latin1",
   );
 });
 
 const isKitCheckout = Effect.fn("plan.dispositions.isKitCheckout")(function* (root: Buffer) {
   const inRoot = (name: string): Buffer => Buffer.concat([root, Buffer.from(`/${name}`)]);
-  return yield* Effect.sync(() => {
-    try {
-      const manifest: unknown = JSON.parse(fs.readFileSync(inRoot("package.json"), "utf8"));
-      return field(manifest, "name") === "docks-kit" && fs.lstatSync(inRoot("docks-kit")).isFile();
-    } catch {
-      return false;
-    }
-  });
+  const files = yield* PlanFiles;
+  const manifestBytes = yield* files
+    .readBytes(inRoot("package.json"))
+    .pipe(Effect.orElseSucceed(() => undefined));
+  if (manifestBytes === undefined) return false;
+  const manifest = yield* parseJson(manifestBytes.toString("utf8"), "package.json").pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
+  if (field(manifest, "name") !== "docks-kit") return false;
+  const launcher = yield* files
+    .lstat(inRoot("docks-kit"))
+    .pipe(Effect.orElseSucceed(() => undefined));
+  return launcher?.isFile === true;
 });
 
-export function reviewedExport(file: string, bytes: string, blob: string): string {
-  const exportBytes = readBoundedFile(file, bytes, EXPORT_LIMIT);
-
-  const exportBlob = createHash(blob.length === 40 ? "sha1" : "sha256")
-    .update(`blob ${exportBytes.length}\0`)
-    .update(exportBytes)
-    .digest("hex");
-  if (exportBlob !== blob) refused(`${file} has blob ${exportBlob}, not ${blob}`);
+export const reviewedExport = Effect.fn("plan.dispositions.reviewedExport")(function* (
+  file: string,
+  bytes: string,
+  blob: string,
+) {
+  const exportBytes = yield* readBoundedPlanFile(file, bytes, EXPORT_LIMIT);
+  const exportBlob = gitBlobId(exportBytes, blob.length === 40 ? "sha1" : "sha256");
+  if (exportBlob !== blob) return yield* refusal(`${file} has blob ${exportBlob}, not ${blob}`);
   return exportBytes.toString("utf8");
-}
+});
 
 export function strictPlan(text: string, label: string): ParsedPlan {
   checkPlanText(text, label);
@@ -1064,11 +1074,10 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
       `the environment sets ${override}; run the gate without it, in the reviewed checkout`,
     );
 
-  yield* requireGit(45, "the disposition gate");
+  yield* requireGit(45, "the disposition gate", DISPOSITIONS_REFUSED);
 
-  const exported = yield* attempt(() =>
-    strictPlan(reviewedExport(gate.exportFile, paths.exportFile, gate.blob), "the reviewed export"),
-  );
+  const exportedText = yield* reviewedExport(gate.exportFile, paths.exportFile, gate.blob);
+  const exported = yield* attempt(() => strictPlan(exportedText, "the reviewed export"));
 
   const number = yield* attempt(() => parseIssueNumber(gate.issue)).pipe(
     Effect.mapError((error) => refusal(error.message)),
@@ -1129,8 +1138,10 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
     return { values, header, closures, rows, results: undefined };
   const { resultsFile } = gate;
   const resultsBytes = paths.resultsFile;
-  const resultsText = (yield* attempt(() =>
-    readBoundedFile(resultsFile, resultsBytes, RESULTS_LIMIT),
+  const resultsText = (yield* readBoundedPlanFile(
+    resultsFile,
+    resultsBytes,
+    RESULTS_LIMIT,
   )).toString("utf8");
   const statuses = yield* attempt(() => readResults(resultsText, header, rows));
   const statusOf = new Map(statuses.map(({ id, status }) => [id, status]));

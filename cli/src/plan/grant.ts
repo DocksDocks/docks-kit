@@ -1,7 +1,6 @@
-import { createHash } from "node:crypto";
-
 import { Effect } from "effect";
 
+import { sha256Hex } from "./core";
 import { currentRepository, readSnapshot, type SnapshotConnections } from "./github";
 import { refuse } from "./output";
 import { planReadOf, readPlanIssue, type PlanRead } from "./planRead";
@@ -82,8 +81,7 @@ export const readPlanGrant = Effect.fn("plan.readPlanGrant")(function* (
 
 export const inForce = (state: GrantState): boolean => state.line.startsWith("grant: in force ");
 
-const bodyHash = (event: AuthorityEvent): string =>
-  createHash("sha256").update(event.body, "utf8").digest("hex");
+const bodyHash = (event: AuthorityEvent): string => sha256Hex(event.body);
 
 export function authorityLine(
   latest: AuthorityEvent | undefined,

@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-
+import { sha256Hex } from "./core";
 import { fail, type NamedLabel, type StatusSource } from "./types";
 
 export const PLAN_STATUSES: ReadonlySet<string> = new Set([
@@ -1025,7 +1024,7 @@ export function delegationLinesRemovedOnly(before: ParsedPlan, after: ParsedPlan
 }
 
 export function bodyDigest(body: string): string {
-  return createHash("sha256").update(body, "utf8").digest("hex");
+  return sha256Hex(body);
 }
 
 export function changedLines(before: string, after: string): Array<string> {

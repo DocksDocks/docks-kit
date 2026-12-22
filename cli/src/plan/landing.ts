@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import path from "node:path";
 
 import { Effect, Result, Schema } from "effect";
@@ -15,28 +14,32 @@ import {
   type Flags,
 } from "./args";
 import { argumentBytes } from "./bytes";
+import { BRANCH_NAME, sha256Hex } from "./core";
 import {
   bodyClosures,
   checkPlanReceipt,
-  readBoundedFile,
+  readBoundedPlanFile,
   replayDispositions,
   reviewedExport,
-  verifiedReceipts,
   type GateArguments,
 } from "./dispositions";
-import { escapeControls, gateReason, requireGit } from "./gateGit";
+import { gateReason } from "./gateGit";
 import {
-  currentRepository,
-  ghResult,
-  ghResultAsync,
-  graphql,
-  graphqlAsync,
-  parseJson,
-  readSnapshot,
-} from "./github";
+  ghJsonRead,
+  ghJsonReadAsync,
+  ghRead,
+  restPages,
+  restPagesAsync,
+  restRead,
+  restReadAsync,
+} from "./ghClient";
+import { escapeControls, gitCommand, requireGit } from "./git";
+import { currentRepository, graphql, graphqlAsync, readSnapshot } from "./github";
+import { graphqlErrorMessage } from "./graphqlBatch";
 import { changedWhileShown, shownChangesOf } from "./grant";
 import { printErrorLine, printLine, refuse } from "./output";
 import { OBJECT_ID } from "./objectId";
+import { boundReceipt } from "./receipts";
 import { contractVersion, parsePlan } from "./records";
 import {
   type Landing,
@@ -50,7 +53,7 @@ import {
   writeLandingFile,
 } from "./landingRecord";
 import { landingDirectory } from "./repository";
-import { isPendingFilingLine, receiptsByPending, type ReceiptCandidate } from "./reviews";
+import { isPendingFilingLine, receiptsByPending } from "./reviews";
 import {
   LANDING_READ_DEADLINE_MS,
   PlanFiles,
@@ -115,8 +118,6 @@ export const LAND_CONFIRM_FLAGS: FlagRules = {
 };
 const LAND_CONFIRM_USAGE =
   "usage: docks-kit plan land-confirm --pr <pr> --merge <merge-commit> --base <reviewed-base> --head <reviewed-head>";
-
-export const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
 
 const RECORD_STEP = "Record the candidate";
 const RECORD_PRINTF = `printf 'Head %s\\nBase %s\\nTest merge %s\\n' "$HEAD_SHA" "$BASE_SHA" "$GITHUB_SHA"`;
@@ -250,85 +251,12 @@ function landCheckArguments(
   };
 }
 
-const ghRead = Effect.fn("plan.landing.ghRead")(function* (
-  argv: ReadonlyArray<string>,
-  what: string,
-) {
-  const result = yield* ghResult(argv);
-  if (result.status !== 0)
-    return yield* stop(`cannot read ${what}: ${result.stderr.trim() || `exit ${result.status}`}`);
-  return result.stdout;
-});
-
-const ghReadAsync = Effect.fn("plan.landing.ghReadAsync")(function* (
-  argv: ReadonlyArray<string>,
-  what: string,
-) {
-  const result = yield* ghResultAsync(argv);
-  if (result.status !== 0)
-    return yield* stop(`cannot read ${what}: ${result.stderr.trim() || `exit ${result.status}`}`);
-  return result.stdout;
-});
-
-const jsonRead = Effect.fn("plan.landing.jsonRead")(function* (
-  argv: ReadonlyArray<string>,
-  what: string,
-) {
-  return yield* parseJson(yield* ghRead(argv, what), "gh").pipe(
-    Effect.mapError(() => stop(`cannot read ${what}: gh returned invalid JSON`)),
-  );
-});
-
-const jsonReadAsync = Effect.fn("plan.landing.jsonReadAsync")(function* (
-  argv: ReadonlyArray<string>,
-  what: string,
-) {
-  return yield* parseJson(yield* ghReadAsync(argv, what), "gh").pipe(
-    Effect.mapError(() => stop(`cannot read ${what}: gh returned invalid JSON`)),
-  );
-});
-
 interface Target {
   readonly host: string;
   readonly nameWithOwner: string;
   readonly owner: string;
   readonly name: string;
 }
-
-const restRead = (target: Target, route: string) =>
-  jsonRead(["api", "--hostname", target.host, `repos/${target.nameWithOwner}/${route}`], route);
-
-const restReadAsync = (target: Target, route: string) =>
-  jsonReadAsync(
-    ["api", "--hostname", target.host, `repos/${target.nameWithOwner}/${route}`],
-    route,
-  );
-
-const restPages = (target: Target, route: string) =>
-  jsonRead(
-    [
-      "api",
-      "--hostname",
-      target.host,
-      `repos/${target.nameWithOwner}/${route}`,
-      "--paginate",
-      "--slurp",
-    ],
-    route,
-  );
-
-const restPagesAsync = (target: Target, route: string) =>
-  jsonReadAsync(
-    [
-      "api",
-      "--hostname",
-      target.host,
-      `repos/${target.nameWithOwner}/${route}`,
-      "--paginate",
-      "--slurp",
-    ],
-    route,
-  );
 
 type CheckEffect<A> = Effect.Effect<A, GateStop | PlanFailure, PlanProcess | PlanRepository>;
 
@@ -372,16 +300,8 @@ const prefetch4 = <A, B, C, D>(
     ] as const;
   });
 
-const gitCall = Effect.fn("plan.landing.gitCall")(function* (
-  args: ReadonlyArray<string>,
-  env: NodeJS.ProcessEnv = process.env,
-) {
-  const processes = yield* PlanProcess;
-  const result = yield* processes.run("git", args, { env });
-  if (result.error !== undefined)
-    return yield* stop(`git ${args.join(" ")} failed: ${result.error.message}`);
-  return result;
-});
+const gitCall = (args: ReadonlyArray<string>, env: NodeJS.ProcessEnv = process.env) =>
+  gitCommand(args, args.join(" "), { env, allowNonZero: true, mapEnoent: false });
 
 const PUSH_URL_FORMS = [
   /^https:\/\/([^/@:\s]+)\/([^/\s]+)\/([^/\s]+?)(?:\.git)?$/,
@@ -948,7 +868,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     requiredCheck(target, defaultBranch, true),
     keyedReadAsync(target, `branches/${defaultBranch}`, [["name", defaultBranch]]),
     Effect.flatMap(
-      jsonReadAsync(
+      ghJsonReadAsync(
         [
           "pr",
           "view",
@@ -1323,9 +1243,7 @@ const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
   url: string,
   gateOneBody: string,
 ) {
-  const read = yield* attempt(() =>
-    readBoundedFile("the --checklist file", checklistBytes, CHECKLIST_LIMIT),
-  );
+  const read = yield* readBoundedPlanFile("the --checklist file", checklistBytes, CHECKLIST_LIMIT);
   const expected = read
     .toString("utf8")
     .replaceAll("\r\n", "\n")
@@ -1338,7 +1256,7 @@ const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
     return yield* stop(`the --checklist file line ${malformed + 1} is not a task item`);
   const body = text(
     at(
-      yield* jsonRead(["pr", "view", url, "--json", "body"], `pull request ${options.pr}`),
+      yield* ghJsonRead(["pr", "view", url, "--json", "body"], `pull request ${options.pr}`),
       "body",
     ),
   );
@@ -1393,18 +1311,6 @@ const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
 
 const bodyLines = (body: string): Array<string> => body.split(/\r?\n/);
 
-export function boundReceipt(
-  receipts: ReadonlyArray<ReceiptCandidate>,
-  id: string,
-): ReceiptCandidate | undefined {
-  return verifiedReceipts(
-    receipts,
-    id,
-    (receipt) => `the receipt ${receipt.comment.fullDatabaseId} of the pending response ${id}`,
-    (count) => `the pending response ${id} has receipts for ${count} follow-up issues`,
-  ).first;
-}
-
 const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   target: Target,
   number: number,
@@ -1431,9 +1337,7 @@ const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
   bytes: { readonly exportFile: string; readonly results: string | undefined },
   target: Target,
 ) {
-  const exported = yield* attempt(() =>
-    reviewedExport(options.exportFile, bytes.exportFile, options.blob),
-  );
+  const exported = yield* reviewedExport(options.exportFile, bytes.exportFile, options.blob);
   const exportLabel = "the reviewed export";
   const { issue } = yield* readSnapshot(options.number, { comments: true, parent: true });
   if (!contractVersion(issue.body))
@@ -1459,7 +1363,7 @@ const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
     return yield* stop(
       `the live Goal closes ${live.join(", ") || "no other issue"}, not ${closures.join(", ") || "no other issue"}`,
     );
-  const digest = createHash("sha256").update(issue.body, "utf8").digest("hex");
+  const digest = sha256Hex(issue.body);
   let counted = "";
   if (gated) {
     yield* filingCheck(target, options.number);
@@ -1555,7 +1459,7 @@ const grantGate = Effect.fn("plan.landing.grantGate")(function* (
   digest: string,
 ) {
   const { issue } = yield* readSnapshot(options.number, { comments: true, parent: true });
-  if (createHash("sha256").update(issue.body, "utf8").digest("hex") !== digest)
+  if (sha256Hex(issue.body) !== digest)
     return yield* stop("the plan body changed after gate 6", NEITHER);
   const shown = yield* shownChangesOf(issue);
   const { body, number } = issue;
@@ -1835,7 +1739,7 @@ const confirmLanding = Effect.fn("plan.landing.confirmLanding")(function* (
   const pull = yield* runCheck(
     1,
     Effect.gen(function* () {
-      const data = yield* jsonRead(
+      const response = yield* ghJsonRead(
         [
           "api",
           "graphql",
@@ -1852,7 +1756,12 @@ const confirmLanding = Effect.fn("plan.landing.confirmLanding")(function* (
         ],
         `pull request ${pr}`,
       );
-      const prNode = at(data, "data", "repository", "pullRequest");
+      const errors = field(response, "errors");
+      if (errors !== undefined && (!Array.isArray(errors) || errors.length > 0))
+        return yield* stop(
+          `gh api graphql returned errors: ${graphqlErrorMessage(field(errors, "0"))}`,
+        );
+      const prNode = at(response, "data", "repository", "pullRequest");
       const state = String(at(prNode, "state"));
       if (state !== "MERGED") return yield* stop(`pull request ${pr} is ${state}, not MERGED`);
       const oid = String(at(prNode, "mergeCommit", "oid"));

@@ -1,6 +1,8 @@
 import { Effect } from "effect";
 
-import { ghResult, ghResultAsync, isCalendarTime } from "./github";
+import { chunksOf, isCalendarTime } from "./core";
+import { ghFailure, ghResult, ghResultAsync } from "./ghClient";
+import { classifyGraphqlBatch } from "./graphqlBatch";
 import { holdsRoundHeading } from "./reviews";
 import { ReadConcurrency } from "./services";
 import { at, field, type IssueComment, list, sameName, text } from "./types";
@@ -144,7 +146,7 @@ export const readTimelineTrust = Effect.fn("plan.readTimelineTrust")(function* (
     const trust: TimelineTrust = {
       kind: "untrusted",
       failure: "read-failed",
-      message: `cannot read ${read}: ${result.stderr.trim() || `exit ${result.status}`}`,
+      message: `cannot read ${read}: ${ghFailure(result)}`,
     };
     return trust;
   }
@@ -285,13 +287,6 @@ function labeledEventPage(node: unknown): LabeledEventPage | undefined {
   return { events, complete: !hasNextPage };
 }
 
-function chunksOf<T>(items: ReadonlyArray<T>, size: number): Array<ReadonlyArray<T>> {
-  const chunks: Array<ReadonlyArray<T>> = [];
-  for (let index = 0; index < items.length; index += size)
-    chunks.push(items.slice(index, index + size));
-  return chunks;
-}
-
 export const readTimelineTrustBatch = Effect.fn("plan.readTimelineTrustBatch")(function* (
   repository: { readonly host: string; readonly owner: string; readonly name: string },
   requests: ReadonlyArray<TimelineBatchRequest>,
@@ -333,7 +328,7 @@ export const readTimelineTrustBatch = Effect.fn("plan.readTimelineTrustBatch")(f
     const doc = docs !== undefined && docs.length === 1 ? docs[0] : undefined;
     if (doc === undefined) {
       const failure = result.status !== 0 ? "read-failed" : "invalid-json";
-      const detail = result.stderr.trim() || `exit ${result.status}`;
+      const detail = ghFailure(result);
       for (const req of chunk) {
         results.set(req.number, {
           trust: {
@@ -350,45 +345,31 @@ export const readTimelineTrustBatch = Effect.fn("plan.readTimelineTrustBatch")(f
       continue;
     }
 
-    const rawErrors = field(doc, "errors");
-    const repoNode = at(doc, "data", "repository");
-    const hasRepo = typeof repoNode === "object" && repoNode !== null;
     const requestsByAlias = new Map(chunk.map((req) => [`i${req.number}`, req]));
-    const aliasErrors = new Set<string>();
-    const labeledEventErrors = new Set<string>();
-    let hasGlobalError = rawErrors !== undefined && !Array.isArray(rawErrors);
-    if (Array.isArray(rawErrors)) {
-      for (const entry of rawErrors) {
-        const entryPath = field(entry, "path");
-        const first = Array.isArray(entryPath) ? entryPath[0] : undefined;
-        const second = Array.isArray(entryPath) ? text(entryPath[1]) : undefined;
-        const third = Array.isArray(entryPath) ? text(entryPath[2]) : undefined;
-        const req = second === undefined ? undefined : requestsByAlias.get(second);
-        if (
-          typeof entry === "object" &&
-          entry !== null &&
-          typeof field(entry, "message") === "string" &&
-          first === "repository" &&
-          second !== undefined &&
-          req !== undefined
-        ) {
-          if (third === "labeledEvents" && req.labeledEvents === true)
-            labeledEventErrors.add(second);
-          else aliasErrors.add(second);
-        } else hasGlobalError = true;
-      }
-    }
+    const classified = classifyGraphqlBatch(doc, {
+      aliases: new Set(requestsByAlias.keys()),
+      fieldErrorPredicates: (alias, fieldName) =>
+        fieldName === "labeledEvents" && requestsByAlias.get(alias)?.labeledEvents === true,
+    });
+    const { repo: repoNode, hasRepo, aliasErrors, fieldErrors } = classified;
+    const hasGlobalError = classified.malformedErrors || classified.globalErrors.length > 0;
+    const labeledEventErrors = new Set(
+      [...fieldErrors.entries()]
+        .filter(([, fields]) => fields.has("labeledEvents"))
+        .map(([alias]) => alias),
+    );
 
     const unexplainedNonZero =
       result.status !== 0 &&
       (result.status === null ||
         hasGlobalError ||
-        !Array.isArray(rawErrors) ||
+        !classified.hasErrorsKey ||
+        classified.malformedErrors ||
         (aliasErrors.size === 0 && labeledEventErrors.size === 0));
     if (hasGlobalError || !hasRepo || unexplainedNonZero) {
       const failure =
         unexplainedNonZero || (result.status !== 0 && !hasRepo) ? "read-failed" : "read-errors";
-      const detail = result.stderr.trim() || `exit ${result.status}`;
+      const detail = ghFailure(result);
       for (const req of chunk) {
         results.set(req.number, {
           trust: {

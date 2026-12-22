@@ -3,8 +3,9 @@ import path from "node:path";
 import { Effect } from "effect";
 
 import { utf8Text } from "./bytes";
-import { GIT_ENV, gateReason, gitResult, refusal } from "./gateGit";
-import { BRANCH_NAME } from "./landing";
+import { BRANCH_NAME } from "./core";
+import { gateReason } from "./gateGit";
+import { gitBatchCheck, gitResult, refusal, type GitCallOptions } from "./git";
 import { OBJECT_ID } from "./objectId";
 import type { PlanFailure } from "./types";
 
@@ -25,30 +26,18 @@ export const asRoundRefusal =
 
 export const roundGit =
   (prefix: string) =>
-  (
-    args: ReadonlyArray<string>,
-    options: {
-      readonly encoding?: "utf8" | "latin1";
-      readonly accepted?: ReadonlyArray<number>;
-      readonly input?: Uint8Array;
-    } = {},
-  ) =>
-    gitResult(args, options.encoding ?? "utf8", options.accepted ?? [0], GIT_ENV, {
-      prefix,
-      input: options.input,
-    });
+  (args: ReadonlyArray<string>, options: Omit<GitCallOptions, "prefix"> = {}) =>
+    gitResult(args, { ...options, prefix });
 
 const resolveHeadAndTip = Effect.fn("plan.roundGit.resolveHeadAndTip")(function* (
   prefix: string,
   defaultBranch: string,
 ) {
-  const input = Buffer.from(
-    `HEAD^{commit}\nrefs/remotes/origin/${defaultBranch}^{commit}\n`,
-    "utf8",
+  const lines = yield* gitBatchCheck(
+    "%(objectname)",
+    ["HEAD^{commit}", `refs/remotes/origin/${defaultBranch}^{commit}`],
+    { prefix },
   );
-  const lines = (yield* roundGit(prefix)(["cat-file", "--batch-check=%(objectname)"], {
-    input,
-  })).stdout.split("\n");
   const head = (lines[0] ?? "").trim();
   const tip = (lines[1] ?? "").trim();
   return {

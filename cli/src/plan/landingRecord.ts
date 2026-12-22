@@ -2,7 +2,7 @@ import path from "node:path";
 
 import { Effect } from "effect";
 
-import { escapeControls, requireGit } from "./gateGit";
+import { escapeControls, requireGit } from "./git";
 import type { MergeCommit } from "./github";
 import { refuse } from "./output";
 import { landingDirectory } from "./repository";
