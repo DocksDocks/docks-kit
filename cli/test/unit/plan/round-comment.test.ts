@@ -655,6 +655,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
   });
 
   it.each([
+    { label: "a single lens block", blocks: [lensBlock(1, "correctness")], message: PANEL },
     {
       label: "lens blocks out of order",
       blocks: [
@@ -662,6 +663,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
         lensBlock(1, "correctness"),
         lensBlock(1, "text-and-safety"),
       ],
+      message: PANEL,
+    },
+    {
+      label: "two lens blocks",
+      blocks: LENSES.slice(0, 2).map((lens) => lensBlock(1, lens)),
       message: PANEL,
     },
     {

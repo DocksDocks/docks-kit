@@ -1095,6 +1095,51 @@ describe("plan reviews", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "plan edit wires post-pass advice across narrowing and finding-list gates",
+    () => {
+      it.each([
+        {
+          label: "a filing response before round 3",
+          text: body(),
+          response: passResponse(1, 3),
+          transform: changeAcceptance,
+          expected: [planRoundAdvice("Acceptance")],
+        },
+        {
+          label: "an added Files path on a plan with finding lists",
+          text: LISTS_BODY,
+          response: passResponse(1),
+          transform: addFilesPath,
+          expected: [CODE_ROUND_ADVICE],
+        },
+        {
+          label: "a changed Acceptance row on a plan that closes an issue",
+          text: CLOSING_BODY,
+          response: passResponse(1),
+          transform: changeAcceptance,
+          expected: [planRoundAdvice("Acceptance")],
+        },
+        {
+          label: "a results edit that drops hard-break spaces after a pass",
+          text: HARD_BREAK_BODY,
+          response: passResponse(1),
+          transform: verificationEdit,
+          expected: [planRoundAdvice("Research")],
+        },
+      ])(
+        "$label",
+        ({ label, text, response, transform, expected }) => {
+          const context = planCliContext();
+          const edited = context.edit(passedPlan(context, text, response), transform);
+          expectSuccess(edited, `edit after a plan pass: ${label}`);
+          expect(advice(edited)).toStrictEqual(expected);
+        },
+        SPAWN_TIMEOUT_MS,
+      );
+    },
+  );
+
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
     "plan edit advises no round for a parent edit that keeps its Goal, Acceptance, and Do not touch",
     () => {
