@@ -25,9 +25,9 @@ import {
   HostProcess,
   PROCESS_STOP_GRACE_MS,
   processFailureSummary,
-  which,
   type ProcessOptions,
 } from "../../src/engine-native/exec";
+import { which } from "../../src/engine-native/which";
 import { hostOs } from "../../src/engine-native/os";
 import {
   endFixture,

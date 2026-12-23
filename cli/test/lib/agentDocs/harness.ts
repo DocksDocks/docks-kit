@@ -8,30 +8,33 @@
  */
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   readlinkSync,
-  realpathSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { join, posix } from "node:path";
 import { Effect } from "effect";
-import { expect, onTestFinished } from "vitest";
 
 import { runAgentDocs } from "../../../src/agentDocs/commands";
 import { AgentDocsServicesLive } from "../../../src/agentDocs/services";
 import { BUN_RUNTIME, type CliResult, runCli } from "../cliEntry";
-import { gitEnv } from "../gitFixture";
-import { copyEmptyGitRepo } from "../gitSandbox";
+import {
+  type Fixture,
+  type FixtureOptions,
+  IS_ROOT,
+  captureInProcess,
+  expectRun,
+  fixture,
+} from "../cliHarness";
 import { TEST_TIMEOUT_MS } from "../spawnTimeout";
 import { type Helper, usageLine } from "./entry";
+
+export { type Fixture, IS_ROOT, captureInProcess, expectRun, fixture };
 
 const MARKDOWN_BRIDGE_TIMEOUT_MS = TEST_TIMEOUT_MS;
 const MARKDOWN_BRIDGE_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
@@ -171,9 +174,6 @@ export function withBunMarkdown<T>(fn: () => T): T {
  */
 export const AGENT_DOCS_HOST_SUPPORTED = process.platform !== "win32";
 
-/** A mode-0 file or folder blocks nobody when the tests run as root. */
-export const IS_ROOT = process.getuid?.() === 0;
-
 /**
  * Whether the file system of the fixture folders keeps names that differ only in letter case apart. The default
  * macOS file system does not, so a fixture that holds such a pair cannot exist there.
@@ -189,114 +189,6 @@ export const CASE_SENSITIVE_NAMES = ((): boolean => {
 })();
 export const CASE_INSENSITIVE_SKIP =
   "the file system does not keep names that differ only in letter case apart";
-
-export type FixtureOptions = {
-  readonly git?: boolean;
-  /** A path and its text; `undefined` skips the entry. */
-  readonly files?: Readonly<Record<string, string | undefined>>;
-  /** A path and its symlink target. */
-  readonly links?: Readonly<Record<string, string>>;
-  /** Empty folders. */
-  readonly dirs?: ReadonlyArray<string>;
-  /** A path and the mode it gets last. */
-  readonly modes?: Readonly<Record<string, number>>;
-};
-
-export type Fixture = {
-  readonly dir: string;
-  readonly env: NodeJS.ProcessEnv;
-};
-
-/** Build one fixture folder; it goes away, locked entries included, when the case ends. */
-export function fixture({
-  git = false,
-  files = {},
-  links = {},
-  dirs = [],
-  modes = {},
-}: FixtureOptions = {}): Fixture {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-docs-")));
-  const locked: Array<string> = [];
-  onTestFinished(() => {
-    for (const path of locked) chmodSync(path, 0o700);
-    rmSync(dir, { recursive: true, force: true });
-  });
-  const env = gitEnv({
-    // The global ignore file ($XDG_CONFIG_HOME/git/ignore) applies also without a global config file.
-    GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: "core.excludesFile",
-    GIT_CONFIG_VALUE_0: "/dev/null",
-    // Outside git, no repository above the fixture may answer `git rev-parse`.
-    GIT_CEILING_DIRECTORIES: dirname(dir),
-  });
-  if (git) copyEmptyGitRepo(dir);
-  const at = (path: string): string => {
-    const abs = join(dir, path);
-    mkdirSync(dirname(abs), { recursive: true });
-    return abs;
-  };
-  for (const folder of dirs) mkdirSync(join(dir, folder), { recursive: true });
-  for (const [path, text] of Object.entries(files)) {
-    if (text !== undefined) writeFileSync(at(path), text);
-  }
-  for (const [path, target] of Object.entries(links)) symlinkSync(target, at(path));
-  for (const [path, mode] of Object.entries(modes)) {
-    chmodSync(join(dir, path), mode);
-    locked.push(join(dir, path));
-  }
-  return { dir, env };
-}
-
-export function captureInProcess(
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  execute: () => number,
-): CliResult {
-  const savedCwd = process.cwd();
-  const savedEnv = new Map<string, string | undefined>();
-  for (const key of new Set([...Object.keys(process.env), ...Object.keys(env)])) {
-    savedEnv.set(key, process.env[key]);
-  }
-  let stdout = "";
-  let stderr = "";
-  const origStdoutDesc = Object.getOwnPropertyDescriptor(process.stdout, "write");
-  const origStderrDesc = Object.getOwnPropertyDescriptor(process.stderr, "write");
-  const intercept =
-    (target: "stdout" | "stderr"): typeof process.stdout.write =>
-    (chunk: string | Uint8Array): boolean => {
-      const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
-      if (target === "stdout") stdout += text;
-      else stderr += text;
-      return true;
-    };
-  process.stdout.write = intercept("stdout");
-  process.stderr.write = intercept("stderr");
-  try {
-    for (const key of Object.keys(process.env)) {
-      if (!(key in env)) delete process.env[key];
-    }
-    for (const [key, value] of Object.entries(env)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-    process.chdir(cwd);
-    const status = execute();
-    return { status, stdout, stderr };
-  } finally {
-    process.chdir(savedCwd);
-    for (const key of Object.keys(process.env)) {
-      if (!savedEnv.has(key)) delete process.env[key];
-    }
-    for (const [key, value] of savedEnv) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-    if (origStdoutDesc === undefined) Reflect.deleteProperty(process.stdout, "write");
-    else Object.defineProperty(process.stdout, "write", origStdoutDesc);
-    if (origStderrDesc === undefined) Reflect.deleteProperty(process.stderr, "write");
-    else Object.defineProperty(process.stderr, "write", origStderrDesc);
-  }
-}
 
 /** Run `<helper> <args>` in the fixture folder, or in its subfolder `sub`. */
 export function run(helper: Helper, args: ReadonlyArray<string>, fx: Fixture, sub = ""): CliResult {
@@ -314,25 +206,6 @@ export function runCliHelper(
   sub = "",
 ): CliResult {
   return runCli(["agent-docs", helper, ...args], { cwd: join(fx.dir, sub), env: fx.env });
-}
-
-/** The stdout of a run that prints `lines`: each line ends with a newline. */
-export function output(lines: ReadonlyArray<string>): string {
-  return lines.map((line) => `${line}\n`).join("");
-}
-
-/** The whole stdout, the whole stderr, and the status of one run. */
-export function expectRun(
-  result: CliResult,
-  status: number,
-  lines: ReadonlyArray<string>,
-  stderr = "",
-): void {
-  expect({ status: result.status, stdout: result.stdout, stderr: result.stderr }).toEqual({
-    status,
-    stdout: output(lines),
-    stderr,
-  });
 }
 
 /** A usage error: exit 1, no stdout, and the usage line of the entry on stderr. */
