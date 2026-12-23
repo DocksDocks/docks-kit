@@ -197,7 +197,7 @@ if (counterFile) {
   fs.writeFileSync(counterFile, String(count));
 }
 if (logFile) {
-  fs.appendFileSync(logFile, JSON.stringify({ cwd, modelSelector, thinking, toolsArg, count }) + '\\n');
+  fs.appendFileSync(logFile, JSON.stringify({ cwd, modelSelector, thinking, toolsArg, count, prompt }) + '\\n');
 }
 
 const shardMatch = /Shard input file: ([^\\n]+)/.exec(prompt);
@@ -581,6 +581,10 @@ test('judge.mjs builds symlink-free blinded .judge-view without results.md/cases
     .split('\n')
     .map((line) => JSON.parse(line));
   assert.equal(logs[0].toolsArg, 'read,grep,glob', 'judge must pass read,grep,glob without find');
+  assert.match(
+    logs[0].prompt,
+    /The blinded judge view omits case\.json, findings\.json, meta\.json, report\.md, manifest\.json, judgments\.json, judge-meta\.json, and any snapshot review-benchmark\/results\.md or review-benchmark\/cases\//,
+  );
 
   const viewDir = path.join(ws, '.judge-view');
   const viewEntries = fs.readdirSync(viewDir, { recursive: true, encoding: 'utf8' });
@@ -1368,4 +1372,186 @@ test('packJudgeShards enforces both maxItems and maxFindings caps across per-cas
     oversizedShards.map((shard) => shard.weight),
     [150, 5],
   );
+});
+
+test('judgeReadScope allows confirmed-missing failed probes of omitted in-view files and records them in missing', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/.agents/skills/review-benchmark/SKILL.md', '# Skill\n');
+
+  const clean = judgeReadScope([{ name: 'read', path: 'code-1/snapshot/src/app.mjs' }], viewDir);
+  assert.deepEqual(clean, { outside: [] });
+
+  const probed = judgeReadScope(
+    [
+      {
+        name: 'read',
+        path: 'code-1/snapshot/.agents/skills/review-benchmark/results.md',
+        error: true,
+      },
+      {
+        name: 'grep',
+        path: 'code-1/case.json',
+        pattern: 'known',
+        error: true,
+      },
+    ],
+    viewDir,
+  );
+  assert.deepEqual(probed, {
+    outside: [],
+    missing: [
+      'read: code-1/snapshot/.agents/skills/review-benchmark/results.md',
+      'grep: code-1/case.json',
+    ],
+  });
+});
+
+test('judgeReadScope still rejects omitted in-view paths when error is false or undefined', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+
+  for (const extra of [{ error: false }, {}]) {
+    const res = judgeReadScope(
+      [
+        {
+          name: 'read',
+          path: 'code-1/snapshot/.agents/skills/review-benchmark/results.md',
+          ...extra,
+        },
+        {
+          name: 'grep',
+          path: 'code-1/case.json',
+          pattern: 'known',
+          ...extra,
+        },
+      ],
+      viewDir,
+    );
+    assert.deepEqual(res.outside, [
+      'read: forbidden file code-1/snapshot/.agents/skills/review-benchmark/results.md',
+      'grep: forbidden file code-1/case.json',
+    ]);
+    assert.equal('missing' in res, false);
+  }
+});
+
+test('judgeReadScope still rejects failed probes when the omitted in-view path exists or is a dangling symlink', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/.agents/skills/review-benchmark/results.md', '# Leaked\n');
+  put(viewDir, 'code-1/case.json', '{"id":"code-1"}\n');
+
+  const existingRes = judgeReadScope(
+    [
+      {
+        name: 'read',
+        path: 'code-1/snapshot/.agents/skills/review-benchmark/results.md',
+        error: true,
+      },
+      {
+        name: 'grep',
+        path: 'code-1/case.json',
+        error: true,
+      },
+    ],
+    viewDir,
+  );
+  assert.deepEqual(existingRes.outside, [
+    'read: forbidden file code-1/snapshot/.agents/skills/review-benchmark/results.md',
+    'grep: forbidden file code-1/case.json',
+  ]);
+  assert.equal('missing' in existingRes, false);
+
+  const linkView = path.join(root, '.judge-view-links');
+  put(linkView, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  fs.mkdirSync(path.join(linkView, 'code-1/snapshot/.agents/skills/review-benchmark'), { recursive: true });
+  fs.symlinkSync(
+    'nonexistent-results.md',
+    path.join(linkView, 'code-1/snapshot/.agents/skills/review-benchmark/results.md'),
+  );
+  fs.symlinkSync('nonexistent-case.json', path.join(linkView, 'code-1/case.json'));
+  fs.symlinkSync('meta.json', path.join(linkView, 'code-1/alias.json'));
+
+  const danglingRes = judgeReadScope(
+    [
+      {
+        name: 'read',
+        path: 'code-1/snapshot/.agents/skills/review-benchmark/results.md',
+        error: true,
+      },
+      {
+        name: 'grep',
+        path: 'code-1/case.json',
+        error: true,
+      },
+      {
+        name: 'read',
+        path: 'code-1/alias.json',
+        error: true,
+      },
+    ],
+    linkView,
+  );
+  assert.deepEqual(danglingRes.outside, [
+    'read: forbidden file code-1/snapshot/.agents/skills/review-benchmark/results.md',
+    'grep: forbidden file code-1/case.json',
+    'read: forbidden file code-1/alias.json',
+  ]);
+  assert.equal('missing' in danglingRes, false);
+});
+
+test('judgeReadScope still rejects failed probes with non-empty resultFiles, out-of-view paths, or mixed lists', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+
+  const withResults = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: 'code-1/case.json',
+        error: true,
+        resultFiles: ['code-1/snapshot/src/app.mjs'],
+      },
+      {
+        name: 'grep',
+        path: 'code-1/snapshot',
+        error: true,
+        resultFiles: ['code-1/snapshot/.agents/skills/review-benchmark/results.md'],
+      },
+    ],
+    viewDir,
+  );
+  assert.deepEqual(withResults.outside, [
+    'grep: forbidden file code-1/case.json',
+    'grep result: forbidden file code-1/snapshot/.agents/skills/review-benchmark/results.md',
+  ]);
+
+  const absMissingOutside = path.join(root, 'absent-outside.json');
+  const outOfView = judgeReadScope(
+    [
+      { name: 'read', path: '../findings.json', error: true },
+      { name: 'read', path: '/etc/passwd', error: true },
+      { name: 'read', path: absMissingOutside, error: true },
+      { name: 'read', path: 'https://github.com/DocksDocks/docks-kit', error: true },
+    ],
+    viewDir,
+  );
+  assert.deepEqual(outOfView.outside, [
+    'read: ../findings.json',
+    'read: /etc/passwd',
+    `read: ${absMissingOutside}`,
+    'read: forbidden url https://github.com/DocksDocks/docks-kit',
+  ]);
+  assert.equal('missing' in outOfView, false);
+
+  const mixedList = judgeReadScope(
+    [{ name: 'read', path: 'code-1/case.json;../findings.json', error: true }],
+    viewDir,
+  );
+  assert.deepEqual(mixedList.outside, ['read: ../findings.json']);
 });
