@@ -591,26 +591,26 @@ function expandReadToolPaths(rawPath, realRoot) {
     }
   }
   const segments = hasSemiSplit ? [...semiParts] : [rawPath];
+  const queryHead = rawPath.replace(JSON_QUERY_SUFFIX, '');
+  if (hasSemiSplit && queryHead !== rawPath && !queryHead.includes(';')) segments.push(queryHead);
   const expanded = new Set();
   for (const segment of segments) {
-    const urlCheckTarget = hasSemiSplit ? unwrapSemicolonBareUrl(segment) : segment;
+    const urlCheckTarget = hasSemiSplit && segment !== queryHead ? unwrapSemicolonBareUrl(segment) : segment;
     if (isJudgeUrlTarget(urlCheckTarget) || existingLocalTargetPath(segment, realRoot) !== null) {
       expanded.add(segment);
       continue;
     }
     let splitSegment = false;
-    const segmentHasQuotes = segment.includes('"') || segment.includes("'");
+    const unsplitForms = [];
     for (const form of collectReadListForms(segment, realRoot)) {
       const comma = splitBraceList(form, isComma);
       if (comma.hasDelimiter) {
         splitSegment = true;
         let allCommaPartsKnown = true;
-        let hasExistingSpacedCommaPart = false;
         for (const cpart of comma.parts) {
           const cnorm = normalizeJudgeTargetInput(cpart);
           const existingLocal = existingLocalTargetPath(cpart, realRoot);
           if (existingLocal !== null) {
-            if (/\s/.test(existingLocal)) hasExistingSpacedCommaPart = true;
             expanded.add(cpart);
           } else if (isJudgeUrlTarget(cnorm)) {
             expanded.add(cpart);
@@ -631,18 +631,33 @@ function expandReadToolPaths(rawPath, realRoot) {
             }
           }
         }
-        if (!allCommaPartsKnown && segmentHasQuotes && !hasExistingSpacedCommaPart) {
-          const quotedSpace = splitQuotedBraceList(form, isSpace);
-          if (quotedSpace.hasDelimiter) {
-            for (const piece of quotedSpace.parts) {
-              for (const pform of collectReadListForms(piece, realRoot)) {
-                const pcomma = splitBraceList(pform, isComma);
-                if (pcomma.hasDelimiter) {
-                  for (const pc of pcomma.parts) {
-                    expanded.add(pc);
+        if (!allCommaPartsKnown) {
+          const quoteFallbackParts = comma.parts.filter(
+            (part) =>
+              !(
+                !/["']/.test(part) &&
+                existingLocalTargetPath(normalizeJudgeTargetInput(part), realRoot) !== null &&
+                /\s/.test(part)
+              ),
+          );
+          const quoteFallbackTarget = quoteFallbackParts.join(',');
+          if (/["']/.test(quoteFallbackTarget)) {
+            const quotedSpace = splitQuotedBraceList(quoteFallbackTarget, isSpace);
+            if (quotedSpace.hasDelimiter) {
+              for (const piece of quotedSpace.parts) {
+                const strippedPiece = piece.replace(/,+$/, '').trim();
+                if (!strippedPiece || existingLocalTargetPath(strippedPiece, realRoot) !== null) {
+                  continue;
+                }
+                for (const pform of collectReadListForms(piece, realRoot)) {
+                  const pcomma = splitBraceList(pform, isComma);
+                  if (pcomma.hasDelimiter) {
+                    for (const pc of pcomma.parts) {
+                      expanded.add(pc);
+                    }
+                  } else {
+                    expanded.add(piece);
                   }
-                } else {
-                  expanded.add(piece);
                 }
               }
             }
@@ -675,9 +690,13 @@ function expandReadToolPaths(rawPath, realRoot) {
             expanded.add(piece);
           }
         }
+      } else {
+        unsplitForms.push(form);
       }
     }
-    if (!splitSegment) {
+    if (splitSegment) {
+      for (const form of unsplitForms) expanded.add(form);
+    } else {
       expanded.add(segment);
     }
   }

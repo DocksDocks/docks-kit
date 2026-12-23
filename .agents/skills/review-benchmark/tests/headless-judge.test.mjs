@@ -1209,6 +1209,44 @@ test('judgeReadScope limits bare-URL shortcut to unstripped bare URLs and preser
   }
 });
 
+test('judgeReadScope closes semicolon query-head URL escapes, preserves unsplit inner forms, and filters spaced comma parts per-part', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/sample manifest.json', '{"sample":true}\n');
+  const absPairs = path.join(root, 'pairs.json');
+  put(root, 'pairs.json', '{"cases":[]}\n');
+
+  const allowedReads = [
+    'code-1/snapshot/fixtures/sample manifest.json,"code-1/snapshot/src/app.mjs"',
+    '"code-1/snapshot/fixtures/sample manifest.json", "code-1/snapshot/src/app.mjs"',
+    'code-1/snapshot/fixtures/sample manifest.json,code-1/snapshot/src/*.mjs',
+    'code-1/snapshot/fixtures/sample manifest.json,code-1/snapshot/src/app.mjs:1-5,10-15',
+  ];
+
+  for (const readPath of allowedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+
+  const rejectedReads = [
+    ' https://bun.invalid/a,../pairs.json?q=.k;x',
+    '"https://bun.invalid/a,../pairs.json?q=.k;x"',
+    '"www.bun.invalid/a,../pairs.json?q=.k;x"',
+    '"artifact://1,../pairs.json?q=.k;x"',
+    '""../pairs.json" "',
+    `""${absPairs}" "`,
+    '""../pairs.json:raw" "',
+    '"code-1/snapshot/fixtures/sample manifest.json", "code-1/snapshot/src/app.mjs" "../pairs.json,code-1/snapshot/src/app.mjs"',
+    'code-1/snapshot/fixtures/sample manifest.json, "code-1/snapshot/src/app.mjs" "../pairs.json,code-1/snapshot/src/app.mjs"',
+  ];
+
+  for (const readPath of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+});
+
 test('packJudgeShards enforces both maxItems and maxFindings caps across per-case chunking and bin-packing', () => {
   const makeBundle = (caseId, idx, weight) => ({
     caseId,
