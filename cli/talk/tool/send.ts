@@ -52,7 +52,7 @@ import { type Selector, probeState } from "./targets";
 
 const REPLY_DELIVERED = "Delivered: the reply reached the asker.";
 
-interface SendInput {
+export interface SendInput {
   readonly text: string;
   readonly attachments: NonNullable<TalkParams["attachments"]>;
   readonly noWake: boolean;

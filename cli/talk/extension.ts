@@ -94,6 +94,7 @@ import { TALK_SHORTCUT } from "./ui/views";
 
 export {
   HANDOVER_FLOW_OPEN,
+  HANDOVER_HOST_ERROR,
   HANDOVER_IN_SUBAGENT,
   HANDOVER_NEEDS_SIDE_TURN,
   HANDOVER_NEEDS_TUI,
@@ -105,10 +106,16 @@ export {
   SWEEP_INTERVAL_MS,
   TALK_SINGLETON_KEY,
   type TalkProcess,
+  type TalkRuntimeOptions,
+  type TalkTransportRuntime,
   type TransportFacade,
   type TransportHooks,
   makeTalkTransport,
 } from "./host/singleton";
+
+declare const __TALK_BUILD_ID__: string | undefined;
+export const TALK_BUILD_ID: string =
+  typeof __TALK_BUILD_ID__ === "undefined" ? import.meta.url : __TALK_BUILD_ID__;
 
 export const REPAIR_INTERVAL_MS = 1_000;
 
@@ -697,7 +704,7 @@ export const makeTalkExtension = (
       });
       return;
     }
-    const talk = processSingleton({ makeTransport, clock, report });
+    const talk = processSingleton(TALK_BUILD_ID, { makeTransport, clock, report });
     if (talk === undefined) {
       if (Reflect.get(globalThis, VERSION_NOTICE_KEY) !== true) {
         Reflect.set(globalThis, VERSION_NOTICE_KEY, true);

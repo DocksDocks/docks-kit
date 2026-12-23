@@ -65,6 +65,12 @@ function inspectSnapshot(
   readonly writeError: { readonly code: unknown; readonly errcode: unknown };
 } {
   const snapshot = opener(file);
+  let result: {
+    readonly version: number;
+    readonly busyTimeout: unknown;
+    readonly enabledSince: unknown;
+    readonly writeError: { readonly code: unknown; readonly errcode: unknown };
+  };
   try {
     const busyTimeout = snapshot.db.prepare("PRAGMA busy_timeout").get()?.["timeout"];
     const enabledSince =
@@ -76,10 +82,48 @@ function inspectSnapshot(
     const writeError = readErrorShape(() => {
       snapshot.db.exec("PRAGMA user_version = 99");
     });
-    return { version: snapshot.version, busyTimeout, enabledSince, writeError };
+    result = { version: snapshot.version, busyTimeout, enabledSince, writeError };
   } finally {
     snapshot.close();
   }
+  expect(() => snapshot.db.prepare("PRAGMA user_version").get()).toThrow();
+  return result;
+}
+
+function sliceBetween(source: string, start: string, end?: string): string {
+  const from = source.indexOf(start);
+  expect(from, `missing start marker: ${start}`).toBeGreaterThanOrEqual(0);
+  if (end === undefined) return source.slice(from).trim();
+  const to = source.indexOf(end, from + start.length);
+  expect(to, `missing end marker: ${end}`).toBeGreaterThan(from);
+  return source.slice(from, to).trim();
+}
+
+function normalizedCliSnapshotSource(): string {
+  const raw = readFileSync(
+    join(REPO_DIR, "cli/src/engine-native/telemetrySnapshot.ts"),
+    "utf8",
+  ).replaceAll("\r\n", "\n");
+  return sliceBetween(raw, "const SQLITE_BUSY =").replaceAll("rawPlatform()", "process.platform");
+}
+
+function normalizedPluginSnapshotSource(): string {
+  const raw = readFileSync(
+    join(REPO_DIR, "SoT/.omp/plugin/extensions/review-telemetry-core.ts"),
+    "utf8",
+  ).replaceAll("\r\n", "\n");
+  const constants = sliceBetween(raw, "const SQLITE_BUSY =", "\nconst DISPATCH_LINE =");
+  const beforeAsyncWait = sliceBetween(
+    raw,
+    "interface TelemetrySnapshot {",
+    "\nasync function waitForLockAsync(",
+  );
+  const afterAsyncWait = sliceBetween(
+    raw,
+    "function isBusyError(",
+    "\nasync function openTelemetrySnapshotAsync(",
+  );
+  return `${constants}\n\n${beforeAsyncWait}\n\n${afterAsyncWait}`;
 }
 
 describe("telemetrySnapshot parity with review-telemetry-core", () => {
@@ -134,6 +178,8 @@ describe("telemetrySnapshot parity with review-telemetry-core", () => {
         cliPinned.close();
         pluginPinned.close();
       }
+      expect(() => cliPinned.db.prepare("PRAGMA user_version").get()).toThrow();
+      expect(() => pluginPinned.db.prepare("PRAGMA user_version").get()).toThrow();
 
       const cliFresh = inspectSnapshot(cliOpenTelemetrySnapshot, file);
       const pluginFresh = inspectSnapshot(pluginOpenTelemetrySnapshot, file);
@@ -142,6 +188,30 @@ describe("telemetrySnapshot parity with review-telemetry-core", () => {
     } finally {
       writer.close();
     }
+  });
+
+  it("closes the underlying database handle on close()", () => {
+    const file = join(tempDir(), "kit.db");
+    seedWalStore(file, 2, 12345);
+    for (const opener of [cliOpenTelemetrySnapshot, pluginOpenTelemetrySnapshot]) {
+      const snap = opener(file);
+      expect(snap.db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+      snap.close();
+      expect(() => snap.db.prepare("PRAGMA user_version").get()).toThrow();
+    }
+  });
+
+  it("keeps synchronous snapshot source identical to review-telemetry-core", () => {
+    const cliSource = normalizedCliSnapshotSource();
+    const pluginSource = normalizedPluginSnapshotSource();
+
+    expect(cliSource).toContain("/dev/fd/");
+    expect(cliSource).toContain("DARWIN_O_EXLOCK");
+    expect(cliSource).toContain("-journal");
+    expect(cliSource).toContain("SQLITE_CANTOPEN");
+    expect(cliSource).toContain("tryReadClosedWal");
+    expect(cliSource).toContain("waitForLock");
+    expect(cliSource).toBe(pluginSource);
   });
 
   it("matches error shapes on missing and corrupt files", () => {

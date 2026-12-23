@@ -2,7 +2,7 @@ import { Predicate, Schema } from "effect";
 
 import type { AgentRef } from "../tool/asks";
 import type { SendOptions, SessionMode, TalkMessage } from "../tool/host";
-import { TYPE_BUILDER_MEMBERS, type TypeBuilder } from "../tool/schema";
+import { TYPE_BUILDER_MEMBERS, type TypeBuilder } from "../tool/tool";
 import type { TalkCardRenderer } from "../ui/card";
 import type { FlowUi } from "../ui/command";
 import { TALK_SHORTCUT } from "../ui/views";

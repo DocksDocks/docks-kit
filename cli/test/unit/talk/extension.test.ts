@@ -26,6 +26,7 @@ import {
   OMP_VERSION_NEEDED,
   REPAIR_INTERVAL_MS,
   SWEEP_INTERVAL_MS,
+  TALK_BUILD_ID,
   TALK_SINGLETON_KEY,
   type RegisterAnswer,
   type TalkExtensionOptions,
@@ -1112,6 +1113,35 @@ describe("runtime (E12)", () => {
       expect(stderr[0]).toContain("another version of talk");
     },
   );
+
+  it("derives source-mode TALK_BUILD_ID from extension.ts and matches singletons against it", async () => {
+    expect(TALK_BUILD_ID.endsWith("/cli/talk/extension.ts")).toBe(true);
+    const staleBuildId = TALK_BUILD_ID.replace(
+      "/cli/talk/extension.ts",
+      "/cli/talk/host/singleton.ts",
+    );
+    expect(staleBuildId).not.toBe(TALK_BUILD_ID);
+
+    Reflect.set(globalThis, TALK_SINGLETON_KEY, { buildId: staleBuildId });
+    const rejected = new FakeSession("s-rejected");
+    await factory()(rejected.pi);
+    expect(rejected.registerCalls).toBe(0);
+    expect(rejected.handlers.size).toBe(0);
+    expect(stderr).toHaveLength(1);
+    expect(stderr[0]).toContain("another version of talk");
+
+    clearGlobals();
+    stderr.length = 0;
+
+    const first = await start(factory(), "s-first");
+    const singleton: unknown = Reflect.get(globalThis, TALK_SINGLETON_KEY);
+    expect(Predicate.hasProperty(singleton, "buildId") && singleton.buildId).toBe(TALK_BUILD_ID);
+    const second = await start(factory(), "s-second");
+    expect(Reflect.get(globalThis, TALK_SINGLETON_KEY)).toBe(singleton);
+    expect(first.tools.has("talk")).toBe(true);
+    expect(second.tools.has("talk")).toBe(true);
+    expect(stderr).toEqual([]);
+  });
 
   it("shares one singleton between two module evaluations, so a reply completes the waiter of the other", async () => {
     vi.resetModules();

@@ -14,10 +14,6 @@ import type { AdmissionCheck, RegistrationInput, RegistrationUpdate } from "../t
 import type { RequestHandler, Target } from "../transport/request";
 import { TalkTransport, type TalkTransportOptions } from "../transport/transport";
 
-declare const __TALK_BUILD_ID__: string | undefined;
-const TALK_BUILD_ID: string =
-  typeof __TALK_BUILD_ID__ === "undefined" ? import.meta.url : __TALK_BUILD_ID__;
-
 export const TALK_SINGLETON_KEY = Symbol.for("docks-kit.talk");
 export const VERSION_NOTICE_KEY = Symbol.for("docks-kit.talk.version-notice");
 export const SWEEP_INTERVAL_MS = 1_000;
@@ -41,12 +37,12 @@ export interface TransportHooks {
   readonly report: (error: unknown) => void;
 }
 
-interface TalkTransportRuntime {
+export interface TalkTransportRuntime {
   readonly facade: TransportFacade;
   readonly dispose: () => Promise<void>;
 }
 
-interface TalkRuntimeOptions extends Omit<TalkTransportOptions, "admit"> {
+export interface TalkRuntimeOptions extends Omit<TalkTransportOptions, "admit"> {
   readonly services?: Layer.Layer<never> | undefined;
 }
 
@@ -209,7 +205,10 @@ interface ProcessOptions {
   readonly report: (error: unknown) => void;
 }
 
-const createProcess = ({ makeTransport, clock, report }: ProcessOptions): TalkProcess => {
+const createProcess = (
+  buildId: string,
+  { makeTransport, clock, report }: ProcessOptions,
+): TalkProcess => {
   const owners = new Map<string, RegistrationOwner>();
   const starting = new Set<StartingRegistration>();
   const asks = makeAskStore(clock);
@@ -262,7 +261,7 @@ const createProcess = ({ makeTransport, clock, report }: ProcessOptions): TalkPr
   const cancelSecret = randomBytes(KEY_BYTES);
 
   return {
-    buildId: TALK_BUILD_ID,
+    buildId,
     transport,
     asks,
     cancelKey: (sessionId, receiver, messageId) =>
@@ -284,15 +283,18 @@ const createProcess = ({ makeTransport, clock, report }: ProcessOptions): TalkPr
   };
 };
 
-const sameBuild = (value: unknown): value is TalkProcess =>
-  Predicate.hasProperty(value, "buildId") && value.buildId === TALK_BUILD_ID;
+const sameBuild = (value: unknown, buildId: string): value is TalkProcess =>
+  Predicate.hasProperty(value, "buildId") && value.buildId === buildId;
 
-export const processSingleton = (options: ProcessOptions): TalkProcess | undefined => {
+export const processSingleton = (
+  buildId: string,
+  options: ProcessOptions,
+): TalkProcess | undefined => {
   const existing: unknown = Reflect.get(globalThis, TALK_SINGLETON_KEY);
   if (existing === undefined) {
-    const created = createProcess(options);
+    const created = createProcess(buildId, options);
     Reflect.set(globalThis, TALK_SINGLETON_KEY, created);
     return created;
   }
-  return sameBuild(existing) ? existing : undefined;
+  return sameBuild(existing, buildId) ? existing : undefined;
 };

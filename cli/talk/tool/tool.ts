@@ -21,6 +21,7 @@ export {
   type PeerTransport,
   type RequestAnswer,
   type TalkSelf,
+  type TalkToolOutcome,
   type ToolContext,
 } from "./context";
 export {
@@ -34,6 +35,7 @@ export {
   TALK_TOOL_DESCRIPTION,
   TALK_TOOL_LABEL,
   TALK_TOOL_NAME,
+  TYPE_BUILDER_MEMBERS,
   TalkParams,
   type TypeBuilder,
   talkParameters,
