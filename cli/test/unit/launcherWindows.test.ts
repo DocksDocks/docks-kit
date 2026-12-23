@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   utimesSync,
@@ -134,6 +135,10 @@ function runLauncher(
   fixture: LauncherFixture,
   architecture: { readonly native: string; readonly wow64?: string },
   args: ReadonlyArray<string>,
+  options?: {
+    readonly prelude?: ReadonlyArray<string>;
+    readonly env?: Readonly<Record<string, string>>;
+  },
 ) {
   if (pwshExecutable === null)
     throw new Error("docks-kit.ps1 requires a resolvable pwsh interpreter");
@@ -147,6 +152,7 @@ function runLauncher(
     "function Invoke-WebRequest { throw 'unexpected download' }",
     `$env:PROCESSOR_ARCHITECTURE=${literal(architecture.native)}`,
     `$env:PROCESSOR_ARCHITEW6432=${literal(architecture.wow64 ?? "")}`,
+    ...(options?.prelude ?? []),
     `& ${[join(fixture.root, "docks-kit.ps1"), ...args].map(literal).join(" ")}`,
     "exit $LASTEXITCODE",
   ].join("; ");
@@ -160,6 +166,7 @@ function runLauncher(
         HOME: fixture.root,
         USERPROFILE: fixture.root,
         BUN_INSTALL: join(fixture.root, ".bun"),
+        ...options?.env,
       }),
     },
   );
@@ -301,5 +308,111 @@ describe.skipIf(!WINDOWS_LAUNCHER_APPLIES || pwshExecutable === null)(launcherSu
     expect(readFileSync(join(fixture.root, "bun-install.log"), "utf8")).toBe(
       "install --frozen-lockfile\n".repeat(4),
     );
+    expect(
+      readdirSync(join(fixture.root, "node_modules")).filter((name) =>
+        name.startsWith(".docks-kit-bun.lock."),
+      ),
+    ).toEqual([]);
+  });
+
+  it("prints captured download error and removes temp files when Bun bootstrap download fails", () => {
+    const fixture = checkoutFixture("cold");
+    const tempDir = join(fixture.root, "tmp");
+    mkdirSync(tempDir);
+
+    const result = runLauncher(fixture, { native: "AMD64" }, ["probe"], {
+      prelude: ["function Invoke-WebRequest { throw 'simulated download failure' }"],
+      env: { TEMP: tempDir, TMP: tempDir, TMPDIR: tempDir },
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("simulated download failure");
+    expect(result.stderr).toContain("[docks-kit] Bun install failed.");
+    expect(readdirSync(tempDir).filter((name) => name.startsWith("bun-install-"))).toEqual([]);
+  });
+
+  it("prints captured installer output and removes temp files when Bun bootstrap installer fails", () => {
+    const fixture = checkoutFixture("cold");
+    const tempDir = join(fixture.root, "tmp");
+    mkdirSync(tempDir);
+
+    const result = runLauncher(fixture, { native: "AMD64" }, ["probe"], {
+      prelude: [
+        "function Invoke-WebRequest([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing) { Set-Content -LiteralPath $OutFile -Value '' }",
+        "function powershell.exe { Write-Error 'simulated installer stderr'; Write-Output 'simulated installer output' }",
+      ],
+      env: { TEMP: tempDir, TMP: tempDir, TMPDIR: tempDir },
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("simulated installer stderr");
+    expect(result.stderr).toContain("simulated installer output");
+    expect(result.stderr).toContain("[docks-kit] Bun install failed.");
+    expect(readdirSync(tempDir).filter((name) => name.startsWith("bun-install-"))).toEqual([]);
+  });
+
+  it("fails with a clear [docks-kit] error before reading when bun.lock is missing", () => {
+    const fixture = launcherFixture({
+      binaryName: "docks-kit-windows-x64.exe",
+      checkoutVersion: "checkout-version",
+      binary: "bun",
+    });
+    rmSync(join(fixture.root, "bun.lock"));
+
+    const result = runLauncher(fixture, { native: "AMD64" }, ["probe"]);
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("[docks-kit] Missing lockfile");
+    expect(result.stderr).not.toContain("Installing CLI dependencies");
+    expect(existsSync(join(fixture.root, "bun-install.log"))).toBe(false);
+  });
+
+  it("fails with a clear [docks-kit] error when the install stamp path is a directory", () => {
+    const fixture = launcherFixture({
+      binaryName: "docks-kit-windows-x64.exe",
+      checkoutVersion: "checkout-version",
+      binary: "bun",
+    });
+    const stampPath = join(fixture.root, INSTALL_STAMP);
+    rmSync(stampPath);
+    mkdirSync(stampPath);
+
+    const result = runLauncher(fixture, { native: "AMD64" }, ["probe"]);
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("[docks-kit]");
+    expect(result.stderr).toContain("directory");
+    expect(readdirSync(stampPath)).toEqual([]);
+    expect(
+      readdirSync(join(fixture.root, "node_modules")).filter((name) =>
+        name.startsWith(".docks-kit-bun.lock."),
+      ),
+    ).toEqual([]);
+  });
+
+  it("cleans up the temporary stamp file in node_modules if atomic rename fails", () => {
+    const fixture = launcherFixture({
+      binaryName: "docks-kit-windows-x64.exe",
+      checkoutVersion: "checkout-version",
+      binary: "bun",
+    });
+    const stampPath = join(fixture.root, INSTALL_STAMP);
+    rmSync(stampPath);
+
+    const result = runLauncher(fixture, { native: "AMD64" }, ["probe"], {
+      prelude: [
+        "function Test-Path { param([string]$LiteralPath, [string]$PathType); if ($PathType -eq 'Leaf' -and $LiteralPath.EndsWith('\\node_modules\\.docks-kit-bun.lock', [StringComparison]::OrdinalIgnoreCase)) { $dir = Split-Path -Parent $LiteralPath; if (@(Get-ChildItem -LiteralPath $dir -Filter '.docks-kit-bun.lock.*.tmp' -Force -ErrorAction SilentlyContinue).Count -gt 0) { [IO.File]::WriteAllText($LiteralPath, 'concurrent'); return $false } }; return (Microsoft.PowerShell.Management\\Test-Path @PSBoundParameters) }",
+      ],
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(readFileSync(stampPath, "utf8")).toBe("concurrent");
+    expect(
+      readdirSync(join(fixture.root, "node_modules")).filter((name) =>
+        name.startsWith(".docks-kit-bun.lock."),
+      ),
+    ).toEqual([]);
   });
 });

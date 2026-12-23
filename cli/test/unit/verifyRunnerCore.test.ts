@@ -1133,4 +1133,83 @@ setInterval(() => {}, 1000);`,
       await reapChild(postSpawnChild);
     }
   });
+
+  it("attaches waitEvent.then at most once across poll ticks, wakes on resolve or reject, and skips attaching on immediate return", async () => {
+    const createTrackedEvent = () => {
+      const deferred = Promise.withResolvers<void>();
+      const thenSpy = vi.spyOn(deferred.promise, "then");
+      return {
+        promise: deferred.promise,
+        resolve: deferred.resolve,
+        reject: deferred.reject,
+        thenCount: () => thenSpy.mock.calls.length,
+      };
+    };
+
+    const immediateTrueEvent = createTrackedEvent();
+    expect(await waitUntil(() => true, immediateTrueEvent.promise, 120)).toBe(true);
+    expect(immediateTrueEvent.thenCount()).toBe(0);
+
+    const zeroTimeoutEvent = createTrackedEvent();
+    expect(await waitUntil(() => false, zeroTimeoutEvent.promise, 0)).toBe(false);
+    expect(zeroTimeoutEvent.thenCount()).toBe(0);
+
+    const negativeTimeoutEvent = createTrackedEvent();
+    expect(await waitUntil(() => false, negativeTimeoutEvent.promise, -10)).toBe(false);
+    expect(negativeTimeoutEvent.thenCount()).toBe(0);
+
+    const multiTickEvent = createTrackedEvent();
+    let checks = 0;
+    const multiTickResult = await waitUntil(
+      () => {
+        checks += 1;
+        return checks >= 8;
+      },
+      multiTickEvent.promise,
+      2_000,
+    );
+    expect(multiTickResult).toBe(true);
+    expect(checks).toBeGreaterThanOrEqual(8);
+    expect(multiTickEvent.thenCount()).toBe(1);
+
+    const timeoutTicksEvent = createTrackedEvent();
+    const timeoutTicksResult = await waitUntil(() => false, timeoutTicksEvent.promise, 120);
+    expect(timeoutTicksResult).toBe(false);
+    expect(timeoutTicksEvent.thenCount()).toBe(1);
+
+    const resolveWakeEvent = createTrackedEvent();
+    let resolveReady = false;
+    const resolveStarted = performance.now();
+    setTimeout(() => {
+      resolveReady = true;
+      resolveWakeEvent.resolve();
+    }, 5);
+    const resolveWoke = await waitUntil(() => resolveReady, resolveWakeEvent.promise, 5_000);
+    expect(resolveWoke).toBe(true);
+    expect(performance.now() - resolveStarted).toBeLessThan(2_000);
+    expect(resolveWakeEvent.thenCount()).toBe(1);
+
+    const unhandled: Array<unknown> = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const rejectWakeEvent = createTrackedEvent();
+      let rejectReady = false;
+      const rejectStarted = performance.now();
+      setTimeout(() => {
+        rejectReady = true;
+        rejectWakeEvent.reject(new Error("waitEvent failed"));
+      }, 5);
+      const rejectWoke = await waitUntil(() => rejectReady, rejectWakeEvent.promise, 5_000);
+      await new Promise((done) => setTimeout(done, 20));
+      expect(rejectWoke).toBe(true);
+      expect(performance.now() - rejectStarted).toBeLessThan(2_000);
+      expect(rejectWakeEvent.thenCount()).toBe(1);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });

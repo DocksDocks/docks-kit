@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -110,6 +111,7 @@ function runLauncher(
   fixture: { root: string; binDir: string },
   uname: { system: string; machine: string },
   args: ReadonlyArray<string>,
+  extraEnv?: Readonly<Record<string, string>>,
 ) {
   return spawnSync("bash", [join(fixture.root, "docks-kit"), ...args], {
     encoding: "utf8",
@@ -119,6 +121,7 @@ function runLauncher(
       PATH: `${fixture.binDir}${delimiter}${process.env.PATH ?? ""}`,
       FAKE_UNAME_S: uname.system,
       FAKE_UNAME_M: uname.machine,
+      ...extraEnv,
     },
   });
 }
@@ -253,6 +256,71 @@ describe.skipIf(!POSIX_LAUNCHER_APPLIES)(launcherSuiteLabel, () => {
     expect(readFileSync(join(fixture.root, "bun-install.log"), "utf8")).toBe(
       "install --frozen-lockfile\n".repeat(4),
     );
+  });
+
+  it("creates the lockfile snapshot inside node_modules and cleans it up across outcomes", () => {
+    const fixture = launcherFixture("docks-kit-linux-x64", null, BUN_FLOOR, false);
+    const nodeModules = join(fixture.root, "node_modules");
+    const stampPath = join(fixture.root, INSTALL_STAMP);
+    const snapshotRecord = join(fixture.root, "seen-snapshots.log");
+    const bun = join(fixture.binDir, "bun");
+    writeFileSync(
+      bun,
+      `#!/bin/bash
+if [[ "\${1:-}" == "--version" ]]; then
+  printf '%s\\n' '${BUN_FLOOR}'
+elif [[ "\${1:-}" == "install" ]]; then
+  for f in node_modules/.docks-kit-bun.lock.*; do
+    [[ -e "$f" ]] && printf '%s\\n' "$f" >> '${snapshotRecord}'
+  done
+  if [[ -e fail-install ]]; then exit 7; fi
+  mkdir -p node_modules/effect
+  if [[ -e rewrite-lock ]]; then cp rewrite-lock bun.lock; fi
+else
+  shift
+  printf 'source:%s\\n' "$*"
+fi
+`,
+    );
+    chmodSync(bun, 0o755);
+    const extraEnv = { TMPDIR: join(fixture.root, "nonexistent-tmpdir") };
+    const leftoverSnapshots = () =>
+      readdirSync(nodeModules).filter((name) => name.startsWith(".docks-kit-bun.lock."));
+
+    expect(existsSync(nodeModules)).toBe(false);
+    const cold = runLauncher(fixture, { system: "Linux", machine: "x86_64" }, ["probe"], extraEnv);
+    expect(cold.status, cold.stderr).toBe(0);
+    expect(cold.stdout.trim()).toBe("source:probe");
+    expect(readFileSync(stampPath, "utf8")).toBe("lock 1\n");
+    expect(leftoverSnapshots()).toEqual([]);
+
+    const recorded = readFileSync(snapshotRecord, "utf8").trim().split("\n");
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatch(/^node_modules\/\.docks-kit-bun\.lock\..+$/);
+
+    writeFileSync(join(fixture.root, "bun.lock"), "lock 2\n");
+    writeFileSync(join(fixture.root, "rewrite-lock"), "lock 1\n");
+    const rewritten = runLauncher(
+      fixture,
+      { system: "Linux", machine: "x86_64" },
+      ["probe"],
+      extraEnv,
+    );
+    expect(rewritten.status).toBe(1);
+    expect(existsSync(stampPath)).toBe(false);
+    expect(leftoverSnapshots()).toEqual([]);
+
+    rmSync(join(fixture.root, "rewrite-lock"));
+    writeFileSync(join(fixture.root, "fail-install"), "");
+    const failed = runLauncher(
+      fixture,
+      { system: "Linux", machine: "x86_64" },
+      ["probe"],
+      extraEnv,
+    );
+    expect(failed.status).toBe(7);
+    expect(existsSync(stampPath)).toBe(false);
+    expect(leftoverSnapshots()).toEqual([]);
   });
 
   it("prints captured bootstrap stderr when Bun download fails", () => {

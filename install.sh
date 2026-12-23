@@ -86,6 +86,18 @@ case "$HOST" in
 esac
 # END GENERATED HOSTS
 
+if [[ -n "${BUN_INSTALL:-}" && "$BUN_INSTALL" != /* ]]; then
+  if [[ -d "$BUN_INSTALL" ]]; then
+    if ! bun_install_abs="$(CDPATH= cd -- "$BUN_INSTALL" && pwd)"; then
+      err "Could not resolve BUN_INSTALL directory '$BUN_INSTALL'."
+      exit 1
+    fi
+  else
+    bun_install_abs="${PWD%/}/${BUN_INSTALL#./}"
+  fi
+  export BUN_INSTALL="$bun_install_abs"
+fi
+
 if ! find_bun; then
   command -v curl >/dev/null 2>&1 || { err "curl is required to bootstrap Bun. Install Bun manually: https://bun.sh"; exit 1; }
   warn "Bun not found — installing (download-then-run)..."
@@ -146,6 +158,13 @@ fi
 if [[ -z "$gbin" || ! -x "$gbin/docks-kit" ]]; then
   err "The installed docks-kit binary was not found under '${gbin:-<unknown>}'."
   exit 1
+fi
+if [[ "$BUN" != /* ]]; then
+  if ! bun_parent="$(CDPATH= cd -- "$(dirname -- "$BUN")" && pwd)"; then
+    err "Could not resolve the directory of Bun executable '$BUN'."
+    exit 1
+  fi
+  BUN="${bun_parent%/}/$(basename -- "$BUN")"
 fi
 bun_dir="${BUN%/*}"
 [[ -n "$bun_dir" ]] || bun_dir="/"
