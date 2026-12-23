@@ -10,6 +10,6 @@
 POSIX hosts use the `docks-kit` launcher. Windows uses `docks-kit.ps1`.
 Other hosts fail before a launcher runs the Bun source.
 
-The POSIX launcher and `install.sh` read the architecture with `uname -m`. On
+The POSIX launcher and `install.sh` read the architecture with `uname -sm`. On
 an Apple silicon Mac, a shell under Rosetta reports `x86_64` and gets the
 unsupported-host message. Run docks-kit from a native arm64 shell.

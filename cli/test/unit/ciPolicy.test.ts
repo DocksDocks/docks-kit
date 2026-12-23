@@ -675,7 +675,7 @@ it("Only the manual main workflow saves the two CI layers", () => {
   expect(matrix.items).toHaveLength(1);
   const runners = matrix.get("os", true);
   expect(isSeq(runners) && runners.items.map(String).sort()).toEqual([
-    "macos-15",
+    "macos-26",
     "ubuntu-24.04",
     "ubuntu-24.04-arm",
     "windows-2025",
@@ -1089,7 +1089,7 @@ describe("SDK check cache", () => {
     {
       job: "build",
       step: "Prove the release build inputs are the tag's content",
-      sha256: "582fda816d1d131ead9e710210e3f9cd04bcb6d20c514d44a2e944ad040a3597",
+      sha256: "f550b0d1e55153e2543d3b35016a8de4eacc1d12dd1dcefacc28cdb8b8003369",
     },
     {
       job: "build",
@@ -1124,7 +1124,7 @@ describe("SDK check cache", () => {
     {
       job: "github-release",
       step: "Create release and upload only missing assets",
-      sha256: "3e11fab70ef67939ee6835b94f7a5d6a8ba708cfd9fe464eb18a6a25eb0cbedf",
+      sha256: "56eb9e85ed656dbafff9ec74b6922be41ac1482ab3908e4f8ff628e3bfbd72c9",
     },
     {
       job: "npm-publish",
@@ -1598,6 +1598,38 @@ describe("docks-kit-omp release", () => {
       label: "refuses a Bun pin of SoT/toolchain.json that differs from the tag",
       changed: "SoT/toolchain.json",
     },
+    {
+      label: "refuses a package.json that differs from the tag",
+      changed: "package.json",
+    },
+    {
+      label: "refuses a cli/scripts/bundleLicenses.ts that differs from the tag",
+      changed: "cli/scripts/bundleLicenses.ts",
+    },
+    {
+      label: "refuses a cli/src/omp/ompRemovals.ts that differs from the tag",
+      changed: "cli/src/omp/ompRemovals.ts",
+    },
+    {
+      label: "refuses a cli/src/omp/ompYaml.ts that differs from the tag",
+      changed: "cli/src/omp/ompYaml.ts",
+    },
+    {
+      label: "refuses a cli/src/payload.ts that differs from the tag",
+      changed: "cli/src/payload.ts",
+    },
+    {
+      label: "refuses a cli/src/runtime/errorText.ts that differs from the tag",
+      changed: "cli/src/runtime/errorText.ts",
+    },
+    {
+      label: "refuses a cli/src/runtime/jq.ts that differs from the tag",
+      changed: "cli/src/runtime/jq.ts",
+    },
+    {
+      label: "refuses a cli/src/runtime/sharedTypes.d.ts that differs from the tag",
+      changed: "cli/src/runtime/sharedTypes.d.ts",
+    },
   ])("build inputs proof $label", ({ changed }) => {
     const proof = jobSteps("build").find(
       ({ name }) => name === "Prove the release build inputs are the tag's content",
@@ -1609,6 +1641,14 @@ describe("docks-kit-omp release", () => {
       "SoT/.omp/plugin/skills/demo/SKILL.md",
       "cli/scripts/pack-plugin.ts",
       "SoT/toolchain.json",
+      "package.json",
+      "cli/scripts/bundleLicenses.ts",
+      "cli/src/omp/ompRemovals.ts",
+      "cli/src/omp/ompYaml.ts",
+      "cli/src/payload.ts",
+      "cli/src/runtime/errorText.ts",
+      "cli/src/runtime/jq.ts",
+      "cli/src/runtime/sharedTypes.d.ts",
     ];
     for (const file of files) {
       mkdirSync(join(dir, file, ".."), { recursive: true });
