@@ -170,7 +170,10 @@ describe("context-tree-nudge extension", () => {
   });
 
   afterAll(() => {
-    if (sharedRoot !== undefined) removeTree(sharedRoot);
+    if (sharedRoot !== undefined) {
+      const problem = removeTree(sharedRoot);
+      if (problem !== undefined) throw new Error(problem);
+    }
   });
 
   it("an edit with details.path inside a node names the nearest node", async () => {

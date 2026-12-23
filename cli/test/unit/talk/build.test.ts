@@ -529,7 +529,7 @@ describe("talk build host imports", () => {
     expect(bundle).toContain(String.raw`obj.\u{3b1}import(n)`);
   });
 
-  const rejected: ReadonlyArray<readonly [string, string, ReadonlyArray<string>]> = [
+  const rejected: ReadonlyArray<readonly [string, string, ReadonlyArray<string | RegExp>]> = [
     [
       "static import and re-export forms",
       [
@@ -551,7 +551,11 @@ describe("talk build host imports", () => {
         'export const load = (name) => [require("@oh-my-pi/pi-tui"), import.meta.require("@oh-my-pi/pi-tui/text/width"), import(name)];',
         "",
       ].join("\n"),
-      ["require at offset", "dynamic import without one string literal"],
+      [
+        /require at offset \d+: "__require\(\\"@oh-my-pi\/pi-tui\\"\)/,
+        /require at offset \d+: "import\.meta\.require\(\\"@oh-my-pi\/pi-tui\/text\/width\\"\)/,
+        /dynamic import without one string literal at offset \d+: "import\(name\)/,
+      ],
     ],
   ];
 
@@ -561,7 +565,10 @@ describe("talk build host imports", () => {
     const result = buildOf(entry, outDir);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("HostImportError");
-    for (const problem of problems) expect(result.stderr).toContain(problem);
+    for (const problem of problems) {
+      if (typeof problem === "string") expect(result.stderr).toContain(problem);
+      else expect(result.stderr).toMatch(problem);
+    }
     expect(existsSync(join(outDir, "talk.js"))).toBe(false);
   });
 });
