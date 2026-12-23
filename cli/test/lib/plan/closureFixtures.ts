@@ -1,4 +1,4 @@
-import { issueConnectionSelection } from "../../../src/plan/github";
+import { issueConnectionSelection } from "../../../src/plan/github/pagination";
 import { PLAN_LABELS } from "../../../src/plan/records";
 import type { StubReference } from "../../fixtures/gh-stub/state";
 

@@ -4,18 +4,20 @@ import { parseIssueNumber, parseOptions, type FlagRules } from "../args";
 import { isPhaseLabel, token } from "../core";
 import { graphqlData } from "../ghClient";
 import { associatedNodes, pullRequestNodes } from "../github/pagination";
+import {
+  preWriteIssue,
+  sameCloseEvent,
+  sameQualifyingPullRequest,
+  type QualifyingClosureCheck,
+} from "../github/preWrite";
 import { readPullRequest, type MergedPullRequest } from "../github/pullRequest";
 import { currentRepository, readSnapshot, type SnapshotConnections } from "../github/snapshots";
 import {
   addComment,
   closeIssue,
   createdLabelId,
-  preWriteIssue,
   refuseChangedIssue,
-  sameCloseEvent,
-  sameQualifyingPullRequest,
   writeIssueIfUnchanged,
-  type QualifyingClosureCheck,
 } from "../github/writes";
 import { checkLandingProof } from "../landingRecord";
 import { hasClosingKeyword } from "../markdown";
