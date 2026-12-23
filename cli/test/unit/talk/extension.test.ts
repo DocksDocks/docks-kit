@@ -50,7 +50,7 @@ import {
   MAX_QUEUED_MESSAGES,
   QUEUE_RETRY_MS,
 } from "../../../talk/tool/delivery";
-import type { SendOptions, SessionMode, TalkMessage } from "../../../talk/tool/host";
+import type { SendOptions, SessionMode, TalkClock, TalkMessage } from "../../../talk/tool/host";
 import {
   CANCEL_KIND,
   DELIVER_KIND,
@@ -5795,5 +5795,109 @@ describe("handover action of the talk tool (#260)", () => {
     expect(secondTimers.size).toBe(1);
     await session.emit("session_shutdown");
     expect(secondTimers.size).toBe(0);
+  });
+
+  it("disposes pending transition hold timers during session_shutdown when attached, unattached, or when withdraw rejects", async () => {
+    const makeTrackingClock = () => {
+      let liveHoldTimers = 0;
+      const clock: TalkClock = {
+        now: () => Date.now(),
+        elapsed: () => performance.now(),
+        schedule: (delayMs, callback) => {
+          let live = true;
+          if (delayMs === HOLD_MS) liveHoldTimers += 1;
+          const timer = setTimeout(() => {
+            if (!live) return;
+            live = false;
+            if (delayMs === HOLD_MS) liveHoldTimers -= 1;
+            callback();
+          }, delayMs);
+          return () => {
+            if (!live) return;
+            live = false;
+            if (delayMs === HOLD_MS) liveHoldTimers -= 1;
+            clearTimeout(timer);
+          };
+        },
+      };
+      return { clock, liveHoldTimers: () => liveHoldTimers };
+    };
+
+    const attachedClock = makeTrackingClock();
+    const attached = await start(factory({ clock: attachedClock.clock }), "s-shutdown-attached");
+    expect(network.live("s-shutdown-attached")).toHaveLength(1);
+    await attached.emit("session_before_switch", { reason: "resume" });
+    expect(attachedClock.liveHoldTimers()).toBe(1);
+    await attached.emit("session_shutdown");
+    expect(attachedClock.liveHoldTimers()).toBe(0);
+
+    clearGlobals();
+    network = new FakeNetwork();
+    const unattachedClock = makeTrackingClock();
+    const unattachedBind = factory({
+      clock: unattachedClock.clock,
+      makeTransport: (hooks) => {
+        const base = network.facade(hooks);
+        return {
+          ...base,
+          register: async () => ({ _tag: "RegisterFailed", reason: "registration blocked" }),
+        };
+      },
+    });
+    const unattached = await start(unattachedBind, "s-shutdown-unattached");
+    expect(network.live("s-shutdown-unattached")).toHaveLength(0);
+    await unattached.emit("session_before_switch", { reason: "resume" });
+    expect(unattachedClock.liveHoldTimers()).toBe(1);
+    await unattached.emit("session_shutdown");
+    expect(unattachedClock.liveHoldTimers()).toBe(0);
+
+    clearGlobals();
+    network = new FakeNetwork();
+    const rejectingClock = makeTrackingClock();
+    const rejectingBind = factory({
+      clock: rejectingClock.clock,
+      makeTransport: (hooks) => {
+        const base = network.facade(hooks);
+        return {
+          ...base,
+          withdraw: async () => {
+            throw new Error("withdraw rejected");
+          },
+        };
+      },
+    });
+    const rejecting = await start(rejectingBind, "s-shutdown-rejecting");
+    expect(network.live("s-shutdown-rejecting")).toHaveLength(1);
+    await rejecting.emit("session_before_switch", { reason: "resume" });
+    expect(rejectingClock.liveHoldTimers()).toBe(1);
+    await expect(rejecting.emit("session_shutdown")).rejects.toThrow("withdraw rejected");
+    expect(rejectingClock.liveHoldTimers()).toBe(0);
+  });
+
+  it("does not strip a Windows drive root target to match a drive-relative cwd peer", async () => {
+    const bind = factory();
+    const sender = await start(bind, "s-drive-sender", (fake) => {
+      fake.cwd = "D:\\other";
+    });
+    const driveRelativePeer = await start(bind, "s-drive-relative", (fake) => {
+      fake.name = "drive-relative";
+      fake.cwd = "C:";
+    });
+
+    const backslashRoot = await sender.tool({
+      action: "send",
+      folder: "C:\\",
+      message: "should not match drive-relative",
+    });
+    expect(backslashRoot.ok).toBe(false);
+    expect(driveRelativePeer.sent).toEqual([]);
+
+    const slashRoot = await sender.tool({
+      action: "send",
+      folder: "C:/",
+      message: "should not match drive-relative",
+    });
+    expect(slashRoot.ok).toBe(false);
+    expect(driveRelativePeer.sent).toEqual([]);
   });
 });

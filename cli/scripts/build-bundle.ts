@@ -469,12 +469,21 @@ export async function buildReleaseBundle(
     try {
       renameFile(stagedBundlePath, outBundlePath);
     } catch (error) {
-      if (hadPriorMap) {
-        try {
+      try {
+        if (hadPriorMap) {
           renameFile(backupMapPath, outMapPath);
-        } catch {}
-      } else {
-        rmSync(outMapPath, { force: true });
+        } else {
+          rmSync(outMapPath, { force: true });
+        }
+      } catch (rollbackError) {
+        const publishMessage = error instanceof Error ? error.message : String(error);
+        const rollbackMessage =
+          rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+        throw new AggregateError(
+          [error, rollbackError],
+          `failed to publish ${bundleName} (${publishMessage}) and failed to roll back ${bundleName}.map (${rollbackMessage}); ${bundleName} and ${bundleName}.map may be mismatched`,
+          { cause: rollbackError },
+        );
       }
       throw error;
     }

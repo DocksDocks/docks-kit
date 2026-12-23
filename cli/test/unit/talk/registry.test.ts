@@ -1016,6 +1016,35 @@ describe.skipIf(!POSIX)("POSIX registry (real)", () => {
       listenSpy.mockRestore();
     }
   });
+
+  it("closes a TCP bindEndpoint interrupted before server.listening becomes true", async () => {
+    const listenSpy = vi.spyOn(Server.prototype, "listen");
+    let boundServer: Server | undefined;
+    try {
+      const exit = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(
+            bindEndpoint({ folder, platform: "win32", onConnection: () => undefined }),
+            { startImmediately: true },
+          );
+          expect(listenSpy).toHaveBeenCalledTimes(1);
+          const context = listenSpy.mock.contexts[0];
+          boundServer = context instanceof Server ? context : undefined;
+          expect(boundServer).toBeDefined();
+          expect(boundServer?.listening).toBe(false);
+          yield* Fiber.interrupt(fiber);
+          return yield* Fiber.await(fiber);
+        }),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(boundServer?.listening).toBe(false);
+      expect(boundServer?.address()).toBeNull();
+    } finally {
+      listenSpy.mockRestore();
+      if (boundServer?.listening) boundServer.close();
+    }
+  });
 });
 
 const windowsCases = (label: string, dpapi: Layer.Layer<TalkDpapi>) =>

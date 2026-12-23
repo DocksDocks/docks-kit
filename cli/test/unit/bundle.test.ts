@@ -479,6 +479,65 @@ describe("atomic release bundle build and CLI args", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "surfaces both publish and rollback failures when restoring the prior map also throws",
+    () => {
+      const base = mkdtempSync(join(tmpdir(), "bundle-rollback-fail-"));
+      try {
+        const outDir = join(base, "existing");
+        mkdirSync(outDir, { recursive: true });
+        writeFileSync(join(outDir, "docks-kit.js"), "prior-bundle\n");
+        writeFileSync(join(outDir, "docks-kit.js.map"), "prior-map\n");
+
+        const script = `
+          import assert from "node:assert/strict";
+          import { renameSync } from "node:fs";
+          import { buildReleaseBundle } from "./cli/scripts/build-bundle.ts";
+          let calls = 0;
+          try {
+            await buildReleaseBundle({
+              outDir: ${JSON.stringify(outDir)},
+              rename: (from, to) => {
+                calls += 1;
+                if (calls === 1) {
+                  renameSync(from, to);
+                  return;
+                }
+                if (calls === 2) throw new Error("simulated publish rename failure");
+                throw new Error("simulated rollback rename failure");
+              },
+            });
+            throw new Error("expected buildReleaseBundle to fail");
+          } catch (error) {
+            assert.ok(error instanceof AggregateError, "expected AggregateError");
+            assert.equal(error.errors.length, 2);
+            assert.equal(
+              error.errors[0] instanceof Error ? error.errors[0].message : String(error.errors[0]),
+              "simulated publish rename failure",
+            );
+            assert.equal(
+              error.errors[1] instanceof Error ? error.errors[1].message : String(error.errors[1]),
+              "simulated rollback rename failure",
+            );
+            assert.match(error.message, /simulated publish rename failure/);
+            assert.match(error.message, /simulated rollback rename failure/);
+            assert.match(error.message, /docks-kit\\.js and docks-kit\\.js\\.map may be mismatched/);
+          }
+        `;
+        const result = spawnSync(BUN_RUNTIME, ["--no-env-file", "--no-install", "-e", script], {
+          cwd: REPO_DIR,
+          encoding: "utf8",
+          timeout: SPAWN_TIMEOUT_MS,
+        });
+        expect(result.status).toBe(0);
+        expect(readdirSync(base)).toEqual(["existing"]);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });
 
 describe("package entry", () => {
