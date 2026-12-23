@@ -2,7 +2,7 @@ import path from "node:path";
 
 import { type Context, Effect, Schema } from "effect";
 
-import { errorMessage } from "../engine-native/errorText";
+import { errorMessage } from "../runtime/errorText";
 import type { SpawnError } from "../plan/types";
 import { prTemplateLines } from "./prTemplate";
 import {

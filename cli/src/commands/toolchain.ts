@@ -33,11 +33,7 @@ export const toolchainCommand = Command.make(
     Effect.gen(function* () {
       const [{ engine }, { isManagedTool, MANAGED_TOOLS }, { EngineServicesLive, LoggerService }] =
         yield* Effect.promise(() =>
-          Promise.all([
-            import("../engine"),
-            import("../engine-native/modes"),
-            import("../services"),
-          ]),
+          Promise.all([import("../engine"), import("../engine/modes"), import("../services")]),
         );
 
       const refuseOperand = Effect.gen(function* () {

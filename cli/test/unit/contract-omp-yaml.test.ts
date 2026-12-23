@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { mergeOmpConfig, mergeOmpModels } from "../../src/engine-native/ompYaml";
+import { mergeOmpConfig, mergeOmpModels } from "../../src/omp/ompYaml";
 
 /** The `Result` of a merge that fails with `OmpYamlInvalid` and `message`. */
 const refused = (message: unknown) => ({

@@ -1,10 +1,6 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-import {
-  makeDependencyManager,
-  makeEngineServices,
-  makePlatform,
-} from "../../src/engine-native/services";
+import { makeDependencyManager, makeEngineServices, makePlatform } from "../../src/engine/services";
 
 describe("dependency manager services", () => {
   it("uses the injected platform for install hints unless a platform is requested explicitly", () => {

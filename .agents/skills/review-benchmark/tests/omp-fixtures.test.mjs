@@ -27,7 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'vitest';
-import { belowFloor } from '../../../../cli/src/engine-native/toolchain.ts';
+import { belowFloor } from '../../../../cli/src/toolchain/toolchain.ts';
 import { RUNTIME_VERSION_PATH } from '../scripts/omp.mjs';
 import * as prepare from '../scripts/prepare.mjs';
 import {

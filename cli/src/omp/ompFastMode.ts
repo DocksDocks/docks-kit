@@ -2,9 +2,9 @@ import { Effect, FileSystem, Option, Predicate, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { isAlias, isMap, isScalar, parseDocument, type Document } from "yaml";
 
-import { replaceFile } from "./atomicWrite";
-import { errorMessage } from "./errorText";
-import { nodeError, pathMissing, sameBytes } from "./fileText";
+import { replaceFile } from "../runtime/atomicWrite";
+import { errorMessage } from "../runtime/errorText";
+import { nodeError, pathMissing, sameBytes } from "../runtime/fileText";
 import { OmpYamlReader } from "./ompYamlReader";
 
 export const FAST_ON_TIER = "priority";

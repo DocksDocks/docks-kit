@@ -1,6 +1,6 @@
 import { Context, Effect, Layer, Schema } from "effect";
 
-import { errorMessage } from "./errorText";
+import { errorMessage } from "../runtime/errorText";
 
 export class YamlReadFailure extends Schema.TaggedError<
   YamlReadFailure,

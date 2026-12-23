@@ -24,17 +24,17 @@ vi.mock("../../src/payload", () => ({
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Exit, FileSystem, Layer, Option, Result } from "effect";
 import { systemError } from "effect/PlatformError";
-import type { Ctx } from "../../src/engine-native";
-import { errnoCode } from "../../src/engine-native/errorText";
-import { nodeError, readBytesIfExists, readTextIfExists } from "../../src/engine-native/fileText";
+import type { Ctx } from "../../src/engine/index";
+import { errnoCode } from "../../src/runtime/errorText";
+import { nodeError, readBytesIfExists, readTextIfExists } from "../../src/runtime/fileText";
 import {
   deployYaml,
   prepareMergedYaml,
   prepareOmpConfig,
   syncMergedYaml,
   syncWholeFile,
-} from "../../src/engine-native/ompFileDeploy";
-import { makeEngineServices } from "../../src/engine-native/services";
+} from "../../src/omp/ompFileDeploy";
+import { makeEngineServices } from "../../src/engine/services";
 
 const roots: Array<string> = [];
 

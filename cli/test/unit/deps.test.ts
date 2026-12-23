@@ -21,20 +21,11 @@ import {
   resolveVersion,
   VERSION_PROBE_LIMIT_MS,
   type ProbeExecutor,
-} from "../../src/engine-native/deps";
-import {
-  capture,
-  HostProcess,
-  liveHostProcess,
-  type CaptureOutcome,
-} from "../../src/engine-native/exec";
-import { which, windowsSearchDirectory } from "../../src/engine-native/which";
-import { hostOs } from "../../src/engine-native/os";
-import {
-  makeDependencyManager,
-  makeEngineServices,
-  makePlatform,
-} from "../../src/engine-native/services";
+} from "../../src/toolchain/deps";
+import { capture, HostProcess, liveHostProcess, type CaptureOutcome } from "../../src/runtime/exec";
+import { which, windowsSearchDirectory } from "../../src/runtime/which";
+import { hostOs } from "../../src/runtime/os";
+import { makeDependencyManager, makeEngineServices, makePlatform } from "../../src/engine/services";
 import { verifiedVersion } from "../lib/toolchainManifest";
 
 vi.mock("node:fs", async (importOriginal) => {

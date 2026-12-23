@@ -33,7 +33,7 @@ import {
   withKitDb,
   writeCache,
   writeCacheEntries,
-} from "../../src/engine-native/kitDb";
+} from "../../src/telemetry/kitDb";
 import { KIT_VERSION } from "../../src/kitVersion";
 import { createV1Store, storeSchema } from "../lib/kitStore";
 

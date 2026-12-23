@@ -3,8 +3,8 @@ import { Console, Effect, type FileSystem, Option } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
 import { bail } from "../bail";
-import type { ProcessStopFailed } from "../engine-native/exec";
-import type { LockAcquireError } from "../engine-native/kitLock";
+import type { ProcessStopFailed } from "../runtime/exec";
+import type { LockAcquireError } from "../runtime/kitLock";
 import type { ProcessRow, TidyCache, TidyHost, TidyInputs, TidyPlan } from "../tidy/types";
 
 const apply = Flag.Boolean("apply").pipe(
@@ -58,8 +58,8 @@ export const runTidy = Effect.fn("runTidy")(function* (
     { buildTidyReport },
   ] = yield* Effect.promise(() =>
     Promise.all([
-      import("../engine-native/kitLock"),
-      import("../engine-native/cachePaths"),
+      import("../runtime/kitLock"),
+      import("../runtime/cachePaths"),
       import("../tidy/types"),
       import("../tidy/plan"),
       import("../tidy/apply"),
@@ -149,9 +149,9 @@ export const tidyCommand = Command.make("tidy", { apply, repo, report }, (config
     ] = yield* Effect.promise(() =>
       Promise.all([
         import("node:path"),
-        import("../engine-native/exec"),
-        import("../engine-native/home"),
-        import("../engine-native/scratch"),
+        import("../runtime/exec"),
+        import("../runtime/home"),
+        import("../scratch/scratch"),
         import("../tidy/fs"),
         import("../tidy/processes"),
         import("../tidy/git"),

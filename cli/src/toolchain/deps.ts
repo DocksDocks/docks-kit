@@ -7,12 +7,12 @@ import {
   HostProcess,
   type CaptureOutcome,
   type ProcessStopFailed,
-} from "./exec";
-import { commandExists, which, windowsSearchDirectory } from "./which";
-import { bunRoot, engineHome } from "./home";
-import { hostOs, platformName, rawPlatform } from "./os";
-import type { HostOs, Invocation } from "./os/types";
-import { p } from "./pathJoin";
+} from "../runtime/exec";
+import { commandExists, which, windowsSearchDirectory } from "../runtime/which";
+import { bunRoot, engineHome } from "../runtime/home";
+import { hostOs, platformName, rawPlatform } from "../runtime/os";
+import type { HostOs, Invocation } from "../runtime/os/types";
+import { p } from "../runtime/pathJoin";
 import { field } from "./toolchainManifest";
 
 export type ToolId = "git" | "jq" | "curl" | "npm" | "omp" | "bun";

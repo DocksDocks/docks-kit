@@ -69,10 +69,10 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { parse } from "yaml";
 
-import { engineHome } from "../src/engine-native/home.ts";
-import { isObject, parseJson } from "../src/engine-native/jq.ts";
-import { scratchRoot } from "../src/engine-native/scratch.ts";
-import type { Json, JsonObject } from "../src/engine-native/sharedTypes";
+import { engineHome } from "../src/runtime/home.ts";
+import { isObject, parseJson } from "../src/runtime/jq.ts";
+import { scratchRoot } from "../src/scratch/scratch.ts";
+import type { Json, JsonObject } from "../src/runtime/sharedTypes";
 import { CASES, shellCalls } from "../test/lib/ompTriggerCases.ts";
 import {
   TRIGGER_RULE_NAMES,

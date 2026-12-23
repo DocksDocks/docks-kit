@@ -2,10 +2,10 @@ import { join } from "node:path";
 
 import { Effect, FileSystem, Option } from "effect";
 
-import { errorMessage } from "../../engine-native/errorText";
-import { nodeError } from "../../engine-native/fileText";
-import { rawPlatform } from "../../engine-native/os";
-import { isSameOrInside } from "../../engine-native/scratch";
+import { errorMessage } from "../../runtime/errorText";
+import { nodeError } from "../../runtime/fileText";
+import { rawPlatform } from "../../runtime/os";
+import { isSameOrInside } from "../../scratch/scratch";
 import { localDocker, notLocalMessage } from "../docker";
 import { lstatOrUndefined, normalizePath, normalizeUniquePaths, sortedEntries } from "../fs";
 import { isProtectedProcess, orphanParents } from "../processes";

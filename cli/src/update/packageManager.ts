@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { HostOs } from "../engine-native/os";
+import { rawPlatform, type HostOs } from "../runtime/os";
 
 export const joinSlash = (...parts: ReadonlyArray<string>): string => parts.join("/");
 
@@ -63,7 +63,7 @@ type CapturePackageRoot<E, R> = (
 ) => Effect.Effect<PackageRootCapture, E, R>;
 
 const isWindowsHost = (host?: HostOs): boolean =>
-  host !== undefined ? host.id === "windows" : process.platform === "win32";
+  host !== undefined ? host.id === "windows" : rawPlatform() === "win32";
 
 const hostPathKey = (value: string, host?: HostOs): string =>
   isWindowsHost(host)

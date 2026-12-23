@@ -7,19 +7,19 @@ import {
   type BunBootstrapFailure,
   type BunRuntimeState,
   type Ctx,
-} from "./engineCtx";
-import { failureText } from "./errorText";
+} from "../engine/engineCtx";
+import { failureText } from "../runtime/errorText";
 import {
   HostProcess,
   refusalAsResult,
   type ProcessOptions,
   type ProcessResult,
   type ProcessStopFailed,
-} from "./exec";
-import { bunRoot } from "./home";
-import { hostOs, type HostOs } from "./os";
-import { p } from "./pathJoin";
-import type { EngineServices } from "./services";
+} from "../runtime/exec";
+import { bunRoot } from "../runtime/home";
+import { hostOs, type HostOs } from "../runtime/os";
+import { p } from "../runtime/pathJoin";
+import type { EngineServices } from "../engine/services";
 import { field } from "./toolchainManifest";
 
 const ready = (executable: string): BunRuntimeState => ({ kind: "ready", executable });

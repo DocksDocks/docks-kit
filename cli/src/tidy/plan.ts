@@ -2,9 +2,9 @@ import { join } from "node:path";
 
 import { Deferred, Effect, type FileSystem, Result } from "effect";
 
-import { runBounded } from "../engine-native/boundedPool";
-import type { ProcessStopFailed } from "../engine-native/exec";
-import { isSameOrInside } from "../engine-native/scratch";
+import { runBounded } from "../runtime/boundedPool";
+import type { ProcessStopFailed } from "../runtime/exec";
+import { isSameOrInside } from "../scratch/scratch";
 import {
   DOCKER_PS_FORMAT,
   localDocker,

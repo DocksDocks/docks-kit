@@ -2,7 +2,7 @@ import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import { Effect } from "effect";
 import { defaultTeardown, type Teardown } from "effect/Runtime";
 
-import { recordedSignalCode, recordSignal } from "./engine-native/signalGuard";
+import { recordedSignalCode, recordSignal } from "./runtime/signalGuard";
 
 const signalTeardown: Teardown = (exit, onExit) => {
   const signalled = recordedSignalCode();

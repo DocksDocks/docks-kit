@@ -1,6 +1,6 @@
 import { Cause, Effect, type FileSystem } from "effect";
 
-import { rawPlatform } from "../../engine-native/os";
+import { rawPlatform } from "../../runtime/os";
 import { agentRoots, normalizePath } from "../fs";
 import {
   causeMessage,

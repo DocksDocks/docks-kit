@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { hostOs } from "../../src/engine-native/os";
-import type { BunSearchEntry } from "../../src/engine-native/os/types";
+import { hostOs } from "../../src/runtime/os";
+import type { BunSearchEntry } from "../../src/runtime/os/types";
 
 // The launchers and the installers find Bun on their own, before the CLI runs. The probe of
 // `docks-kit toolchain` must search the same folders. So each script's whole finder function must

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
-import { VERSION_PROBE_LIMIT_MS } from "../../../src/engine-native/deps";
+import { VERSION_PROBE_LIMIT_MS } from "../../../src/toolchain/deps";
 import { requireGit, runGit } from "../../../src/plan/gateGit";
 import { MERGED_EVENT_QUERY } from "../../../src/plan/landing";
 import { LANDING_READ_DEADLINE_MS, PlanProcess } from "../../../src/plan/services";

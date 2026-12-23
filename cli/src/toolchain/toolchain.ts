@@ -1,11 +1,11 @@
 import { Clock, Effect, Schema } from "effect";
 
 import { DEPENDENCIES, type ToolId } from "./deps";
-import type { Ctx } from "./engineCtx";
-import { errorMessage } from "./errorText";
-import { compareCodepoints, isObject, parseJson } from "./jq";
-import { readCache, readCacheEntries, writeCache, writeCacheEntries } from "./kitDb";
-import type { FetchLike, JsonObject } from "./sharedTypes";
+import type { Ctx } from "../engine/engineCtx";
+import { errorMessage } from "../runtime/errorText";
+import { compareCodepoints, isObject, parseJson } from "../runtime/jq";
+import { readCache, readCacheEntries, writeCache, writeCacheEntries } from "../telemetry/kitDb";
+import type { FetchLike, JsonObject } from "../runtime/sharedTypes";
 import { field, manifest } from "./toolchainManifest";
 
 const VERSION =

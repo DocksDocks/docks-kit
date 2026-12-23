@@ -39,22 +39,22 @@ import { BunServices } from "@effect/platform-bun";
 import { Cause, Clock, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
-import { runEngineNative } from "../../src/engine-native";
-import { kitCacheDir } from "../../src/engine-native/cachePaths";
-import { HostProcess, liveHostProcess } from "../../src/engine-native/exec";
-import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
-import { ompPaths } from "../../src/engine-native/ompPaths";
-import { p } from "../../src/engine-native/pathJoin";
+import { runEngineNative } from "../../src/engine/index";
+import { kitCacheDir } from "../../src/runtime/cachePaths";
+import { HostProcess, liveHostProcess } from "../../src/runtime/exec";
+import { releaseKitLock, tryAcquireKitLock } from "../../src/runtime/kitLock";
+import { ompPaths } from "../../src/omp/ompPaths";
+import { p } from "../../src/runtime/pathJoin";
 import {
   makeDependencyManager,
   makeEngineServices,
   type EngineServices,
   type Logger,
-} from "../../src/engine-native/services";
-import { folderLockPaths, homeAndFolderLocks } from "../../src/engine-native/syncLocks";
+} from "../../src/engine/services";
+import { folderLockPaths, homeAndFolderLocks } from "../../src/engine/syncLocks";
 import { payloadText } from "../../src/payload";
 import { engineLayer, runEngine } from "../lib/engineRun";
-import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
+import { OMP_PATH_ENV_KEYS } from "../../src/omp/ompPaths";
 import { TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 /** The `omp` children of one sync, with the environment that each one got. */

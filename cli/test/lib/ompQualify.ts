@@ -28,8 +28,8 @@ import {
 } from "node:path";
 import { expect, onTestFinished } from "vitest";
 
-import { isObject, parseJson } from "../../src/engine-native/jq";
-import type { Json, JsonObject } from "../../src/engine-native/sharedTypes";
+import { isObject, parseJson } from "../../src/runtime/jq";
+import type { Json, JsonObject } from "../../src/runtime/sharedTypes";
 import { shellQuote } from "../../../.agents/skills/verify/scripts/smokeLauncher";
 import { socketFileName } from "../../talk/transport/endpoint";
 import { BUN_RUNTIME } from "./cliEntry";
@@ -697,7 +697,7 @@ export function createQualifyFixture() {
     }`,
       );
     if (times.rootsProbe !== undefined) {
-      const file = "cli/src/engine-native/scratch.ts";
+      const file = "cli/src/scratch/scratch.ts";
       const source = readFileSync(join(REPO_DIR, file), "utf8");
       const pattern =
         /export const allowedRemovalRoots = Effect\.fnUntraced\(function\* \(input: \{[^}]*\}\) \{\n/g;

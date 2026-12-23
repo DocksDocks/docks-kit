@@ -1,6 +1,6 @@
 import { payloadText } from "../payload";
-import { isObject, parseJson } from "./jq";
-import type { JsonObject } from "./sharedTypes";
+import { isObject, parseJson } from "../runtime/jq";
+import type { JsonObject } from "../runtime/sharedTypes";
 
 let loadedTools: JsonObject | undefined;
 

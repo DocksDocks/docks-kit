@@ -10,12 +10,17 @@ import {
   type ProbeExecutor,
   type ProbeResult,
   type ToolId,
-} from "./deps";
-import { liveHostProcess, type HostProcess, type ProcessStopFailed } from "./exec";
-import { makeLogger, type Logger, type LoggerSinks, type LoggerWriteFailed } from "./logger";
-import { platformName, rawPlatform, type PlatformName } from "./os";
+} from "../toolchain/deps";
+import { liveHostProcess, type HostProcess, type ProcessStopFailed } from "../runtime/exec";
+import {
+  makeLogger,
+  type Logger,
+  type LoggerSinks,
+  type LoggerWriteFailed,
+} from "../runtime/logger";
+import { platformName, rawPlatform, type PlatformName } from "../runtime/os";
 
-export type { Logger } from "./logger";
+export type { Logger } from "../runtime/logger";
 
 export interface DependencyManager {
   readonly spec: (id: ToolId) => DependencySpec;

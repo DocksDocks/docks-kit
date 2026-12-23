@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 
-import { VERSION_PROBE_LIMIT_MS } from "../engine-native/deps";
+import { VERSION_PROBE_LIMIT_MS } from "../toolchain/deps";
 import { refusal } from "./core";
 import { PlanProcess, type ProcessOptions } from "./services";
 import { GitError } from "./types";

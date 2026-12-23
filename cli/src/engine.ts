@@ -1,10 +1,10 @@
 import { CliError } from "effect/cli";
 import { Cause, Effect } from "effect";
 import { bail } from "./bail";
-import { runEngineNative, type EngineFailure, type EngineOperation } from "./engine-native";
-import { failureText } from "./engine-native/errorText";
-import { nodeError } from "./engine-native/fileText";
-import { targetForHost } from "./engine-native/os/targets";
+import { runEngineNative, type EngineFailure, type EngineOperation } from "./engine/index";
+import { failureText } from "./runtime/errorText";
+import { nodeError } from "./runtime/fileText";
+import { targetForHost } from "./runtime/os/targets";
 
 const requireSupportedHost = () => {
   const platform = process.platform;

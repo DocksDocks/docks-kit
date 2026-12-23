@@ -2,7 +2,7 @@ import { Argument, Command } from "effect/cli";
 import { Console, Effect } from "effect";
 
 import { bail } from "../bail";
-import type { RemovalOutcome } from "../engine-native/scratch";
+import type { RemovalOutcome } from "../scratch/scratch";
 
 const action = Argument.String("action").pipe(
   Argument.withDescription("new <label> | remove <path>..."),
@@ -23,10 +23,10 @@ export const scratchCommand = Command.make("scratch", { action, operands }, (con
     ] = yield* Effect.promise(() =>
       Promise.all([
         import("node:os"),
-        import("../engine-native/errorText"),
-        import("../engine-native/fileText"),
-        import("../engine-native/home"),
-        import("../engine-native/scratch"),
+        import("../runtime/errorText"),
+        import("../runtime/fileText"),
+        import("../runtime/home"),
+        import("../scratch/scratch"),
       ]),
     );
     const home = engineHome();

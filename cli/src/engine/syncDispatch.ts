@@ -2,8 +2,8 @@ import { Cause, Effect } from "effect";
 
 import * as payload from "../payload";
 import { EngineContext, type Ctx } from "./engineCtx";
-import type { OmpPaths } from "./ompPaths";
-import { ompNextSteps, ompSummary, ompSync, ompWriteFolders } from "./ompSync";
+import type { OmpPaths } from "../omp/ompPaths";
+import { ompNextSteps, ompSummary, ompSync, ompWriteFolders } from "../omp/ompSync";
 import { folderLocks, homeLock, lockWaitMs } from "./syncLocks";
 
 export const engineSync = Effect.fn("engineSync")(function* () {

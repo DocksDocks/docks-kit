@@ -9,10 +9,10 @@ import os from "node:os";
 
 import { Clock, Context, Duration, Effect, FileSystem, Layer } from "effect";
 
-import { errnoCode } from "../engine-native/errorText";
-import { nodeError } from "../engine-native/fileText";
-import { engineHome } from "../engine-native/home";
-import { createScratchDir, scratchRoot } from "../engine-native/scratch";
+import { errnoCode } from "../runtime/errorText";
+import { nodeError } from "../runtime/fileText";
+import { engineHome } from "../runtime/home";
+import { createScratchDir, scratchRoot } from "../scratch/scratch";
 import { FileError, fileOperation } from "../fileOperation";
 import type { GitObjectFormat } from "./core";
 import { LateStartError, SpawnError, type RepositoryInfo } from "./types";

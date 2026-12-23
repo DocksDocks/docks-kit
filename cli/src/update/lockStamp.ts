@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { errnoCode, errorMessage } from "../engine-native/errorText";
+import { errnoCode, errorMessage } from "../runtime/errorText";
 
 export const readLockSnapshot = (
   path: string,

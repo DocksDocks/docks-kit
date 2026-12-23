@@ -22,34 +22,34 @@ import { join } from "node:path";
 import { Cause, Effect, Exit } from "effect";
 import { PlatformError } from "effect/PlatformError";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Ctx, EngineFailure } from "../../src/engine-native";
-import { ProcessStopFailed } from "../../src/engine-native/exec";
-import type { LoggerWriteFailed } from "../../src/engine-native/logger";
-import type * as OmpPluginsModule from "../../src/engine-native/ompPlugins";
+import type { Ctx, EngineFailure } from "../../src/engine/index";
+import { ProcessStopFailed } from "../../src/runtime/exec";
+import type { LoggerWriteFailed } from "../../src/runtime/logger";
+import type * as OmpPluginsModule from "../../src/omp/ompPlugins";
 
 const mocks = vi.hoisted(() => ({
   syncPlugins:
     vi.fn<(ctx: Ctx) => Effect.Effect<number | undefined, ProcessStopFailed | LoggerWriteFailed>>(),
 }));
 
-vi.mock("../../src/engine-native/ompPlugins", async (importOriginal) => ({
+vi.mock("../../src/omp/ompPlugins", async (importOriginal) => ({
   ...(await importOriginal<typeof OmpPluginsModule>()),
   syncPlugins: mocks.syncPlugins,
 }));
-vi.mock("../../src/engine-native/bun", async () => {
+vi.mock("../../src/toolchain/bun", async () => {
   // The hoisted factory runs before the static imports of this file.
   const effect = await import("effect");
   return { bunBootstrap: () => effect.Effect.succeed({ kind: "ready", executable: "bun" }) };
 });
 
 import { engineFailureDetail } from "../../src/engine";
-import { runEngineNative } from "../../src/engine-native";
-import { recordFailure } from "../../src/engine-native/engineCtx";
-import { errnoCode } from "../../src/engine-native/errorText";
-import { nodeError } from "../../src/engine-native/fileText";
-import { makeEngineServices } from "../../src/engine-native/services";
+import { runEngineNative } from "../../src/engine/index";
+import { recordFailure } from "../../src/engine/engineCtx";
+import { errnoCode } from "../../src/runtime/errorText";
+import { nodeError } from "../../src/runtime/fileText";
+import { makeEngineServices } from "../../src/engine/services";
 import { engineLayer } from "../lib/engineRun";
-import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
+import { OMP_PATH_ENV_KEYS } from "../../src/omp/ompPaths";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "DOCKS_KIT_HOME", ...OMP_PATH_ENV_KEYS] as const;
 

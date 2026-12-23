@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
 const BUN_PINS = join(REPO_DIR, "cli", "scripts", "bun-pins.ts");
 const PINNED_SCRIPTS = ["docks-kit", "install.sh", "docks-kit.ps1", "install.ps1"];
-const HOSTS_DIR = join("cli", "src", "engine-native", "os");
+const HOSTS_DIR = join("cli", "src", "runtime", "os");
 const HOSTS_DATA = join(HOSTS_DIR, "targets.json");
 
 let root: string;
@@ -63,7 +63,7 @@ afterEach(() => {
 });
 
 const TOOLCHAIN = "SoT/toolchain.json";
-const HOSTS = "cli/src/engine-native/os/targets.json";
+const HOSTS = "cli/src/runtime/os/targets.json";
 const DARWIN_X64 = {
   id: "darwin-x64",
   platform: "darwin",

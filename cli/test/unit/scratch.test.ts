@@ -25,7 +25,7 @@ import {
   removeTemporaryPaths,
   scratchRoot,
   type RemovalOutcome,
-} from "../../src/engine-native/scratch";
+} from "../../src/scratch/scratch";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { childEnv } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";

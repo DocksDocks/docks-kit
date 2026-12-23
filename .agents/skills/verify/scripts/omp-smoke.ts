@@ -64,7 +64,7 @@ import { parseArgs } from "node:util";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Result } from "effect";
 import { parse as parseYaml } from "yaml";
-import { ompPaths } from "../../../../cli/src/engine-native/ompPaths.ts";
+import { ompPaths } from "../../../../cli/src/omp/ompPaths.ts";
 import { readFrontmatter } from "../../../../cli/src/skills/frontmatter.ts";
 import {
   awaitGroupEmpty,
@@ -3055,7 +3055,7 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
 
 const PEER_MODEL_ID = "talk-peer";
 const SENDER_MODEL_ID = "talk-sender";
-/** The id lines of a `send`, `ask`, or `cancel` result (`idLines` in `cli/talk/tool/tool.ts`). */
+/** Id lines of a `send`, `ask`, or `cancel` result (`idLines` in `cli/talk/tool/context.ts`). */
 const MESSAGE_ID_LINE = /^Message id: ([0-9a-f]{16})$/m;
 const INSTANCE_LINE = /^Instance: (\S+)/m;
 /**
@@ -4023,7 +4023,7 @@ const CANCEL_SENTINEL_TEXT = "talk-ui smoke: sentinel after the cancelled handov
 /** The end of the head line of a handover message (`formatDelivery` in `cli/talk/tool/format.ts`). */
 const HANDOVER_HEAD_START = "**Handover from ";
 const HANDOVER_HEAD_END = ": the sender asks this session to continue its work.";
-/** The start and the end of the capability notice (`capabilityNotice` in `cli/talk/extension.ts`). */
+/** Start and end of the capability notice (`capabilityNotice` in `cli/talk/host/apiProbe.ts`). */
 const CAPABILITY_NOTICE_START = "talk: this omp has no ";
 const CAPABILITY_NOTICE_END = `talk needs omp ${OMP_VERSION_NEEDED} or later, so the talk tool is off.`;
 /** A talk notice on the screen: `talk:` and the rest of its row. */

@@ -21,9 +21,9 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, Fiber, type FileSystem } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { releaseKitLock, tryAcquireKitLock, type KitLock } from "../../src/engine-native/kitLock";
-import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/cachePaths";
-import { homeAndFolderLocks } from "../../src/engine-native/syncLocks";
+import { releaseKitLock, tryAcquireKitLock, type KitLock } from "../../src/runtime/kitLock";
+import { folderSyncLockPath, syncLockPath } from "../../src/runtime/cachePaths";
+import { homeAndFolderLocks } from "../../src/engine/syncLocks";
 
 const POSIX = process.platform !== "win32";
 const roots: Array<string> = [];

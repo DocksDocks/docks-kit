@@ -2,10 +2,10 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { Effect, FileSystem, Option } from "effect";
 
-import { kitCacheDir } from "../engine-native/cachePaths";
-import { errnoCode } from "../engine-native/errorText";
-import { nodeError } from "../engine-native/fileText";
-import { isSameOrInside } from "../engine-native/scratch";
+import { kitCacheDir } from "../runtime/cachePaths";
+import { errnoCode } from "../runtime/errorText";
+import { nodeError } from "../runtime/fileText";
+import { isSameOrInside } from "../scratch/scratch";
 import {
   checkFailed,
   CWD_READ_CONCURRENCY,

@@ -37,16 +37,20 @@ export const windowsBunPath = (candidate: string, cwd: string): string =>
 
 export const captureBun = Effect.fnUntraced(function* (originalEntry: () => string | undefined) {
   if (typeof Bun === "undefined" || !Bun.isStandaloneExecutable) return "script" as const;
-  const [{ DEPENDENCIES, hostProbeExecutor, resolvePath }, { HostProcess }, { resolveForSpawn }] =
-    yield* Effect.promise(() =>
-      Promise.all([loadDepsModule(), loadExecModule(), loadWhichModule()]),
-    );
+  const [
+    { DEPENDENCIES, hostProbeExecutor, resolvePath },
+    { HostProcess },
+    { rawPlatform },
+    { resolveForSpawn },
+  ] = yield* Effect.promise(() =>
+    Promise.all([loadDepsModule(), loadExecModule(), loadOsModule(), loadWhichModule()]),
+  );
   const hostProcess = yield* HostProcess;
   const candidate = yield* resolvePath(DEPENDENCIES.bun, {
     ...hostProbeExecutor(hostProcess),
     which: resolveForSpawn,
   });
-  const path = process.platform === "win32" ? windowsBunPath(candidate, process.cwd()) : candidate;
+  const path = rawPlatform() === "win32" ? windowsBunPath(candidate, process.cwd()) : candidate;
   if (path === "") return undefined;
   const imagePath = process.execPath;
   const cli = fileIdentity(imagePath);

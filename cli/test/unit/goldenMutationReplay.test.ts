@@ -10,7 +10,7 @@ const harness = vi.hoisted(() => ({
   secondOutput: "second replay output",
   runCount: 0,
 }));
-vi.mock("../../src/engine-native/os", () => ({
+vi.mock("../../src/runtime/os", () => ({
   // This unit harness exercises the Linux-canonical replay logic with every
   // engine/filesystem dependency mocked; it does not execute a host artifact.
   hostOs: vi.fn(() => ({ executableSuffixes: [""] })),

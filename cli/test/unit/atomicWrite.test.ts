@@ -23,9 +23,9 @@ import {
   replaceFile,
   sweepStaleTemporariesForFiles,
   type ReplaceFileOptions,
-} from "../../src/engine-native/atomicWrite";
-import { errnoCode, errorMessage } from "../../src/engine-native/errorText";
-import { nodeError } from "../../src/engine-native/fileText";
+} from "../../src/runtime/atomicWrite";
+import { errnoCode, errorMessage } from "../../src/runtime/errorText";
+import { nodeError } from "../../src/runtime/fileText";
 
 const faults = {
   /**

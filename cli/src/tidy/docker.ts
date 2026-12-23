@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 
-import type { ProcessStopFailed } from "../engine-native/exec";
+import type { ProcessStopFailed } from "../runtime/exec";
 import { normalizePath } from "./fs";
 import {
   CWD_READ_CONCURRENCY,

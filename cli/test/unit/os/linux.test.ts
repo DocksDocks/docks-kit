@@ -1,6 +1,6 @@
 import { Result } from "effect";
 import { describe, expect, it } from "vitest";
-import { hostOs, platformName } from "../../../src/engine-native/os";
+import { hostOs, platformName } from "../../../src/runtime/os";
 
 describe("Linux host OS", () => {
   it("maps the Node platform name", () => {

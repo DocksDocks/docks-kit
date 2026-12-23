@@ -15,7 +15,7 @@ import { Effect, FileSystem } from "effect";
 import { systemError } from "effect/PlatformError";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { HostProcess } from "../../src/engine-native/exec";
+import { HostProcess } from "../../src/runtime/exec";
 import { planTidy } from "../../src/tidy/plan";
 import { defaultTidyHost } from "../../src/tidy/processes";
 import { buildTidyReport, type TidyReportSection } from "../../src/tidy/report";

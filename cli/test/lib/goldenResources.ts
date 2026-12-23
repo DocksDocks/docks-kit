@@ -16,9 +16,9 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { errnoCode } from "../../src/engine-native/errorText";
-import { hostOs, type PlatformName } from "../../src/engine-native/os";
-import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
+import { errnoCode } from "../../src/runtime/errorText";
+import { hostOs, type PlatformName } from "../../src/runtime/os";
+import { OMP_PATH_ENV_KEYS } from "../../src/omp/ompPaths";
 import { STUB_EXITED_SUFFIX, STUB_STARTED_SUFFIX } from "./supervisedRun";
 import { verifiedVersion } from "./toolchainManifest";
 

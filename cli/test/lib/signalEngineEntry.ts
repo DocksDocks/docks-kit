@@ -24,8 +24,8 @@ import { BunServices } from "@effect/platform-bun";
 import { Clock, Effect, Layer } from "effect";
 
 import { engine } from "../../src/engine";
-import { HostProcess } from "../../src/engine-native/exec";
-import { makeEngineServices } from "../../src/engine-native/services";
+import { HostProcess } from "../../src/runtime/exec";
+import { makeEngineServices } from "../../src/engine/services";
 import { DependencyManagerService, LoggerService, PlatformService } from "../../src/services";
 import { runPublicMain } from "../../src/publicRun";
 import { publishPidRecordOrExit } from "./supervisedRun";

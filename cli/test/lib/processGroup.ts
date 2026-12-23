@@ -8,8 +8,8 @@
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 
-import { errnoCode } from "../../src/engine-native/errorText";
-import { PROCESS_STOP_GRACE_MS } from "../../src/engine-native/exec";
+import { errnoCode } from "../../src/runtime/errorText";
+import { PROCESS_STOP_GRACE_MS } from "../../src/runtime/exec";
 
 /** The signal call of `process.kill`, which a test can replace. */
 export type Kill = (pid: number, signal: NodeJS.Signals) => void;

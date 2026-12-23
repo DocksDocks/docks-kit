@@ -15,7 +15,7 @@ import {
   type YAMLSeq,
 } from "yaml";
 
-import { failureText } from "./errorText";
+import { failureText } from "../runtime/errorText";
 import { OMP_RETIRED_VALUES, pruneOmpConfig } from "./ompRemovals";
 
 export class OmpYamlInvalid extends Schema.TaggedError<
