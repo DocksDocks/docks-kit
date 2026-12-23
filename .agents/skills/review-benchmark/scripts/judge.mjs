@@ -797,12 +797,12 @@ function isConfirmedMissingPath(resolved) {
   }
 }
 
-function areAllTargetPathsMissingInView(targets, realRoot, urlCache = null) {
+function areAllTargetPathsMissingInView(targets, name, realRoot, urlCache = null) {
   for (const target of targets) {
     const checkVal = normalizeJudgeTargetInput(target);
     if (!checkVal) return false;
     const { base, rest } = globParts(checkVal);
-    const checkPath = rest.length > 0 ? base : checkVal;
+    const checkPath = name !== READ_TOOL && rest.length > 0 ? base : checkVal;
     const resolved = path.isAbsolute(checkPath) ? path.resolve(checkPath) : path.resolve(realRoot, checkPath);
     if (!isInsideRoot(resolved, realRoot) || isInsideUrlCache(resolved, urlCache)) return false;
     if (!isConfirmedMissingPath(resolved)) return false;
@@ -879,7 +879,12 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null, { all
       isForbiddenJudgeViewPath(resolved, realRoot) ||
       (reached !== null && isForbiddenJudgeViewPath(reached, realRoot))
     ) {
-      if (allowMissingInView && areAllTargetPathsMissingInView([unprefixed, ...candidates], realRoot, urlCache)) {
+      if (
+        allowMissingInView &&
+        isConfirmedMissingPath(resolved) &&
+        (reached === null || isConfirmedMissingPath(reached)) &&
+        areAllTargetPathsMissingInView([unprefixed, ...candidates], name, realRoot, urlCache)
+      ) {
         missingProbe = `${name}: ${rawTarget}`;
         continue;
       }
@@ -928,7 +933,7 @@ export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } =
     const failedCall = call.error === true && (call.resultFiles?.length ?? 0) === 0;
     const rawPaths = expandToolPaths(call, realRoot);
     for (const rawTarget of rawPaths) {
-      const allowMissingInView = failedCall && !(PATH_LIST_TOOLS.has(name) && /[,\s]/.test(rawTarget));
+      const allowMissingInView = failedCall && !/[,\s"']/.test(normalizeJudgeTargetInput(rawTarget));
       const result = checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache, { allowMissingInView });
       if (result?.violation) outside.push(result.violation);
       else if (result?.missing) missing.push(result.missing);

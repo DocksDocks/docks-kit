@@ -1661,3 +1661,53 @@ test('judgeReadScope rejects selector dangling symlinks, existing literal select
     }
   }
 });
+
+test('judgeReadScope allows absent read query probes and rejects quoted-comma read queries, unbalanced quotes, and existing cases globs on error: true', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/plan.md', '# Plan\n');
+
+  for (const target of [
+    'code-1/case.json?q=.mode',
+    'code-1/case.json?x=1&q=.mode',
+    'code-1/case.json?raw=1',
+  ]) {
+    const res = judgeReadScope([{ name: 'read', path: target, error: true }], viewDir);
+    assert.deepEqual(res, { outside: [], missing: [`read: ${target}`] }, `expected missing probe for ${target}`);
+  }
+
+  const absOutside = path.join(root, 'outside');
+  for (const target of [
+    '"code-1/plan.md","../findings.json?q=.a,.b"',
+    '"code-1/plan.md","~/case.json?q=.a,.b"',
+    `"code-1/plan.md","${absOutside}/findings.json?q=.a,.b"`,
+    '"../findings.json',
+  ]) {
+    const res = judgeReadScope([{ name: 'read', path: target, error: true }], viewDir);
+    assert.ok(res.outside.length > 0, `expected rejection for ${target}`);
+    assert.equal('missing' in res, false, `expected no missing entry for ${target}`);
+  }
+
+  const metaView = path.join(root, '.judge-view-query-meta');
+  put(metaView, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(metaView, 'code-1/meta.json', '{"config":{}}\n');
+  const metaQueryRes = judgeReadScope(
+    [{ name: 'read', path: '"code-1/meta.json?q=.mode",\'code-1/case.json\'', error: true }],
+    metaView,
+  );
+  assert.ok(metaQueryRes.outside.length > 0);
+  assert.equal('missing' in metaQueryRes, false);
+
+  const casesView = path.join(root, '.judge-view-existing-cases');
+  put(casesView, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  fs.mkdirSync(path.join(casesView, 'code-1/snapshot/.agents/skills/review-benchmark/cases'), { recursive: true });
+  for (const target of [
+    'code-1/snapshot/.agents/skills/review-benchmark/cases/*',
+    'code-1/snapshot/.agents/skills/review-benchmark/cases/a?.json',
+  ]) {
+    const res = judgeReadScope([{ name: 'read', path: target, error: true }], casesView);
+    assert.ok(res.outside.length > 0, `expected rejection for ${target}`);
+    assert.equal('missing' in res, false, `expected no missing entry for ${target}`);
+  }
+});
