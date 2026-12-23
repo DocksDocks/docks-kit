@@ -1,14 +1,15 @@
 import { Effect } from "effect";
 
 import { parseOptions } from "./args";
-import { chunksOf } from "./core";
+import { commentDoc, type CommentDocument } from "./commentDoc";
+import { chunksOf, REPOSITORY_NAME } from "./core";
 import { ghResultAsync, parseJson } from "./ghClient";
 import { classifyGraphqlBatch } from "./graphqlBatch";
+import { blankFencedRegions, closingReferences } from "./markdown";
 import { printLine } from "./output";
 import { listedPlans, PLAN_LIST_LIMIT } from "./planListing";
-import { blankFencedRegions, closingReferences, REPOSITORY_NAME } from "./records";
+import type { ReviewKind } from "./reviewVerdict";
 import {
-  commentDoc,
   decisionLines,
   followUpUrl,
   inlineFollowUps,
@@ -17,8 +18,6 @@ import {
   PLAN_PASS_FIELD,
   receiptCandidate,
   responseRound,
-  type CommentDocument,
-  type ReviewKind,
 } from "./reviews";
 import { ReadConcurrency } from "./services";
 import { readTimelineTrustBatch, type TimelineTrust } from "./timelineTrust";

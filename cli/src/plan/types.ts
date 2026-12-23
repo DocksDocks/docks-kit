@@ -117,6 +117,11 @@ export interface IssueComment {
   readonly author: Actor | null;
 }
 
+export interface MergeCommit {
+  readonly oid: string;
+  readonly parents: ReadonlyArray<string>;
+}
+
 export interface PullRequestNode {
   readonly number: number;
   readonly url: string;

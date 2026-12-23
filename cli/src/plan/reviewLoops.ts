@@ -1,17 +1,13 @@
+import { commentDoc, evidenceLines, reviewPart, type CommentDocument } from "./commentDoc";
+import { parseReviewComment, type ReviewKind } from "./reviewVerdict";
 import {
-  commentDoc,
   decisionLines,
-  evidenceLines,
   LANDING_FIELD,
-  parseReviewComment,
   PLAN_PASS_FIELD,
   responseRound,
   reviewedHead,
-  reviewPart,
   reviewRound,
-  type CommentDocument,
   type ReviewedHead,
-  type ReviewKind,
 } from "./reviews";
 import type { IssueComment } from "./types";
 

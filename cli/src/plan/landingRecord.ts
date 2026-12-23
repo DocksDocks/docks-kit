@@ -2,12 +2,12 @@ import path from "node:path";
 
 import { Effect } from "effect";
 
-import { escapeControls, requireGit } from "./git";
-import type { MergeCommit } from "./github";
+import { escapeControls } from "./core";
+import { requireGit } from "./git";
 import { refuse } from "./output";
 import { landingDirectory } from "./repository";
 import { PlanFiles } from "./services";
-import { PlanRefusal } from "./types";
+import { PlanRefusal, type MergeCommit } from "./types";
 
 export type LandingPath = "question" | "unattended";
 const isLandingPath = (value: string): value is LandingPath =>

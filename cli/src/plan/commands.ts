@@ -14,54 +14,53 @@ import {
 } from "./args";
 import { baseBlob, checkoutState } from "./checkout";
 import { PLAN_COMMAND_CHOICES, PLAN_COMMAND_NAMES } from "./commandNames";
-import { isCalendarTime } from "./core";
+import { gateReason, isCalendarTime, isPhaseLabel, PLAN_STATUSES, stepId, token } from "./core";
 import { GH_MISSING, ghOutput, ghResult, graphqlData, runGh } from "./ghClient";
 import { gitCommand } from "./git";
+import { githubTime, lockFiling, ownerIssuesSince, unlockFiling } from "./github/filingLock";
+import { associatedNodes, issueSummaries, pullRequestNodes } from "./github/pagination";
+import { pinRepository, readFollowUpIssue } from "./github/pinnedRead";
+import { readPullRequest, type MergedPullRequest } from "./github/pullRequest";
 import {
-  addComment,
-  associatedNodes,
-  closeIssue,
-  createdLabelId,
   currentRepository,
-  githubTime,
-  issueSummaries,
-  linkSubIssue,
-  lockFiling,
-  ownerIssuesSince,
-  preWriteIssue,
-  refuseChangedIssue,
-  pullRequestNodes,
-  readPullRequest,
   readRepositorySnapshot,
-  pinRepository,
-  readFollowUpIssue,
   readSnapshot,
   readWriteSnapshot,
+  type SnapshotConnections,
+} from "./github/snapshots";
+import {
+  addComment,
+  closeIssue,
+  createdLabelId,
+  linkSubIssue,
+  preWriteIssue,
+  refuseChangedIssue,
   sameCloseEvent,
   sameQualifyingPullRequest,
-  unlockFiling,
   withBodyFile,
   writeIssueIfUnchanged,
-  type MergedPullRequest,
   type QualifyingClosureCheck,
-  type SnapshotConnections,
-} from "./github";
+} from "./github/writes";
+import { blankFencedRegions, hasClosingKeyword } from "./markdown";
+import {
+  delegationLinesRemovedOnly,
+  findingListChange,
+  holdsFindingList,
+  plannedWorkChanges,
+  postPassAdvice,
+  scopeChanged,
+  type ReplayReading,
+} from "./planChanges";
 import {
   ACCEPTANCE_HEADER,
   ACCEPTANCE_SEPARATOR,
   adviceLines,
-  blankFencedRegions,
   bodyDigest,
   budgetAdvice,
   changedLines,
   contractVersion,
   dependencyStep,
-  delegationLinesRemovedOnly,
-  findingListChange,
-  hasClosingKeyword,
   headerStrip,
-  holdsFindingList,
-  isPhaseLabel,
   labelsToRemove,
   LEGACY_MARKER,
   liveDelegationLines,
@@ -69,26 +68,19 @@ import {
   normalizePlan,
   parentRowChildren,
   parsePlan,
-  PLAN_STATUSES,
-  plannedWorkChanges,
-  postPassAdvice,
   refuseMalformedSteps,
   refuseStuck,
   render,
   replaceTable,
-  type ReplayReading,
   RESEARCH_PLACEHOLDER,
   researchFilled,
-  scopeChanged,
   STEP_STATUSES,
   stepCells,
-  stepId,
   STEPS_HEADER,
   STEPS_SEPARATOR,
   STUCK_ADVICE,
   stuckClosed,
   terminal,
-  token,
   statusFromIssue as statusFromIssueOf,
   writablePlan,
   type NormalizeOptions,
@@ -120,17 +112,9 @@ import {
   trustedComments,
   type CommentSource,
 } from "./reviews";
-import {
-  cellCommand,
-  completesPlanPass,
-  dispositions,
-  DISPOSITIONS_FLAGS,
-  gatedBodyReason,
-  goalClosures,
-  planRoundReceipt,
-  strictPlan,
-} from "./dispositions";
-import { gateReason } from "./gateGit";
+import { completesPlanPass, planRoundReceipt } from "./dispositionRecords";
+import { dispositions, DISPOSITIONS_FLAGS } from "./dispositions";
+import { cellCommand, gatedBodyReason, goalClosures, strictPlan } from "./strictPlan";
 import { LAND_CHECK_FLAGS, LAND_CONFIRM_FLAGS, landCheck, landConfirm } from "./landing";
 import { boundReceipt } from "./receipts";
 import { readTimelineTrust } from "./timelineTrust";
@@ -142,18 +126,14 @@ import { listedPlans, openPlanPages, PLAN_LIST_LIMIT, type PlanSource } from "./
 import { loopsLine } from "./reviewLoops";
 import { planStats, STATS_FLAGS } from "./stats";
 import { INPUTS_FLAGS, reviewInputs } from "./roundInputs";
+import { authorityLine, formatGrant, inForce, type Authority, type GrantState } from "./grantEvent";
 import {
-  authorityLine,
-  formatGrant,
-  inForce,
   readGrantState,
   readPlanGrant,
   readShownPlan,
   resolveGrant,
   SHOW_CONNECTIONS,
-  type Authority,
-  type GrantState,
-} from "./grant";
+} from "./grantRead";
 import { printErrorLine, printLine, refuse, writeOut } from "./output";
 import { readPlanIssue, type PlanRead } from "./planRead";
 import {
@@ -170,6 +150,7 @@ import {
   GhError,
   GitError,
   GraphqlError,
+  PlanRefusal,
   sameName,
   UnknownCreateError,
   type Closer,
@@ -1139,8 +1120,14 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     return yield* refuse(`--phase plan requires --reviewed-blob <oid>, not ${reviewedBlob}`);
   if (phase === "code" && reviewedBlob !== "-")
     return yield* refuse(`--phase code requires --reviewed-blob -, not ${reviewedBlob}`);
+  const noIssueCreated = <A, E, R>(
+    effect: Effect.Effect<A, E | PlanRefusal, R>,
+  ): Effect.Effect<A, E | PlanRefusal, R> =>
+    Effect.mapError(effect, (error) =>
+      error instanceof PlanRefusal ? refuse(`${error.message}; no issue created`) : error,
+    );
   const pinned = yield* pinRepository(target, (reason) => refuse(`${reason}; no issue created`));
-  const read = yield* readFollowUpIssue(pinned, number, pending);
+  const read = yield* noIssueCreated(readFollowUpIssue(pinned, number, pending));
   if (!contractVersion(read.body)) return yield* refuse(`unreadable plan contract: #${number}`);
   const { login, actors, actorCount, comment } = read;
   if (actorCount !== 1 || actors.length !== 1 || actors[0] !== login)
@@ -1220,7 +1207,7 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   const matching = Effect.fn("plan.follow-up.matching")(function* (
     release: Effect.Effect<string | undefined, never, PlanProcess>,
   ) {
-    const issues = yield* ownerIssuesSince(pinned, login, listedSince).pipe(
+    const issues = yield* noIssueCreated(ownerIssuesSince(pinned, login, listedSince)).pipe(
       Effect.catch((error) =>
         Effect.flatMap(release, (kept) =>
           Effect.fail(kept === undefined ? error : refuse(`${kept}; ${error.message}`)),
@@ -1250,7 +1237,7 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   const body = locked ? yield* (yield* PlanFiles).readFile(bodyFile) : "";
   const current =
     phase === "plan" && locked && !reuseOnly ? yield* bodyBlobId(read.body) : reviewedBlob;
-  const lock = locked ? yield* lockFiling(pinned, pending, login) : undefined;
+  const lock = locked ? yield* noIssueCreated(lockFiling(pinned, pending, login)) : undefined;
   const creating = lock?.acquiredNow === true && !reuseOnly ? lock : undefined;
   const found = yield* matching(
     creating === undefined ? Effect.undefined : unlockFiling(pinned, pending, creating),
@@ -1273,7 +1260,7 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
       `comment ${pending}: no issue that ${login} created since ${since} holds its marker; ask the user to confirm that the earlier session stopped and that no other session works on the plan, then run follow-up with --confirmed-at now; no issue created`,
     );
   const attemptAt = lock?.createdAt ?? pendingAt;
-  const now = yield* githubTime(pinned);
+  const now = yield* noIssueCreated(githubTime(pinned));
   if (confirmedAt === "now") {
     const confirmed = secondsIso(now);
     return yield* refuse(

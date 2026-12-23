@@ -10,13 +10,15 @@ import {
   type RepoTarget,
 } from "./args";
 import { argumentBytes } from "./bytes";
-import { goalClosures, passRecord, recordDifference, strictPlan } from "./dispositions";
-import { refusal, requireGit } from "./git";
-import { pinRepository, type PinnedIssue } from "./github";
+import { recordLines } from "./commentDoc";
+import { refusal } from "./core";
+import { passRecord, recordDifference } from "./dispositionRecords";
+import { requireGit } from "./git";
+import { pinRepository, type PinnedIssue } from "./github/pinnedRead";
 import { printLine, writeOut } from "./output";
 import { latestPlanPass, missingExport, storedBlob } from "./planPass";
 import { contractVersion } from "./records";
-import { recordLines, type ReviewKind } from "./reviews";
+import type { ReviewKind } from "./reviewVerdict";
 import { readText } from "./roundBlocks";
 import { asRoundRefusal } from "./roundGit";
 import {
@@ -31,6 +33,7 @@ import {
   roundPublicationWindow,
   type PublicationWindow,
 } from "./services";
+import { goalClosures, strictPlan } from "./strictPlan";
 import { attempt, fail, UnknownPostError } from "./types";
 
 const PREFIX = "record: refused: ";

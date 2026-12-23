@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 
 import { parseIssueNumber } from "./args";
-import { readSnapshot, type SnapshotConnections } from "./github";
+import { readSnapshot, type SnapshotConnections } from "./github/snapshots";
 import { refuse } from "./output";
 import {
   contractVersion,

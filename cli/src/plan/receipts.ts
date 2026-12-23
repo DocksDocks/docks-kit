@@ -1,4 +1,4 @@
-import { verifiedReceipts } from "./dispositions";
+import { verifiedReceipts } from "./dispositionRecords";
 import type { ReceiptCandidate } from "./reviews";
 
 export function boundReceipt(

@@ -1,16 +1,11 @@
 import { Clock, Effect } from "effect";
 
 import { BLOCKED_GRAMMAR, readBlocked, type BlockedLine } from "./blockedLine";
-import { DAY_MS } from "./core";
-import { readLabelEventTimes, stalePlanFields } from "./github";
+import { DAY_MS, token } from "./core";
+import { readLabelEventTimes, stalePlanFields } from "./github/pagination";
+import { blankFencedRegions } from "./markdown";
 import { printLine } from "./output";
-import {
-  blankFencedRegions,
-  contractVersion,
-  parseRawPlan,
-  statusFromIssue,
-  token,
-} from "./records";
+import { contractVersion, parseRawPlan, statusFromIssue } from "./records";
 import {
   readTimelineTrustBatch,
   type LabeledEventEntry,

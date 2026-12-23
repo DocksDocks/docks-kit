@@ -5,12 +5,11 @@ import {
   delegationLinesRemovedOnly,
   findingListChange,
   holdsFindingList,
-  normalizePlan,
-  parsePlan,
   plannedWorkChanges,
   postPassAdvice,
   type ReplayReading,
-} from "../../../src/plan/records";
+} from "../../../src/plan/planChanges";
+import { normalizePlan, parsePlan } from "../../../src/plan/records";
 import {
   type CommentSource,
   PLAN_PASS_FIELD,

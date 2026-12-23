@@ -1,15 +1,6 @@
 import { Effect } from "effect";
 
-import { refusal, requireGit as requireGitWithPrefix, runGit as runGitWithOptions } from "./git";
-
-export const DISPOSITIONS_REFUSED = "dispositions: refused: ";
-
-export const gateReason = (message: string): string =>
-  message.startsWith(DISPOSITIONS_REFUSED) ? message.slice(DISPOSITIONS_REFUSED.length) : message;
-
-export const refused = (reason: string): never => {
-  throw refusal(reason, DISPOSITIONS_REFUSED);
-};
+import { requireGit as requireGitWithPrefix, runGit as runGitWithOptions } from "./git";
 
 export const runGit = Effect.fn("plan.gateGit.runGit")(function* (
   args: ReadonlyArray<string>,

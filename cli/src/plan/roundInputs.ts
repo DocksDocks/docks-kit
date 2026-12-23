@@ -10,12 +10,16 @@ import {
   type RepoTarget,
 } from "./args";
 import { argumentBytes } from "./bytes";
-import { gatedBodyReason, planRoundReceipt } from "./dispositions";
-import { gitBatchCheck, refusal, requireGit } from "./git";
-import { pinRepository, type PinnedIssue } from "./github";
+import { reviewPart } from "./commentDoc";
+import { refusal } from "./core";
+import { planRoundReceipt } from "./dispositionRecords";
+import { gitBatchCheck, requireGit } from "./git";
+import { pinRepository, type PinnedIssue } from "./github/pinnedRead";
 import { printLine, writeOut } from "./output";
 import { contractVersion } from "./records";
-import { priorReview, reviewedHead, reviewPart, type ReviewKind } from "./reviews";
+import type { ReviewKind } from "./reviewVerdict";
+import { priorReview, reviewedHead } from "./reviews";
+import { gatedBodyReason } from "./strictPlan";
 import {
   asRoundRefusal,
   blobPatch,

@@ -1,9 +1,9 @@
 import { Effect } from "effect";
 
 import { VERSION_PROBE_LIMIT_MS } from "../engine-native/deps";
-import { refuse } from "./output";
+import { refusal } from "./core";
 import { PlanProcess, type ProcessOptions } from "./services";
-import { GitError, type PlanRefusal } from "./types";
+import { GitError } from "./types";
 
 const PATHSPEC_ENV = [
   "GIT_LITERAL_PATHSPECS",
@@ -31,21 +31,6 @@ const NO_PROGRAMS = [
   "-c",
   `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
 ];
-
-export function escapeControls(text: string): string {
-  let escaped = "";
-  for (const char of text) {
-    const code = char.charCodeAt(0);
-    escaped +=
-      code < 0x20 || (code >= 0x7f && code <= 0x9f)
-        ? `\\x${code.toString(16).padStart(2, "0")}`
-        : char;
-  }
-  return escaped;
-}
-
-export const refusal = (reason: string, prefix: string): PlanRefusal =>
-  refuse(`${prefix}${escapeControls(reason)}`);
 
 export const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);

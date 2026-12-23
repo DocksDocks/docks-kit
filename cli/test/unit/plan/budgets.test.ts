@@ -2,7 +2,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { budgetAdvice, parsePlan, scopeChanged } from "../../../src/plan/records";
+import { scopeChanged } from "../../../src/plan/planChanges";
+import { budgetAdvice, parsePlan } from "../../../src/plan/records";
 import {
   PLAN_CLI_HOST_SUPPORTED,
   type PlanCliContext,

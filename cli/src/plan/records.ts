@@ -1,12 +1,18 @@
-import { sha256Hex } from "./core";
+import { PLAN_STATUSES, sha256Hex, stepId, token, unquoteCode } from "./core";
+import {
+  blankCodeSpans,
+  blankFencedRegions,
+  filePaths,
+  indentedCodeLine,
+  table,
+  trimBlankLines,
+  trimBlankLinesOnly,
+} from "./markdown";
 import { fail, type NamedLabel, type StatusSource } from "./types";
 
-export const PLAN_STATUSES: ReadonlySet<string> = new Set([
-  "drafting",
-  "planned",
-  "ongoing",
-  "blocked",
-]);
+export { PLAN_LABELS } from "./core";
+export { hasClosingKeyword, scanFences, type FenceRules } from "./markdown";
+
 export const STEP_STATUSES: ReadonlySet<string> = new Set([
   "planned",
   "in-flight",
@@ -27,10 +33,6 @@ export const STEPS_HEADER = "| # | Id | Task | Files | Depends | Effect | Status
 export const STEPS_SEPARATOR = "|---:|---|---|---|---|---|---|---|";
 export const ACCEPTANCE_HEADER = "| ID | Command | Expected |";
 export const ACCEPTANCE_SEPARATOR = "|---|---|---|";
-export const PLAN_LABELS: ReadonlyArray<string> = [
-  "plan",
-  ...[...PLAN_STATUSES].map((status) => `plan:${status}`),
-];
 
 const MACHINE_PATH_BODY =
   String.raw`(?:\/(?:home|Users|root|mnt|media|Volumes|run\/(?:user|media))\/[^\s/` +
@@ -50,79 +52,6 @@ const EMPHASIZED_MACHINE_PATH = new RegExp(
   "gm",
 );
 
-export interface CodeSpan {
-  readonly start: number;
-  readonly end: number;
-  readonly text: string;
-}
-
-function runLength(line: string, at: number): number {
-  let end = at;
-  while (line[end] === "`") end += 1;
-  return end - at;
-}
-
-function closingRun(line: string, from: number, run: number): number {
-  let index = line.indexOf("`", from);
-  while (index >= 0) {
-    const length = runLength(line, index);
-    if (length === run) return index;
-    index = line.indexOf("`", index + length);
-  }
-  return -1;
-}
-
-function forEachCodeSpan(
-  line: string,
-  visit: (start: number, end: number, run: number) => void,
-): void {
-  let index = 0;
-  while (index < line.length) {
-    if (line[index] === "\\" && (line[index + 1] === "`" || line[index + 1] === "\\")) {
-      index += 2;
-      continue;
-    }
-    if (line[index] !== "`") {
-      index += 1;
-      continue;
-    }
-    const run = runLength(line, index);
-    const close = closingRun(line, index + run, run);
-    if (close < 0) {
-      index += run;
-      continue;
-    }
-    visit(index, close + run, run);
-    index = close + run;
-  }
-}
-
-export function codeSpans(line: string): Array<CodeSpan> {
-  const spans: Array<CodeSpan> = [];
-  forEachCodeSpan(line, (start, end, run) =>
-    spans.push({ start, end, text: line.slice(start + run, end - run) }),
-  );
-  return spans;
-}
-
-function blankCodeSpans(text: string): string {
-  if (!text.includes("`")) return text;
-
-  let changed = false;
-  const lines = text.split("\n").map((line) => {
-    if (!line.includes("`")) return line;
-    let blanked = "";
-    let copied = 0;
-    forEachCodeSpan(line, (start, end) => {
-      blanked += line.slice(copied, start) + " ".repeat(end - start);
-      copied = end;
-    });
-    if (copied === 0) return line;
-    changed = true;
-    return blanked + line.slice(copied);
-  });
-  return changed ? lines.join("\n") : text;
-}
 const SECTIONS = [
   "Goal",
   "Research",
@@ -142,18 +71,18 @@ const RETIRED_SECTIONS: ReadonlySet<string> = new Set(["review"]);
 
 export const RESEARCH_PLACEHOLDER = "_Not researched yet._";
 
-const PLANNED_WORK_SECTIONS = ["Goal", "Research", "Steps", "Acceptance", "Do not touch"];
+export const PLANNED_WORK_SECTIONS = ["Goal", "Research", "Steps", "Acceptance", "Do not touch"];
 export const YOLO_DELEGATION_LINE =
   "Yolo: the user delegated every decision except the merge to the agent.";
 export const ULTRA_YOLO_DELEGATION_LINE =
   "Ultra-yolo: the user delegated every decision to the agent, the merge included.";
-const FIXED_DELEGATION_LINES: ReadonlySet<string> = new Set([
+export const FIXED_DELEGATION_LINES: ReadonlySet<string> = new Set([
   YOLO_DELEGATION_LINE,
   ULTRA_YOLO_DELEGATION_LINE,
 ]);
 export const DELEGATED_LINE =
   /^Delegated: the user delegated the design and tradeoff decisions to the agent\. User: (.*)$/;
-const isDelegationLine = (text: string): boolean =>
+export const isDelegationLine = (text: string): boolean =>
   FIXED_DELEGATION_LINES.has(text) || DELEGATED_LINE.test(text);
 const CONTRACT_MARKER = /^\s*<!-- plan-contract: v([345]) -->/i;
 
@@ -177,7 +106,6 @@ export interface ParsedPlan {
   readonly sections: Map<string, string>;
   readonly malformedSteps: ReadonlyArray<{ readonly line: number; readonly cells: number }>;
   readonly steps: Array<Step>;
-
   readonly stepsFrame: string | undefined;
   readonly acceptance: Array<Array<string>>;
 }
@@ -187,102 +115,8 @@ export interface NormalizeOptions {
   readonly marker?: string;
 }
 
-export type FenceRules = "strict" | "legacy" | "comment";
-
-interface FenceRun {
-  readonly char: string;
-  readonly length: number;
-}
-
-interface OpenFence extends FenceRun {
-  readonly line: number;
-}
-
-export interface FenceScan {
-  readonly open: () => OpenFence | undefined;
-
-  readonly step: (line: string, index: number) => boolean;
-}
-
-const FENCE_OPENER = /^( {0,3})(`{3,}|~{3,})([\s\S]*)$/;
-const FENCE_CLOSER = /^( {0,3})(`{3,}|~{3,})[ \t]*$/;
-const LINE_TERMINATOR = /[\n\r\u2028\u2029]/;
-
-export function fenceOpener(line: string, rules: FenceRules): FenceRun | undefined {
-  const run = FENCE_OPENER.exec(line);
-  if (run === null) return undefined;
-  const [, indent, marks, info] = run;
-  const opens =
-    rules === "legacy" ||
-    (indent === "" &&
-      !(marks[0] === "`" && info.includes("`")) &&
-      (rules === "comment" || !LINE_TERMINATOR.test(info)));
-  return opens ? { char: marks[0], length: marks.length } : undefined;
-}
-
-export function fenceScan(rules: FenceRules): FenceScan {
-  let open: OpenFence | undefined;
-  return {
-    open: () => open,
-    step: (line, index) => {
-      if (open === undefined) {
-        const opener = fenceOpener(line, rules);
-        if (opener === undefined) return false;
-        open = { ...opener, line: index + 1 };
-        return true;
-      }
-      const closer = FENCE_CLOSER.exec(line);
-      if (
-        closer === null ||
-        (rules === "strict" && closer[1] !== "") ||
-        closer[2][0] !== open.char ||
-        closer[2].length < open.length
-      )
-        return false;
-      open = undefined;
-      return true;
-    },
-  };
-}
-
-export function scanFences(
-  lines: ReadonlyArray<string>,
-  rules: FenceRules,
-): { readonly fenced: Array<boolean>; readonly open: OpenFence | undefined } {
-  const scan = fenceScan(rules);
-  const fenced = lines.map((line, index) => {
-    const inside = scan.open() !== undefined;
-    return scan.step(line, index) || inside;
-  });
-  return { fenced, open: scan.open() };
-}
-
-const blankLine = (line: string): string => line.replace(/[^\r]/g, " ");
-
-export function blankFencedRegions(text: string, strictInfo = false): string {
-  const lines = text.split("\n");
-  const { fenced } = scanFences(lines, strictInfo ? "strict" : "legacy");
-  return lines.map((line, index) => (fenced[index] ? blankLine(line) : line)).join("\n");
-}
-
-export const spanContent = (content: string): string =>
-  content.startsWith(" ") && content.endsWith(" ") && /[^ ]/.test(content)
-    ? content.slice(1, -1)
-    : content;
-
-function unquoteCode(value: string): string {
-  return /^`[^`]+`$/.test(value) ? spanContent(value.slice(1, -1)) : value;
-}
-
-export const token = (value: string): string => unquoteCode(value.trim()).trim().toLowerCase();
-export const stepId = (value: string): string => token(value).replaceAll("-", "_");
 export const terminal = (status: string | undefined): boolean =>
   status === "done" || status === "skipped";
-const trimBlankLines = (text: string): string =>
-  text.replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
-
-const trimBlankLinesOnly = (text: string): string =>
-  text.replace(/^(?:[ \t]*\n)+/, "").replace(/(?:\n[ \t]*)+$/, "");
 
 function labelNames(labels: ReadonlyArray<NamedLabel> | undefined): Array<string> {
   return (labels ?? []).map((label) => token(label.name));
@@ -315,50 +149,6 @@ function sectionMap(body: string, strictInfo = false): Map<string, string> {
     sections.set(key, strictInfo ? trimBlankLinesOnly(text) : trimBlankLines(text));
   });
   return sections;
-}
-
-function splitCells(row: string, strict = false): Array<string> {
-  const cells: Array<string> = [];
-  let cell = "";
-  let backslashes = 0;
-  for (const char of row) {
-    if (char === "|" && (strict || backslashes % 2 === 0)) {
-      cells.push(cell);
-      cell = "";
-    } else cell += char;
-    backslashes = char === "\\" ? backslashes + 1 : 0;
-  }
-  cells.push(cell);
-  if (cells.length > 1 && cells[0].trim() === "") cells.shift();
-  if (cells.length > 1 && (cells.at(-1) ?? "").trim() === "") cells.pop();
-  return cells;
-}
-
-interface Table {
-  readonly lines: Array<string>;
-  readonly start: number;
-  readonly end: number;
-  readonly rows: Array<Array<string>>;
-}
-
-function table(text: string, header: string, strictInfo = false): Table {
-  const lines = text.split("\n");
-  const scan = blankFencedRegions(text, strictInfo)
-    .split("\n")
-    .map((line) => (indentedCodeLine(line) ? "" : line));
-
-  const trimmed = strictInfo
-    ? (value: string): string => value.replace(/^[ \t]+|[ \t]+$/g, "")
-    : (value: string): string => value.trim();
-  const cells = (line: string): Array<string> => splitCells(trimmed(line), strictInfo).map(trimmed);
-  const headerKey = cells(header).map(token).join("|");
-  const start = scan.findIndex((line) => cells(line).map(token).join("|") === headerKey);
-  if (start < 0) return { lines, start, end: start, rows: [] };
-  const isSeparator = (line: string): boolean => cells(line).every((cell) => /^:?-+:?$/.test(cell));
-  const first = start + 1 + (scan[start + 1] !== undefined && isSeparator(scan[start + 1]) ? 1 : 0);
-  let end = first;
-  while (end < scan.length && scan[end].trim().startsWith("|")) end++;
-  return { lines, start, end, rows: lines.slice(first, end).map(cells) };
 }
 
 export const render = (sections: ReadonlyMap<string, string>, marker = MARKER): string =>
@@ -404,38 +194,6 @@ export const dependencyStep = <S extends StepRef>(
   entry: string,
 ): S | undefined =>
   steps.find((step) => step.display === entry) ?? steps.find((step) => step.id === stepId(entry));
-
-function filePaths(cell: string): Set<string> {
-  const spans = codeSpans(cell);
-  const paths = new Set<string>();
-
-  const commaFrom = (from: number): number => {
-    const comma = cell.indexOf(",", from);
-    return comma < 0 ? cell.length : comma;
-  };
-
-  let next = 0;
-  let from = 0;
-  for (;;) {
-    let to = commaFrom(from);
-    const first = next;
-
-    while (next < spans.length && spans[next].start < to) {
-      if (spans[next].end > to) to = commaFrom(spans[next].end);
-      next += 1;
-    }
-    const part = cell.slice(from, to);
-    const start = from + part.length - part.trimStart().length;
-    const end = to - (part.length - part.trimEnd().length);
-    const whole = next - first === 1 && spans[first].start === start && spans[first].end === end;
-    const path = whole ? spanContent(spans[first].text) : cell.slice(start, end);
-    if (path && path !== "-") paths.add(path);
-    if (to === cell.length) return paths;
-    from = to + 1;
-  }
-}
-
-export const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
 
 interface AdviceStep {
   lastRow: number;
@@ -613,7 +371,6 @@ export function normalizePlan(
   const machinePaths = new Set(
     [...cleaned.matchAll(MACHINE_PATH), ...withoutCodeSpans.matchAll(EMPHASIZED_MACHINE_PATH)]
       .sort((a, b) => a.index - b.index)
-
       .map(({ 0: match, index }) => {
         const path = match.replace(/[.:]+$/, "");
         const inSpan = withoutCodeSpans[index] !== cleaned[index];
@@ -717,17 +474,6 @@ export function adviceLines(
   return [...result.advice, ...extra];
 }
 
-function indentedCodeLine(line: string): boolean {
-  let column = 0;
-  for (const char of line) {
-    if (char === " ") column += 1;
-    else if (char === "\t") column += 4 - (column % 4);
-    else return false;
-    if (column >= 4) return true;
-  }
-  return false;
-}
-
 const liveGoalLines = (goal: string): Array<{ readonly index: number; readonly text: string }> =>
   blankFencedRegions(goal)
     .split("\n")
@@ -736,7 +482,7 @@ const liveGoalLines = (goal: string): Array<{ readonly index: number; readonly t
 export const liveDelegationLines = (goal: string): Array<string> =>
   liveGoalLines(goal).flatMap(({ text }) => (isDelegationLine(text) ? [text] : []));
 
-function goalWork(goal: string, drop: (text: string) => boolean, keepMode: boolean): string {
+export function goalWork(goal: string, drop: (text: string) => boolean, keepMode: boolean): string {
   const lines = (keepMode ? goal : goal.replace(/(?:^|\n)Mode: [^\n]*$/, "")).split("\n");
   const live = new Set(
     liveGoalLines(lines.join("\n")).flatMap(({ index, text }) => (drop(text) ? [index] : [])),
@@ -751,276 +497,6 @@ function goalWork(goal: string, drop: (text: string) => boolean, keepMode: boole
     } else if (!(removedAtStart && kept.length === 0 && line.trim() === "")) kept.push(line);
   });
   return kept.join("\n").trimEnd();
-}
-
-export function plannedWorkChanges(before: ParsedPlan, after: ParsedPlan): Array<string> {
-  const lines = liveDelegationLines(after.sections.get("Goal") ?? "");
-  const fixed = lines.length === 1 && FIXED_DELEGATION_LINES.has(lines[0]) ? lines[0] : undefined;
-  return PLANNED_WORK_SECTIONS.filter((name) => {
-    const was = before.sections.get(name) ?? "";
-    const now = after.sections.get(name) ?? "";
-    return name === "Goal" && fixed !== undefined
-      ? goalWork(was, (text) => text === fixed, false) !==
-          goalWork(now, (text) => text === fixed, false)
-      : was !== now;
-  });
-}
-
-function delimiterOffsets(row: string): Array<number> {
-  const offsets: Array<number> = [];
-  for (let index = row.indexOf("|"); index >= 0; index = row.indexOf("|", index + 1))
-    offsets.push(index);
-  return offsets;
-}
-
-export function stepsWithoutStatus(plan: ParsedPlan): string {
-  const parsed = table(plan.sections.get("Steps") ?? "", STEPS_HEADER, true);
-  if (parsed.start < 0) return plan.sections.get("Steps") ?? "";
-  const first = parsed.end - parsed.rows.length;
-  return parsed.lines
-    .map((line, index) => {
-      if (index < first || index >= parsed.end || parsed.rows[index - first].length !== 8)
-        return line;
-
-      const offsets = delimiterOffsets(line);
-      return `${line.slice(0, offsets[6] + 1)}${line.slice(offsets[7])}`;
-    })
-    .join("\n");
-}
-
-type StepRule = (was: Step, now: Step) => boolean;
-
-const addsFilesOnly: StepRule = (was, now) => {
-  const paths = filePaths(now.files);
-  return (
-    now.task === was.task &&
-    now.doneWhen === was.doneWhen &&
-    now.depends === was.depends &&
-    now.effect === was.effect &&
-    [...filePaths(was.files)].every((path) => paths.has(path))
-  );
-};
-
-const keepsEffectScope: StepRule = (was, now) =>
-  (was.effect === "local" && now.effect === "local") || addsFilesOnly(was, now);
-
-function stepsEditKeeps(before: ParsedPlan, after: ParsedPlan, rule: StepRule): boolean {
-  if (before.malformedSteps.length > 0 || after.malformedSteps.length > 0) return false;
-  if (before.stepsFrame === undefined || before.stepsFrame !== after.stepsFrame) return false;
-  if (after.steps.length < before.steps.length) return false;
-  const kept = before.steps.every((was, index) => {
-    const now = after.steps[index];
-    return now.id === was.id && now.display === was.display && rule(was, now);
-  });
-  if (!kept) return false;
-  const ids = new Set(before.steps.map((step) => stepId(step.id)));
-  for (const row of after.steps.slice(before.steps.length)) {
-    if (row.effect !== "local" || ids.has(stepId(row.id))) return false;
-    ids.add(stepId(row.id));
-  }
-  return true;
-}
-
-const noRoundStepsEdit = (before: ParsedPlan, after: ParsedPlan): boolean =>
-  stepsEditKeeps(before, after, addsFilesOnly);
-
-export function reviewedWorkChanges(
-  before: ParsedPlan,
-  after: ParsedPlan,
-  goalExempt: boolean,
-): Array<string> {
-  return plannedWorkChanges(before, after).filter((name) => {
-    if (name === "Steps")
-      return (
-        stepsWithoutStatus(before) !== stepsWithoutStatus(after) && !noRoundStepsEdit(before, after)
-      );
-    return !(goalExempt && name === "Goal");
-  });
-}
-
-const SUBSECTION_END = /^#{1,3}(?:[ \t]|$)/;
-
-export function subsectionSpan(
-  scan: ReadonlyArray<string>,
-  heading: string,
-): { readonly count: number; readonly first: number; readonly end: number | undefined } {
-  const starts = scan.flatMap((line, index) => (line.trimEnd() === heading ? [index] : []));
-  const first = (starts[0] ?? -1) + 1;
-  const end = scan.findIndex((line, index) => index >= first && SUBSECTION_END.test(line));
-  return { count: starts.length, first, end: end < 0 ? undefined : end };
-}
-
-const FINDING_LISTS: ReadonlyArray<string> = ["### Finding inventory", "### Dispositions"];
-
-type FindingList =
-  | { readonly kind: "absent" }
-  | { readonly kind: "unique"; readonly text: string }
-  | { readonly kind: "duplicate" };
-
-function findingList(plan: ParsedPlan, heading: string): FindingList {
-  const research = plan.sections.get("Research") ?? "";
-  const { count, first, end } = subsectionSpan(
-    blankFencedRegions(research, true).split("\n"),
-    heading,
-  );
-  if (count === 0) return { kind: "absent" };
-  if (count > 1) return { kind: "duplicate" };
-  const lines = research.split("\n").slice(first, end);
-  return { kind: "unique", text: lines.filter((line) => !isBlank(line)).join("\n") };
-}
-
-function sameFindingList(was: FindingList, now: FindingList): boolean {
-  if (was.kind === "unique" && now.kind === "unique") return was.text === now.text;
-  return was.kind === "absent" && now.kind === "absent";
-}
-
-export function holdsFindingList(plan: ParsedPlan): boolean {
-  return FINDING_LISTS.some((heading) => findingList(plan, heading).kind !== "absent");
-}
-
-export function keepsFindingLists(before: ParsedPlan, after: ParsedPlan): boolean {
-  return FINDING_LISTS.every((heading) =>
-    sameFindingList(findingList(before, heading), findingList(after, heading)),
-  );
-}
-
-export interface FindingListChange {
-  readonly researchChanged: boolean;
-
-  readonly listsKept: boolean;
-}
-
-export type ReplayReading =
-  | { readonly kind: "read"; readonly before: ParsedPlan; readonly after: ParsedPlan }
-  | { readonly kind: "publishedRefused"; readonly before: ParsedPlan; readonly after: ParsedPlan }
-  | { readonly kind: "preEditRefused" };
-
-export function findingListChange(reading: ReplayReading): FindingListChange {
-  let change: FindingListChange;
-  switch (reading.kind) {
-    case "read":
-      change = {
-        researchChanged: reviewedWorkChanges(reading.before, reading.after, false).includes(
-          "Research",
-        ),
-        listsKept: keepsFindingLists(reading.before, reading.after),
-      };
-      break;
-    case "publishedRefused":
-      change = {
-        researchChanged: false,
-        listsKept: keepsFindingLists(reading.before, reading.after),
-      };
-      break;
-    case "preEditRefused":
-      change = { researchChanged: true, listsKept: false };
-      break;
-  }
-  return change;
-}
-
-const PARENT_REVIEWED_SECTIONS: ReadonlyArray<string> = ["Goal", "Acceptance", "Do not touch"];
-const SCOPE_SECTIONS: ReadonlyArray<string> = ["Goal", "Do not touch"];
-const PASSED_ADVICE = "plan review passed before this edit";
-
-const roundAdvice = (sections: ReadonlyArray<string>): string =>
-  `${PASSED_ADVICE}; changed sections: ${sections.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`;
-
-export interface PostPassOptions {
-  readonly parent: boolean;
-
-  readonly narrow: boolean;
-
-  readonly lists: FindingListChange;
-}
-
-function scopeAdvice(
-  changed: ReadonlyArray<string>,
-  before: ParsedPlan,
-  after: ParsedPlan,
-  listsKept: boolean,
-): ReadonlyArray<string> {
-  const round = changed.filter(
-    (name) =>
-      SCOPE_SECTIONS.includes(name) ||
-      (name === "Steps" && !stepsEditKeeps(before, after, keepsEffectScope)) ||
-      (name === "Research" && !listsKept),
-  );
-  const kept = changed.filter((name) => !round.includes(name));
-  return [
-    ...(round.length > 0 ? [roundAdvice(round)] : []),
-    ...(kept.length > 0
-      ? [
-          `${PASSED_ADVICE}; changed sections: ${kept.join(", ")}; these edits keep the goal and the scope, so they need no plan-review round; the next code-review round checks the plan diff`,
-        ]
-      : []),
-  ];
-}
-
-export function postPassAdvice(
-  changedWork: ReadonlyArray<string>,
-  before: ParsedPlan,
-  after: ParsedPlan,
-  { parent, narrow, lists }: PostPassOptions,
-): ReadonlyArray<string> {
-  const changed =
-    lists.researchChanged && !lists.listsKept && !changedWork.includes("Research")
-      ? PLANNED_WORK_SECTIONS.filter((name) => name === "Research" || changedWork.includes(name))
-      : changedWork;
-  if (changed.length === 0) return [];
-  const { listsKept } = lists;
-  if (!parent && !narrow) return scopeAdvice(changed, before, after, listsKept);
-  const stepsExempt = changed.includes("Steps") && noRoundStepsEdit(before, after);
-
-  const reviewed = changed.filter(
-    (name) =>
-      !(name === "Steps" && stepsExempt) &&
-      (!parent ||
-        name === "Steps" ||
-        PARENT_REVIEWED_SECTIONS.includes(name) ||
-        (name === "Research" && !listsKept)),
-  );
-  if (parent)
-    return reviewed.length > 0
-      ? [roundAdvice(reviewed)]
-      : [
-          `${PASSED_ADVICE}; the parent keeps its Goal, Acceptance, and Do not touch, so it needs no plan-review round`,
-        ];
-  const advice: Array<string> = [];
-  if (reviewed.some((name) => name !== "Research" || !listsKept))
-    advice.push(roundAdvice(reviewed));
-  else if (reviewed.includes("Research"))
-    advice.push(
-      `${PASSED_ADVICE}; changed sections: Research; review the Research edits that a later step relies on in one plan-review round before the landing pull request`,
-    );
-  if (stepsExempt)
-    advice.push(
-      stepsScopeKept(before, after)
-        ? `${PASSED_ADVICE}; the Steps edit keeps the existing Steps scope, so it needs no plan-review round; the next code-review round checks the plan diff`
-        : `${PASSED_ADVICE}; the Steps edit only adds Files paths or appended local steps, so it needs no plan-review round; the next code-review round checks the plan diff`,
-    );
-  return advice;
-}
-
-function stepsScopeKept(before: ParsedPlan, after: ParsedPlan): boolean {
-  return (
-    before.steps.length === after.steps.length &&
-    before.steps.every((was, index) => {
-      const paths = filePaths(after.steps[index].files);
-      const wasPaths = filePaths(was.files);
-      return paths.size === wasPaths.size && [...wasPaths].every((path) => paths.has(path));
-    })
-  );
-}
-
-export function delegationLinesRemovedOnly(before: ParsedPlan, after: ParsedPlan): boolean {
-  const was = before.sections.get("Goal") ?? "";
-  const now = after.sections.get("Goal") ?? "";
-  return (
-    liveDelegationLines(was).length > 0 &&
-    liveDelegationLines(now).length === 0 &&
-    goalWork(was, isDelegationLine, true) === goalWork(now, isDelegationLine, true)
-  );
 }
 
 export function bodyDigest(body: string): string {
@@ -1104,9 +580,6 @@ export function labelsToRemove(labels: ReadonlyArray<NamedLabel>, target?: strin
     );
 }
 
-export const isPhaseLabel = (name: string): boolean =>
-  token(name).startsWith("plan:") && PLAN_STATUSES.has(token(name).slice(5));
-
 export function headerStrip(
   issue: { readonly number: number; readonly title: string; readonly url: string },
   status: string,
@@ -1124,19 +597,6 @@ export function budgetAdvice(body: string, plan: ParsedPlan, comments: number): 
   return reasons.map((reason) => `split into child plans: ${reason}`);
 }
 
-export function scopeChanged(before: ParsedPlan, after: ParsedPlan): boolean {
-  return after.steps.some((row) => {
-    const was = before.steps.find((step) => step.id === row.id);
-    if (!was) return true;
-    const paths = filePaths(was.files);
-    return (
-      row.task !== was.task ||
-      row.doneWhen !== was.doneWhen ||
-      [...filePaths(row.files)].some((entry) => !paths.has(entry))
-    );
-  });
-}
-
 export function refuseMalformedSteps(plan: ParsedPlan): void {
   const [first] = plan.malformedSteps;
   if (first)
@@ -1152,22 +612,4 @@ export function parentRowChildren(parsed: ParsedPlan): Array<number> | undefined
       : Number.NaN,
   );
   return named.length > 0 && named.every((child) => !Number.isNaN(child)) ? named : undefined;
-}
-
-export const REPOSITORY_NAME = String.raw`[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+`;
-
-const CLOSING_REFERENCE = new RegExp(
-  String.raw`\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[ \t]+(?:(${REPOSITORY_NAME}))?#(\d+)(?![A-Za-z0-9_])`,
-  "gi",
-);
-
-export function closingReferences(text: string, nameWithOwner: string): Set<string> {
-  const identities = new Set<string>();
-  for (const match of text.matchAll(CLOSING_REFERENCE))
-    identities.add(`${(match[1] ?? nameWithOwner).toLowerCase()}#${match[2]}`);
-  return identities;
-}
-
-export function hasClosingKeyword(body: string, number: number, nameWithOwner: string): boolean {
-  return closingReferences(body, nameWithOwner).has(`${nameWithOwner.toLowerCase()}#${number}`);
 }
