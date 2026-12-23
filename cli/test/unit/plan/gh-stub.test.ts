@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { CHECKOUT_GIT_ENV, GIT_ENV } from "../../../src/plan/git";
 import { invokeGhStub } from "../../fixtures/gh-stub/ghStub.ts";
@@ -1106,4 +1106,21 @@ console.log(JSON.stringify({ dir: GH_STUB_DIR, status: r.status, out: r.stdout.t
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it("preserves explicit GIT_INDEX_FILE override matching a pre-import startup value", async () => {
+    const original = process.env["GIT_INDEX_FILE"];
+    const startupIndex = join(tmpdir(), "plan-inproc-preimport-index");
+    try {
+      process.env["GIT_INDEX_FILE"] = startupIndex;
+      vi.resetModules();
+      const fresh = await import("../../lib/plan/inProcess");
+      expect(
+        fresh.mergeInProcessGitEnv({}, { GIT_INDEX_FILE: startupIndex })["GIT_INDEX_FILE"],
+      ).toBe(startupIndex);
+    } finally {
+      if (original === undefined) delete process.env["GIT_INDEX_FILE"];
+      else process.env["GIT_INDEX_FILE"] = original;
+      vi.resetModules();
+    }
+  });
 });
