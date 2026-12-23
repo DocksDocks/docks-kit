@@ -5607,4 +5607,62 @@ describe("handover action of the talk tool (#260)", () => {
     expect(seenBeforeBody?.()).toBe(false);
     expect(callerCalls).toBe(2);
   });
+
+  it("strips Windows trailing backslashes in folder group targets while preserving drive roots", async () => {
+    const bind = factory();
+    const sender = await start(bind, "s-win-sender", (fake) => {
+      fake.cwd = "D:\\other";
+    });
+    const repoPeer = await start(bind, "s-win-repo", (fake) => {
+      fake.name = "win-repo";
+      fake.cwd = "C:\\work\\repo";
+    });
+    const rootPeer = await start(bind, "s-win-root", (fake) => {
+      fake.name = "win-root";
+      fake.cwd = "C:\\";
+    });
+    const stripped = await sender.tool({
+      action: "send",
+      folder: "C:\\work\\repo\\",
+      message: "hello repo",
+    });
+    expect(stripped.ok).toBe(true);
+    expect(repoPeer.talkTexts().join("\n")).toContain("hello repo");
+
+    const driveRoot = await sender.tool({
+      action: "send",
+      folder: "C:\\",
+      message: "hello root",
+    });
+    expect(driveRoot.ok).toBe(true);
+    expect(rootPeer.talkTexts().join("\n")).toContain("hello root");
+  });
+
+  it("clears the prior session repair timer when session_start re-fires with a new context", async () => {
+    const session = await start(factory(), "s-restart");
+    expect(session.timers.size).toBe(1);
+    const secondTimers = new Map<object, () => void>();
+    const secondCtx = {
+      ...session.ctx,
+      setInterval: (callback: () => void, delayMs: number) => {
+        const timer = setInterval(callback, delayMs);
+        const handle = {};
+        secondTimers.set(handle, () => {
+          clearInterval(timer);
+        });
+        return handle;
+      },
+      clearTimer: (handle: object) => {
+        secondTimers.get(handle)?.();
+        secondTimers.delete(handle);
+      },
+    };
+    const handlers = session.handlers.get("session_start") ?? [];
+    expect(handlers.length).toBeGreaterThan(0);
+    for (const handler of handlers) await handler({ type: "session_start" }, secondCtx);
+    expect(session.timers.size).toBe(0);
+    expect(secondTimers.size).toBe(1);
+    await session.emit("session_shutdown");
+    expect(secondTimers.size).toBe(0);
+  });
 });

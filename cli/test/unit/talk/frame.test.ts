@@ -1,7 +1,9 @@
+import { Socket } from "node:net";
 import { Effect, Schema } from "effect";
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { TalkConnectionClosed, makeConnection } from "../../../talk/transport/connection";
 import { MAX_FRAME_BYTES, encodeFrame, makeFrameDecoder } from "../../../talk/transport/frame";
 import { failure } from "../../lib/talk/helpers";
 
@@ -150,5 +152,39 @@ describe("makeFrameDecoder", () => {
     );
     expect(failure(Effect.runSyncExit(decoder.push(new Uint8Array())))).toBe(first);
     expect(failure(Effect.runSyncExit(decoder.push(encode(1))))).toBe(first);
+  });
+});
+
+describe("makeConnection", () => {
+  it("fails read immediately for a pre-destroyed or readableEnded socket", async () => {
+    const destroyed = new Socket();
+    destroyed.destroy();
+    const destroyedConn = await Effect.runPromise(makeConnection(destroyed));
+    expect(await Effect.runPromise(Effect.flip(destroyedConn.read))).toBeInstanceOf(
+      TalkConnectionClosed,
+    );
+
+    const ended = new Socket();
+    ended.push(null);
+    ended.resume();
+    await new Promise((resolve) => ended.once("end", resolve));
+    expect(ended.readableEnded).toBe(true);
+    const endedConn = await Effect.runPromise(makeConnection(ended));
+    expect(await Effect.runPromise(Effect.flip(endedConn.read))).toBeInstanceOf(
+      TalkConnectionClosed,
+    );
+    ended.destroy();
+  });
+
+  it("makes connection.finish idempotent without arming duplicate close listeners", async () => {
+    const socket = new Socket();
+    const endSpy = vi.spyOn(socket, "end").mockReturnValue(socket);
+    const connection = await Effect.runPromise(makeConnection(socket));
+    const closeListenersBefore = socket.listenerCount("close");
+    await Effect.runPromise(connection.finish);
+    await Effect.runPromise(connection.finish);
+    expect(endSpy).toHaveBeenCalledTimes(1);
+    expect(socket.listenerCount("close")).toBe(closeListenersBefore + 1);
+    socket.destroy();
   });
 });

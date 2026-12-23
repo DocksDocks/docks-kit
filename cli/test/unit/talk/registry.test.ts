@@ -22,7 +22,7 @@ import {
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
-import { Effect, Layer, Option } from "effect";
+import { Effect, Exit, Fiber, Layer, Option } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { withUmask } from "../../lib/talk/helpers";
 import { fakeDpapi } from "../../lib/talk/wire";
@@ -57,6 +57,7 @@ import {
   temporaryFileName,
 } from "../../../talk/transport/registry";
 import { TalkDpapi, TalkSealError } from "../../../talk/transport/sealWindows";
+import { TalkTransport } from "../../../talk/transport/transport";
 import {
   type EntryStat,
   MAX_SECRET_FILE_BYTES,
@@ -930,7 +931,7 @@ describe.skipIf(!POSIX)("POSIX registry (real)", () => {
         );
         expect(Option.isSome(one)).toBe(true);
       }
-      expect(folderChecks).toBe(6);
+      expect(folderChecks).toBe(3);
     } finally {
       for (const item of published) {
         await runIn(
@@ -939,6 +940,74 @@ describe.skipIf(!POSIX)("POSIX registry (real)", () => {
         );
       }
     }
+  });
+
+  it("normalizes a trailing slash on folder in layerPosix and TalkTransport.layer", async () => {
+    const trailing = `${folder}/`;
+    const trailingRegistry = TalkRegistry.layerPosix(trailing).pipe(
+      Layer.provide(TalkPosixSystem.layer),
+      Layer.orDie,
+    );
+    const normalized = await runIn(
+      trailingRegistry,
+      TalkRegistry.use((registry) => Effect.succeed(registry.folder)),
+    );
+    expect(normalized).toBe(posix.resolve(folder));
+    const entry = entryFor(normalized);
+    const published = await runIn(
+      trailingRegistry,
+      TalkRegistry.use((registry) => registry.publish(entry)),
+    );
+    try {
+      const read = await runIn(
+        trailingRegistry,
+        TalkRegistry.use((registry) => registry.read(published.fileName)),
+      );
+      expect(Option.isSome(read)).toBe(true);
+      const listing = await runIn(
+        trailingRegistry,
+        TalkRegistry.use((registry) => registry.list),
+      );
+      expect(listing.entries).toHaveLength(1);
+      expect(listing.rejected).toEqual([]);
+    } finally {
+      await runIn(
+        trailingRegistry,
+        TalkRegistry.use((registry) => registry.release(published)),
+      );
+    }
+    const transportFolder = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const transport = yield* TalkTransport;
+          const reg = yield* transport.register({
+            sessionId: "trail-session",
+            name: "trail",
+            cwd: "/work",
+          });
+          const peers = yield* transport.list;
+          yield* transport.withdraw(reg);
+          expect(peers.peers.some((peer) => peer.instanceId === reg.instanceId)).toBe(true);
+          return transport.folder;
+        }).pipe(Effect.provide(TalkTransport.layer({ folder: trailing }))),
+      ),
+    );
+    expect(transportFolder).toBe(posix.resolve(folder));
+  });
+
+  it("cleans up an interrupted bindEndpoint without leaking a socket file", async () => {
+    const exit = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          bindEndpoint({ folder, platform: process.platform, onConnection: () => undefined }),
+        );
+        yield* Fiber.interrupt(fiber);
+        return yield* Fiber.await(fiber);
+      }),
+    );
+    expect(Exit.isFailure(exit)).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(readdirSync(folder).filter((name) => name.endsWith(".sock"))).toEqual([]);
   });
 });
 

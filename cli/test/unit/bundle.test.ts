@@ -1,11 +1,21 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import manifest from "../../../package.json" with { type: "json" };
 import {
   BUNDLE_PATH,
+  buildReleaseBundle,
   bundleDebugId,
   bundledPackages,
   duplicatePackageProblems,
@@ -319,6 +329,87 @@ describe("license notices", () => {
       'THIRD_PARTY_NOTICES.md lacks the license of @babel/parser, whose code the bundle holds: add a section "## `@babel/parser`" with the text of its LICENSE file',
     ]);
   });
+
+  it("normalizes CRLF line endings in notices and licenses and detects duplicate headings", () => {
+    const crlfNotices =
+      "# Notices\r\n\r\n## `effect`\r\n\r\nMIT line 1\r\nMIT line 2\r\n\r\n## `yaml`\r\n\r\nISC text\r\n";
+    expect(
+      noticeProblems(crlfNotices, [
+        { source: "effect", text: "MIT line 1\r\nMIT line 2\r\n" },
+        { source: "yaml", text: "ISC text\n" },
+      ]),
+    ).toEqual([]);
+
+    const duplicateNotices = "# Notices\n\n## `effect`\n\nMIT text\n\n## `effect`\n\nOther text\n";
+    expect(noticeProblems(duplicateNotices, [{ source: "effect", text: "MIT text\n" }])).toEqual([
+      'THIRD_PARTY_NOTICES.md has duplicate section "## `effect`"',
+    ]);
+  });
+});
+
+describe("atomic release bundle build and CLI args", () => {
+  it("exits 2 with usage on unknown options", () => {
+    const result = spawnSync(
+      BUN_RUNTIME,
+      ["--no-env-file", "--no-install", "cli/scripts/build-bundle.ts", "--bogus"],
+      { cwd: REPO_DIR, encoding: "utf8", timeout: SPAWN_TIMEOUT_MS },
+    );
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("--bogus");
+    expect(result.stderr).toContain("usage: bun cli/scripts/build-bundle.ts");
+  });
+
+  it(
+    "preserves prior artifacts and removes the staging directory when validation fails",
+    () => {
+      expect(typeof buildReleaseBundle).toBe("function");
+      const base = mkdtempSync(join(tmpdir(), "bundle-atomic-"));
+      try {
+        const outDir = join(base, "dist");
+        const emptyNotice = join(base, "THIRD_PARTY_NOTICES.md");
+        writeFileSync(emptyNotice, "# Notices\n");
+        const runFailure = (targetDir: string) => {
+          const script = `
+            import { buildReleaseBundle } from "./cli/scripts/build-bundle.ts";
+            try {
+              await buildReleaseBundle({
+                outDir: ${JSON.stringify(targetDir)},
+                noticeFile: ${JSON.stringify(emptyNotice)},
+              });
+              process.exit(0);
+            } catch (error) {
+              console.error(error instanceof Error ? error.message : String(error));
+              process.exit(1);
+            }
+          `;
+          return spawnSync(BUN_RUNTIME, ["--no-env-file", "--no-install", "-e", script], {
+            cwd: REPO_DIR,
+            encoding: "utf8",
+            timeout: SPAWN_TIMEOUT_MS,
+          });
+        };
+
+        const first = runFailure(outDir);
+        expect(first.status).toBe(1);
+        expect(first.stderr).toContain("THIRD_PARTY_NOTICES.md lacks the license");
+        expect(existsSync(outDir)).toBe(false);
+        expect(readdirSync(base)).toEqual(["THIRD_PARTY_NOTICES.md"]);
+
+        mkdirSync(outDir, { recursive: true });
+        writeFileSync(join(outDir, "docks-kit.js"), "prior-bundle\n");
+        writeFileSync(join(outDir, "docks-kit.js.map"), "prior-map\n");
+
+        const second = runFailure(outDir);
+        expect(second.status).toBe(1);
+        expect(readFileSync(join(outDir, "docks-kit.js"), "utf8")).toBe("prior-bundle\n");
+        expect(readFileSync(join(outDir, "docks-kit.js.map"), "utf8")).toBe("prior-map\n");
+        expect(readdirSync(base).sort()).toEqual(["THIRD_PARTY_NOTICES.md", "dist"]);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });
 
 describe("package entry", () => {

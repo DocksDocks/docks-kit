@@ -4,7 +4,16 @@
 // for stack traces. The last debugId line links the bundle to the release map,
 // which includes our source text but omits dependency source text.
 
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { Result } from "effect";
@@ -18,11 +27,14 @@ import {
 } from "../src/payloadSource";
 import {
   MissingLicenseError,
+  duplicatePackageProblems,
   packageOfInput,
   readPackageLicense,
   type ContributingPackage,
   type LicenseSection,
 } from "./bundleLicenses";
+
+export { duplicatePackageProblems };
 
 export const LAUNCHER_PATH = "cli/launch.ts";
 export const BUNDLE_PATH = "cli/dist/docks-kit.js";
@@ -158,9 +170,6 @@ export function docText(name) {
       builder.onResolve({ filter: /[/\\]bundledDocs\.js$/ }, ({ path }) =>
         path === modulePath ? { path } : undefined,
       );
-      builder.onResolve({ filter: /[/\\]cli[/\\]docs[/\\][^/\\]+\.md$/ }, ({ path, importer }) => ({
-        path: resolve(dirname(importer), path),
-      }));
       builder.onLoad({ filter: /[/\\]bundledDocs\.js$/ }, ({ path }) =>
         path === modulePath ? { contents, loader: "js" } : undefined,
       );
@@ -187,7 +196,7 @@ const lazyYaml: Bun.BunPlugin = {
       if (path !== modulePath) return undefined;
       return {
         loader: "js",
-        contents: `for (const name of ${JSON.stringify(Object.keys(YAML))}) {
+        contents: `for (const name of ${JSON.stringify(Object.keys(YAML).sort())}) {
   Object.defineProperty(exports, name, { enumerable: true, get: () => require("yaml")[name] });
 }`,
       };
@@ -218,11 +227,17 @@ function cliBuild(entry: string): CliBuild {
   };
 }
 
+class BuildBundleError extends Error {
+  override readonly name = "BuildBundleError";
+  constructor(readonly messages: ReadonlyArray<string>) {
+    super(messages.join("\n"));
+  }
+}
+
 async function build(config: Bun.BuildConfig): Promise<Bun.BuildOutput> {
   const result = await Bun.build({ ...config, throw: false });
   if (!result.success) {
-    for (const log of result.logs) console.error("[build-bundle] %s", log);
-    process.exit(1);
+    throw new BuildBundleError(result.logs.map(String));
   }
   return result;
 }
@@ -241,8 +256,7 @@ function requireEmbeddedPayload(
     payloadModule,
   );
   if (problem === undefined) return;
-  console.error(`[build-bundle] ${bundlePath}: ${problem}`);
-  process.exit(1);
+  throw new BuildBundleError([`${bundlePath}: ${problem}`]);
 }
 
 /** The parts of a source map that the build edits; the other fields are kept as they are. */
@@ -336,34 +350,34 @@ export function noticeProblems(
   notices: string,
   licenses: ReadonlyArray<LicenseSection>,
 ): ReadonlyArray<string> {
-  const parts = notices.split(NOTICE_HEADING);
+  const parts = notices.replaceAll("\r\n", "\n").split(NOTICE_HEADING);
   const sections = new Map<string, string>();
-  for (let at = 1; at < parts.length; at += 2) sections.set(parts[at] ?? "", parts[at + 1] ?? "");
-  return licenses
-    .filter(({ source, text }) => !(sections.get(source)?.includes(text.trim()) ?? false))
-    .map(
-      ({ source }) =>
-        `${NOTICE_FILE} lacks the license of ${source}, whose code the bundle holds: add a section "## \`${source}\`" with the text of its LICENSE file`,
-    );
-}
-
-export function duplicatePackageProblems(
-  packages: ReadonlyArray<ContributingPackage>,
-): ReadonlyArray<string> {
-  const dirsByName = new Map<string, Array<string>>();
-  for (const { name, dir } of packages) {
-    dirsByName.set(name, [...(dirsByName.get(name) ?? []), dir]);
+  const duplicates = new Set<string>();
+  for (let at = 1; at < parts.length; at += 2) {
+    const heading = parts[at] ?? "";
+    const body = parts[at + 1] ?? "";
+    if (sections.has(heading)) duplicates.add(heading);
+    else sections.set(heading, body);
   }
-  return [...dirsByName]
-    .filter(([, dirs]) => dirs.length > 1)
-    .map(
-      ([name, dirs]) =>
-        `the bundle holds ${dirs.length} copies of ${name} (${dirs.join(", ")}): pin one version of it in package.json, so that one copy is installed`,
-    );
+  const problems: Array<string> = [...duplicates].map(
+    (heading) => `${NOTICE_FILE} has duplicate section "## \`${heading}\`"`,
+  );
+  for (const { source, text } of licenses) {
+    const expected = text.replaceAll("\r\n", "\n").trim();
+    if (!(sections.get(source)?.includes(expected) ?? false)) {
+      problems.push(
+        `${NOTICE_FILE} lacks the license of ${source}, whose code the bundle holds: add a section "## \`${source}\`" with the text of its LICENSE file`,
+      );
+    }
+  }
+  return problems;
 }
 
-function bundlePackageProblems(map: SourceMapSources): ReadonlyArray<string> {
-  const mapDir = dirname(join(REPO_DIR, BUNDLE_PATH));
+function bundlePackageProblems(
+  map: SourceMapSources,
+  mapDir: string,
+  noticeFile: string,
+): ReadonlyArray<string> {
   const packages = bundledPackages(map.sources, mapDir);
   const duplicates = duplicatePackageProblems(packages);
   if (duplicates.length > 0) return duplicates;
@@ -372,7 +386,7 @@ function bundlePackageProblems(map: SourceMapSources): ReadonlyArray<string> {
       source: found.name,
       text: readPackageLicense(found, basename(BUNDLE_PATH)),
     }));
-    return noticeProblems(readFileSync(join(REPO_DIR, NOTICE_FILE), "utf8"), licenses);
+    return noticeProblems(readFileSync(noticeFile, "utf8"), licenses);
   } catch (error) {
     if (error instanceof MissingLicenseError) return [error.message];
     throw error;
@@ -391,66 +405,108 @@ export function bundleProblems(bundle: string): ReadonlyArray<string> {
   return problems;
 }
 
+const USAGE = "usage: bun cli/scripts/build-bundle.ts [--test-entry <path> [--source <path>]]";
+
+export async function buildReleaseBundle(
+  options: {
+    readonly entry?: string;
+    readonly outDir?: string;
+    readonly noticeFile?: string;
+    readonly srcDir?: string;
+  } = {},
+): Promise<{ readonly debugId: string; readonly leftOut: number }> {
+  const entry = options.entry ?? CLI_ENTRY;
+  const outDir = options.outDir ?? dirname(join(REPO_DIR, BUNDLE_PATH));
+  const noticeFile = options.noticeFile ?? join(REPO_DIR, NOTICE_FILE);
+  const srcDir = options.srcDir ?? join(REPO_DIR, "cli", "src");
+  const bundleName = basename(BUNDLE_PATH);
+  const stageParent = dirname(outDir);
+  mkdirSync(stageParent, { recursive: true });
+  const stageDir = mkdtempSync(join(stageParent, ".dist-build-"));
+  try {
+    const release = cliBuild(entry);
+    await build({
+      ...release.config,
+      outdir: stageDir,
+      naming: { entry: bundleName },
+      minify: { whitespace: true, syntax: true },
+      banner: BUNDLE_BANNER,
+    });
+
+    const stagedBundlePath = join(stageDir, bundleName);
+    const stagedMapPath = join(stageDir, `${bundleName}.map`);
+    const bundle = readFileSync(stagedBundlePath, "utf8");
+    const problems = [
+      ...bundleProblems(bundle).map((problem) => `${BUNDLE_PATH}: ${problem}`),
+      ...strayOutputs(srcDir).map(
+        (file) => `cli/src/${file}: a build output under the source; delete it`,
+      ),
+    ];
+    if (problems.length > 0) throw new BuildBundleError(problems);
+
+    // Bun has no option that leaves dependency source text out of a map, so the build edits the map it wrote.
+    const map: unknown = JSON.parse(readFileSync(stagedMapPath, "utf8"));
+    requireEmbeddedPayload(BUNDLE_PATH, map, stageDir, release.payloadModule);
+    const leftOut = leaveOutDependencySources(map);
+    writeFileSync(stagedMapPath, JSON.stringify(map));
+
+    const notices = bundlePackageProblems(map, stageDir, noticeFile);
+    if (notices.length > 0) throw new BuildBundleError(notices);
+
+    mkdirSync(outDir, { recursive: true });
+    renameSync(stagedMapPath, join(outDir, `${bundleName}.map`));
+    renameSync(stagedBundlePath, join(outDir, bundleName));
+    // `bundleProblems` found the debug id line, so `bundleDebugId` gives it.
+    return { debugId: bundleDebugId(bundle) ?? "", leftOut };
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
-  const { "test-entry": testEntry, source } = parseArgs({
-    options: { "test-entry": { type: "string" }, source: { type: "string" } },
-  }).values;
-  if (testEntry === undefined && source !== undefined) {
-    console.error("[build-bundle] --source names the source of a --test-entry build");
+  let values: { "test-entry"?: string | undefined; source?: string | undefined };
+  try {
+    values = parseArgs({
+      options: { "test-entry": { type: "string" }, source: { type: "string" } },
+      strict: true,
+      allowPositionals: false,
+    }).values;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`[build-bundle] ${message}; ${USAGE}`);
     process.exit(2);
   }
-  if (testEntry !== undefined) {
-    const test = cliBuild(resolve(source ?? CLI_ENTRY));
-    const outputs = (await build(test.config)).outputs;
-    const mapOutput = outputs.find((output) => output.kind === "sourcemap");
-    const entryOutput = outputs.find((output) => output.kind === "entry-point");
-    if (mapOutput === undefined || entryOutput === undefined) {
-      console.error("[build-bundle] the test build gave no entry point or no source map");
+  const { "test-entry": testEntry, source } = values;
+  if (testEntry === undefined && source !== undefined) {
+    console.error(`[build-bundle] --source names the source of a --test-entry build; ${USAGE}`);
+    process.exit(2);
+  }
+  try {
+    if (testEntry !== undefined) {
+      const test = cliBuild(resolve(source ?? CLI_ENTRY));
+      const outputs = (await build(test.config)).outputs;
+      const mapOutput = outputs.find((output) => output.kind === "sourcemap");
+      const entryOutput = outputs.find((output) => output.kind === "entry-point");
+      if (mapOutput === undefined || entryOutput === undefined) {
+        throw new BuildBundleError(["the test build gave no entry point or no source map"]);
+      }
+      const map: unknown = JSON.parse(await mapOutput.text());
+      requireEmbeddedPayload(testEntry, map, process.cwd(), test.payloadModule);
+      await Bun.write(resolve(testEntry), entryOutput);
+      return;
+    }
+    const { debugId, leftOut } = await buildReleaseBundle();
+    console.log(`[build-bundle] ${BUNDLE_PATH} and ${BUNDLE_PATH}.map, debug id ${debugId}`);
+    console.log(`[build-bundle] ${BUNDLE_PATH}: the embedded SoT/ payload`);
+    console.log(`[build-bundle] source map: dependency sources left out (${leftOut})`);
+    console.log(`[build-bundle] ${NOTICE_FILE}: the license of each bundled package`);
+  } catch (error) {
+    if (error instanceof BuildBundleError) {
+      for (const message of error.messages) console.error(`[build-bundle] ${message}`);
       process.exit(1);
     }
-    const map: unknown = JSON.parse(await mapOutput.text());
-    requireEmbeddedPayload(testEntry, map, process.cwd(), test.payloadModule);
-    await Bun.write(resolve(testEntry), entryOutput);
-    return;
+    throw error;
   }
-  const release = cliBuild(CLI_ENTRY);
-  await build({
-    ...release.config,
-    outdir: dirname(join(REPO_DIR, BUNDLE_PATH)),
-    naming: { entry: basename(BUNDLE_PATH) },
-    minify: { whitespace: true, syntax: true },
-    banner: BUNDLE_BANNER,
-  });
-
-  const bundle = readFileSync(join(REPO_DIR, BUNDLE_PATH), "utf8");
-  const problems = [
-    ...bundleProblems(bundle).map((problem) => `${BUNDLE_PATH}: ${problem}`),
-    ...strayOutputs(join(REPO_DIR, "cli", "src")).map(
-      (file) => `cli/src/${file}: a build output under the source; delete it`,
-    ),
-  ];
-  if (problems.length > 0) {
-    for (const problem of problems) console.error(`[build-bundle] ${problem}`);
-    process.exit(1);
-  }
-  // `bundleProblems` found the debug id line, so `bundleDebugId` gives it.
-  console.log(
-    `[build-bundle] ${BUNDLE_PATH} and ${BUNDLE_PATH}.map, debug id ${bundleDebugId(bundle) ?? ""}`,
-  );
-  // Bun has no option that leaves dependency source text out of a map, so the build edits the map it wrote.
-  const mapPath = join(REPO_DIR, `${BUNDLE_PATH}.map`);
-  const map: unknown = JSON.parse(readFileSync(mapPath, "utf8"));
-  requireEmbeddedPayload(BUNDLE_PATH, map, dirname(mapPath), release.payloadModule);
-  console.log(`[build-bundle] ${BUNDLE_PATH}: the embedded SoT/ payload`);
-  const leftOut = leaveOutDependencySources(map);
-  writeFileSync(mapPath, JSON.stringify(map));
-  console.log(`[build-bundle] source map: dependency sources left out (${leftOut})`);
-  const notices = bundlePackageProblems(map);
-  if (notices.length > 0) {
-    for (const problem of notices) console.error(`[build-bundle] ${problem}`);
-    process.exit(1);
-  }
-  console.log(`[build-bundle] ${NOTICE_FILE}: the license of each bundled package`);
 }
 
 if (import.meta.main) await main();

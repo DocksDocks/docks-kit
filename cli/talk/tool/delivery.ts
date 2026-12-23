@@ -533,9 +533,17 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
 
   // ── Queue (E5) ──
 
+  const cancelPlannedFlush = (): void => {
+    plannedFlush?.cancel();
+    plannedFlush = undefined;
+  };
+
   /** Plans the next try of the queue from a fresh task; an earlier plan wins. */
   const scheduleFlush = (delayMs: number): void => {
-    if (queue.length === 0) return;
+    if (queue.length === 0) {
+      cancelPlannedFlush();
+      return;
+    }
     const at = clock.elapsed() + delayMs;
     if (plannedFlush !== undefined) {
       if (plannedFlush.at <= at) return;
@@ -568,6 +576,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     if (asideBytes !== undefined && !reservationFree(asideBytes)) return;
     queue.splice(index, 1);
     queuedBytes -= next.textBytes;
+    if (queue.length === 0) cancelPlannedFlush();
     const held = withHeldTime({ content: next.content, body: next.details.body }, heldMs);
     send(
       {
@@ -721,8 +730,14 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     queue = [];
     queuedBytes = 0;
     pending.clear();
-    plannedFlush?.cancel();
-    plannedFlush = undefined;
+    cancelPlannedFlush();
+    for (const watch of watches.values()) endWatch(watch, "unknown");
+    for (const watch of asideWatches.values()) endWatch(watch, "unknown");
+    for (const cancel of holds.values()) cancel();
+    holds.clear();
+    cancelTick?.();
+    cancelTick = undefined;
+    cursor = undefined;
   };
 
   return {
@@ -849,6 +864,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       const index = queue.findIndex((message) => message.record === record);
       const [removed] = index === -1 ? [] : queue.splice(index, 1);
       if (removed !== undefined) queuedBytes -= removed.textBytes;
+      if (queue.length === 0) cancelPlannedFlush();
       settle(record, "cancelled");
       return result("cancelled");
     },
