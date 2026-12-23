@@ -1665,6 +1665,46 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  it(
+    "refuses a regressed round citing the highest posted round even when a lower round was posted later",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const blob = blobId(context, body());
+      context.addIssueComment(number, planRoundComment(9, blob));
+      const highestId = context.issue(number).comments?.at(-1)?.id;
+      context.addIssueComment(number, planRoundComment(2, blob));
+      refuse(
+        reviewInputs(context, number, "plan", 4),
+        `${REFUSED}plan #${number} already holds plan-review round 9 as comment ${highestId}; use round 10`,
+      );
+      expect(inputsFolders(context)).toEqual([]);
+      expect(context.git("for-each-ref", "refs/docks-review")).toBe("");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "breaks ties on the highest posted round in favor of the latest trusted comment",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const blob = blobId(context, body());
+      context.addIssueComment(number, planRoundComment(4, blob));
+      const firstId = context.issue(number).comments?.at(-1)?.id;
+      context.addIssueComment(number, planRoundComment(4, blob));
+      const latestId = context.issue(number).comments?.at(-1)?.id;
+      expect(latestId).not.toBe(firstId);
+      refuse(
+        reviewInputs(context, number, "plan", 4),
+        `${REFUSED}plan #${number} already holds plan-review round 4 as comment ${latestId}; use round 5`,
+      );
+      expect(inputsFolders(context)).toEqual([]);
+      expect(context.git("for-each-ref", "refs/docks-review")).toBe("");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it.each([
     { label: "plan round with different author", kind: "plan" as const, mode: "author" as const },
     {
@@ -1872,6 +1912,23 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
           number,
           "#### Manager response to round 1\n\nPlan pass: item 1, round 1\n",
           "someone-else",
+        );
+      },
+    },
+    {
+      label: "trusted Landing decision after prior code round",
+      expected: "no",
+      arrange: (
+        context: PlanCliContext,
+        number: number,
+        _blob: string,
+        prev: string,
+        base: string,
+      ) => {
+        context.addIssueComment(number, codeRoundComment(1, prev, base));
+        context.addIssueComment(
+          number,
+          `#### Manager response to round 1\n\nLanding: Code pass item 1, reviewed head ${prev}\n`,
         );
       },
     },

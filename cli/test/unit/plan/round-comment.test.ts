@@ -1747,6 +1747,26 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
   );
 
   it(
+    "treats an identical trusted round 1 comment as posted even after round 2 is posted",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      const first = roundComment(context, number, "plan", 1, folder, [planBlock(1)]);
+      expectPosted(first, context, number, "plan-review", 1, "pass");
+      context.addIssueComment(
+        number,
+        `${planBlock(2)}\nReviewed export: plan-review round 2 blob ${blobId(context, body())}\n`,
+      );
+      const again = roundComment(context, number, "plan", 1, folder, [planBlock(1)]);
+      expect(again.status, again.stderr).toBe(0);
+      expect(again.stdout).toBe(first.stdout);
+      expect(postCalls(context)).toHaveLength(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "refuses another round comment once one is posted",
     () => {
       const context = planCliContext();
