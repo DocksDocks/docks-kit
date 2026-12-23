@@ -593,13 +593,58 @@ export const routingGaps = Effect.fn("agentDocs.routingGaps")(function* (
 
 const latin1 = (text: string): string => Buffer.from(text, "utf8").toString("latin1");
 const URL_TEXT = /https?:\/\/[^ )>]*/gu;
-const CURLY_CLOSE = latin1("”");
-const QUOTED = new RegExp(`"[^"]*"|${latin1("“")}(?:(?!${CURLY_CLOSE}).)*${CURLY_CLOSE}`, "gu");
+const CURLY_OPEN = latin1("\u201C");
+const CURLY_CLOSE = latin1("\u201D");
 const STEP_NUMBER = /(phase|step|tier)[ -]?[0-9]+/gu;
 const LINE_ANCHOR_GLOBAL = /[A-Za-z0-9_./-]+\.[A-Za-z]+:[0-9]+/gu;
 const TIME_RELATIVE = /(^|[^a-z])(currently|as of|now has|recently)([^a-z]|$)/u;
 const BARE_COUNT =
   /(^|[^0-9.])[0-9]+ (skills|nodes|files|tests|tables|tabs|commands|agents|plugins|rules)([^a-z]|$)/u;
+
+function stripQuoted(line: string): string {
+  let noMoreAscii = false;
+  let noMoreCurly = false;
+  let nextAscii = line.indexOf('"');
+  let nextCurly = line.indexOf(CURLY_OPEN);
+  if (nextAscii === -1 && nextCurly === -1) return line;
+
+  const parts: Array<string> = [];
+  let cursor = 0;
+
+  while (nextAscii !== -1 || nextCurly !== -1) {
+    if (nextAscii !== -1 && (nextCurly === -1 || nextAscii < nextCurly)) {
+      const close = line.indexOf('"', nextAscii + 1);
+      if (close === -1) {
+        noMoreAscii = true;
+        nextAscii = -1;
+      } else {
+        parts.push(line.slice(cursor, nextAscii), " ");
+        cursor = close + 1;
+        nextAscii = line.indexOf('"', cursor);
+        if (nextCurly !== -1 && nextCurly < cursor) {
+          nextCurly = noMoreCurly ? -1 : line.indexOf(CURLY_OPEN, cursor);
+        }
+      }
+    } else {
+      const close = line.indexOf(CURLY_CLOSE, nextCurly + CURLY_OPEN.length);
+      if (close === -1) {
+        noMoreCurly = true;
+        nextCurly = -1;
+      } else {
+        parts.push(line.slice(cursor, nextCurly), " ");
+        cursor = close + CURLY_CLOSE.length;
+        nextCurly = line.indexOf(CURLY_OPEN, cursor);
+        if (nextAscii !== -1 && nextAscii < cursor) {
+          nextAscii = noMoreAscii ? -1 : line.indexOf('"', cursor);
+        }
+      }
+    }
+  }
+
+  if (cursor === 0) return line;
+  parts.push(line.slice(cursor));
+  return parts.join("");
+}
 
 function lineAnchors(text: string): Array<string> {
   if (!text.includes(":")) return [];
@@ -643,7 +688,7 @@ export const durableDocScan = Effect.fnUntraced(function* (
             lines.push(`${labels.findingLabel} line-anchor ${shown}:${number} (${anchor} exists)`);
           }
         }
-        const prose = asciiLower(withoutUrls.replace(CODE_SPAN, "").replace(QUOTED, "")).replace(
+        const prose = asciiLower(stripQuoted(withoutUrls.replace(CODE_SPAN, ""))).replace(
           STEP_NUMBER,
           "",
         );

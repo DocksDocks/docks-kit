@@ -551,11 +551,15 @@ it("does not emit false modifier option findings for override or condition calls
   expect(scanRows(table.map(([row]) => row))).toEqual(expectedRows(table));
 });
 
-it("evaluates __proto__ keys in literal object expressions without mutating prototypes", () => {
-  const protoDescriptor = Object.getOwnPropertyDescriptor(Object.prototype, "polluted");
+it("evaluates __proto__ keys in literal object expressions without invoking Object.prototype setters", () => {
+  const rootProto: object = Object.getPrototypeOf({});
+  const protoDescriptor = Object.getOwnPropertyDescriptor(rootProto, "__proto__");
+  if (protoDescriptor === undefined) {
+    throw new Error("Object.prototype.__proto__ descriptor missing");
+  }
   const table: ReadonlyArray<readonly [Row, Expected]> = [
     [
-      { lines: ["expect({ __proto__: { polluted: 1 } }).toEqual({});"] },
+      { lines: ["expect({ __proto__: { polluted: true } }).toEqual({});"] },
       found(3, 1, "literal-only assertion"),
     ],
     [
@@ -564,6 +568,26 @@ it("evaluates __proto__ keys in literal object expressions without mutating prot
     ],
     [{ lines: ['test.skipIf({ __proto__: null })("a", f);'] }, found(3, 1, "unconditional skip")],
   ];
-  expect(scanRows(table.map(([row]) => row))).toEqual(expectedRows(table));
-  expect(Object.getOwnPropertyDescriptor(Object.prototype, "polluted")).toEqual(protoDescriptor);
+  let protoSets = 0;
+  Object.defineProperty(rootProto, "__proto__", {
+    ...protoDescriptor,
+    set(this: unknown, value: unknown) {
+      protoSets += 1;
+      if (
+        typeof this === "object" &&
+        this !== null &&
+        (value === null || typeof value === "object")
+      ) {
+        Reflect.setPrototypeOf(this, value);
+      }
+    },
+  });
+  let scanned: ReturnType<typeof scanRows>;
+  try {
+    scanned = scanRows(table.map(([row]) => row));
+  } finally {
+    Object.defineProperty(rootProto, "__proto__", protoDescriptor);
+  }
+  expect(protoSets).toBe(0);
+  expect(scanned).toEqual(expectedRows(table));
 });

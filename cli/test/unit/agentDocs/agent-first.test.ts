@@ -2,11 +2,11 @@ import { spawnSync } from "node:child_process";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect, Layer } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { repositoryListings, runAgentFirst } from "../../../src/agentDocs/agentFirstCheck";
 import { AgentDocsFiles, AgentDocsGit } from "../../../src/agentDocs/services";
-import { byteOrder } from "../../../src/agentDocs/shared";
+import { byteOrder, durableDocScan } from "../../../src/agentDocs/shared";
 
 import {
   AGENT_DOCS_HOST_SUPPORTED,
@@ -177,6 +177,50 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         ["new/AGENTS.md"],
       ]);
       expect(statCalls).toBe(2);
+    });
+
+    it("recomputes agentsDocs when uncached gitFiles returns a new tracked list", async () => {
+      const fx = fixture({
+        git: false,
+        files: {
+          "first/AGENTS.md": STALE,
+          "second/AGENTS.md": STALE,
+        },
+      });
+      const responses = ["first/AGENTS.md\0", "second/AGENTS.md\0"];
+      let calls = 0;
+      const gitLayer = Layer.succeed(
+        AgentDocsGit,
+        AgentDocsGit.of({
+          run: () => {
+            const stdout = responses[calls] ?? "";
+            calls += 1;
+            return Effect.succeed({
+              status: 0,
+              signal: null,
+              stdout,
+              stderr: "warning: unreadable ignore file\n",
+              error: undefined,
+            });
+          },
+        }),
+      );
+      const layer = Layer.mergeAll(gitLayer, AgentDocsFiles.layer);
+      const listing = repositoryListings({ root: fx.dir, inGit: true });
+      const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      try {
+        const result = await Effect.runPromise(
+          Effect.gen(function* () {
+            const first = yield* listing.agentsDocs;
+            const second = yield* listing.agentsDocs;
+            return [first, second];
+          }).pipe(Effect.provide(layer)),
+        );
+        expect(result).toEqual([["first/AGENTS.md"], ["second/AGENTS.md"]]);
+        expect(calls).toBe(2);
+      } finally {
+        stderrSpy.mockRestore();
+      }
     });
 
     it.skipIf(IS_ROOT)("keeps Git warnings from each successful listing", () => {
@@ -631,7 +675,7 @@ The row \`@docs/guide.md\` is a code span.
       expectUsage(run("agent-first", ["bogus"], fx), "agent-first");
     });
 
-    it("C5 strips curly-quoted text containing UTF-8 punctuation sharing E2/80 bytes while scanning text after the closing quote", () => {
+    it("C5 strips curly-quoted text containing UTF-8 punctuation sharing E2/80 bytes and stays linear on unmatched curly quotes", async () => {
       const quoted = [
         "\u201CIt\u2019s currently 3 files\u201D",
         "\u201CWe currently ship \u2014 3 files\u201D",
@@ -640,6 +684,11 @@ The row \`@docs/guide.md\` is a code span.
         "\u201C\u2018currently\u2019 3 files\u201D",
         "\u201Ccurrently \u2022 3 files\u201D",
         "\u201CIt\u2019s currently ok\u201D and recently shipped.",
+        '"unmatched \u201Ccurrently\u201D ok.',
+        '\u201Cunmatched "currently" ok.',
+        'word"quoted"currently shipped.',
+        `${"\u201C".repeat(8_000)} "currently" ok.`,
+        `${"\u201C".repeat(8_000)} currently shipped.`,
       ].join("\n");
       const fx = fixture({
         ...BASE,
@@ -648,7 +697,25 @@ The row \`@docs/guide.md\` is a code span.
           "AGENTS.md": `${ROOT_AGENTS}\n${quoted}\n`,
         },
       });
-      expectRun(run("agent-first", ["check"], fx), 0, ["FINDING C5 time-relative AGENTS.md:13"]);
+      const start = performance.now();
+      const scanned = await Effect.runPromise(
+        durableDocScan([join(fx.dir, "AGENTS.md")], {
+          findingLabel: "FINDING C5",
+          errorLabel: "C5",
+        }).pipe(Effect.provide(AgentDocsFiles.layer)),
+      );
+      const elapsedMs = performance.now() - start;
+      expect(elapsedMs).toBeLessThan(1_000);
+      expect(scanned).toEqual([
+        `FINDING C5 time-relative ${join(fx.dir, "AGENTS.md")}:13`,
+        `FINDING C5 time-relative ${join(fx.dir, "AGENTS.md")}:16`,
+        `FINDING C5 time-relative ${join(fx.dir, "AGENTS.md")}:18`,
+      ]);
+      expectRun(run("agent-first", ["check"], fx), 0, [
+        "FINDING C5 time-relative AGENTS.md:13",
+        "FINDING C5 time-relative AGENTS.md:16",
+        "FINDING C5 time-relative AGENTS.md:18",
+      ]);
     });
 
     it("C6 ignores body description lines after closing frontmatter fence and allows block-scalar comments", () => {
