@@ -7,6 +7,7 @@ const NOT_ON_PATH = "docks-kit is not on PATH; install docks-kit and run docks-k
 const UNRELEASED_VERSION = "0.0.0";
 const VERSION_CHECK_TIMEOUT_MS = 10_000;
 const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$/;
+const PRERELEASE_IDENTIFIER = /^(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)$/;
 
 class DocksKitNotOnPath extends Error {
   constructor() {
@@ -80,7 +81,13 @@ function pathEntries(searchPath: string, windows: boolean): ReadonlyArray<string
       entry += char;
     }
   }
-  entries.push(entry);
+  if (quoted) {
+    for (const part of entry.split(";")) {
+      entries.push(part.replaceAll('"', ""));
+    }
+  } else {
+    entries.push(entry);
+  }
   return entries.map((value) => (/^".*"$/.test(value) ? value.slice(1, -1) : value));
 }
 
@@ -155,9 +162,16 @@ export function npmInstallVersion(packageRoot: string, home: string): string | u
   }
 }
 
-function comparePrerelease(left: string, right: string): number {
-  const leftParts = left.slice(1).split(".");
-  const rightParts = right.slice(1).split(".");
+function parsePrerelease(raw: string | undefined): ReadonlyArray<string> | undefined {
+  if (raw === undefined) return [];
+  const parts = raw.slice(1).split(".");
+  return parts.every((part) => PRERELEASE_IDENTIFIER.test(part)) ? parts : undefined;
+}
+
+function comparePrerelease(
+  leftParts: ReadonlyArray<string>,
+  rightParts: ReadonlyArray<string>,
+): number {
   const limit = Math.min(leftParts.length, rightParts.length);
   for (let index = 0; index < limit; index += 1) {
     const a = leftParts[index] ?? "";
@@ -181,14 +195,17 @@ function compareVersions(left: string, right: string): number | undefined {
   const a = RELEASE_VERSION.exec(left);
   const b = RELEASE_VERSION.exec(right);
   if (a === null || b === null) return undefined;
+  const aPre = parsePrerelease(a[4]);
+  const bPre = parsePrerelease(b[4]);
+  if (aPre === undefined || bPre === undefined) return undefined;
   for (const index of [1, 2, 3]) {
     const difference = Number(a[index]) - Number(b[index]);
     if (difference !== 0) return Math.sign(difference);
   }
-  if (a[4] === undefined && b[4] === undefined) return 0;
-  if (a[4] === undefined) return 1;
-  if (b[4] === undefined) return -1;
-  return comparePrerelease(a[4], b[4]);
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+  return comparePrerelease(aPre, bPre);
 }
 
 function versionNotice(pluginVersion: string, cliVersion: string | undefined): string | undefined {

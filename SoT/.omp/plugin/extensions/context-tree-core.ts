@@ -44,7 +44,7 @@ const exists = (file: string): Promise<boolean> =>
 
 // The nearest folder of `file` that exists, with symbolic links resolved, so that it compares
 // with the root that git gives. A deleted file or a moved file can have a folder that does not
-// exist now. The walk stops at the file system root at the latest, because that root exists.
+// exist now. The walk stops at the file system root at the latest.
 async function existingFolder(file: string): Promise<string> {
   let dir = path.dirname(file);
   while (!(await exists(dir))) {
@@ -52,7 +52,7 @@ async function existingFolder(file: string): Promise<string> {
     if (parent === dir) break;
     dir = parent;
   }
-  return fs.promises.realpath(dir).catch(() => path.resolve(dir));
+  return fs.promises.realpath(dir);
 }
 
 // The nearest node of `dir`, as a path relative to `root`, or null when the nearest AGENTS.md

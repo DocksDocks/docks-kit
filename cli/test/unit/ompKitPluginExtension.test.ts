@@ -1531,6 +1531,16 @@ describe("subprocesses", () => {
       resolveDocksKit({ PATH: "", path: '"C:\\Program Files;v2\\bin";C:\\tools\\bin' }, "win32"),
     ).toBe(secondExe);
   });
+
+  it("recovers from unmatched quotes in Windows PATH without swallowing later entries", () => {
+    const goodExe = "C:\\good\\docks-kit.exe";
+    faults.virtualFiles.add(goodExe);
+    try {
+      expect(resolveDocksKit({ Path: '"C:\\bad;C:\\good' }, "win32")).toBe(goodExe);
+    } finally {
+      faults.virtualFiles.delete(goodExe);
+    }
+  });
 });
 
 describe("extension handlers", () => {
@@ -2268,19 +2278,21 @@ describe("extension handlers", () => {
       await stopText(handlers);
     });
 
-    it("evicts oldest stashSnapshots entries FIFO past the 256 cap", async () => {
+    it("evicts oldest stashSnapshots entries at the exact 256 cap and refreshes re-inserted keys", async () => {
       const { handlers } = await load();
       const repo = repository();
       const command = "git stash push -q -m agent";
-      await handlers.get("tool_call")?.(
-        { toolName: "bash", toolCallId: "cap-0", input: { command } },
-        { cwd: repo.main },
-      );
+      for (const toolCallId of ["cap-0", "cap-1", "cap-2"]) {
+        await handlers.get("tool_call")?.(
+          { toolName: "bash", toolCallId, input: { command } },
+          { cwd: repo.main },
+        );
+      }
 
       const emptyBin = sandbox();
       vi.stubEnv("PATH", emptyBin);
       try {
-        for (let index = 1; index < 256; index += 1) {
+        for (let index = 3; index < 256; index += 1) {
           await handlers.get("tool_call")?.(
             { toolName: "bash", toolCallId: `cap-${index}`, input: { command } },
             { cwd: repo.main },
@@ -2290,51 +2302,53 @@ describe("extension handlers", () => {
         vi.unstubAllEnvs();
       }
 
-      await handlers.get("tool_call")?.(
-        { toolName: "bash", toolCallId: "cap-256", input: { command } },
-        { cwd: repo.main },
-      );
+      for (const toolCallId of ["cap-0", "cap-256"]) {
+        await handlers.get("tool_call")?.(
+          { toolName: "bash", toolCallId, input: { command } },
+          { cwd: repo.main },
+        );
+      }
 
       writeFileSync(join(repo.main, "README"), "cap test\n");
       repo.git(repo.main, "stash", "push", "-q", "-m", "agent");
 
       const evicted = await handlers.get("tool_result")?.(
-        { toolName: "bash", toolCallId: "cap-0", input: { command }, content: [], isError: false },
+        { toolName: "bash", toolCallId: "cap-1", input: { command }, content: [], isError: false },
         { cwd: repo.main },
       );
       expect(evicted).toBeUndefined();
 
-      const kept = await handlers.get("tool_result")?.(
-        {
-          toolName: "bash",
-          toolCallId: "cap-256",
-          input: { command },
-          content: [],
-          isError: false,
-        },
-        { cwd: repo.main },
-      );
-      expect(additionalContext(kept)).toContain("git stash entry");
+      for (const toolCallId of ["cap-2", "cap-0", "cap-256"]) {
+        const kept = await handlers.get("tool_result")?.(
+          {
+            toolName: "bash",
+            toolCallId,
+            input: { command },
+            content: [],
+            isError: false,
+          },
+          { cwd: repo.main },
+        );
+        expect(additionalContext(kept)).toContain("git stash entry");
+      }
 
       await stopText(handlers);
     });
 
-    it("evicts oldest pendingLedger entries FIFO past the 1,024 cap while keeping active entries", async () => {
+    it("reclaims stale pendingLedger entries at the 1,024 cap so live resources survive", async () => {
       const { handlers } = await load();
       dockerChecks.answer = (respond) => respond("");
       await stopText(handlers);
 
       const dir = sandbox();
-      const fileFor = (index: number) => join(dir, `tmp-${index}`);
-      writeFileSync(fileFor(0), "");
+      const fileFor = (index: number) => join(dir, `tmp-${String(index).padStart(4, "0")}`);
       writeFileSync(fileFor(1), "");
-      writeFileSync(fileFor(1024), "");
 
-      for (let index = 0; index <= 1024; index += 1) {
+      for (let index = 1; index <= 1025; index += 1) {
         await handlers.get("tool_result")?.(
           {
             toolName: "bash",
-            toolCallId: `ledger-cap-${index}`,
+            toolCallId: `ledger-reclaim-${index}`,
             input: { command: "mktemp" },
             content: [{ type: "text", text: `${fileFor(index)}\n` }],
             isError: false,
@@ -2344,9 +2358,37 @@ describe("extension handlers", () => {
       }
 
       const stop = await stopText(handlers);
-      expect(stop).not.toContain(fileFor(0));
       expect(stop).toContain(fileFor(1));
-      expect(stop).toContain(fileFor(1024));
+      expect(stop).not.toContain(fileFor(2));
+      expect(stop).not.toContain(fileFor(1025));
+    });
+
+    it("bounds live pendingLedger entries at 1,024 FIFO when all entries still exist", async () => {
+      const { handlers } = await load();
+      dockerChecks.answer = (respond) => respond("");
+      await stopText(handlers);
+
+      const dir = sandbox();
+      const fileFor = (index: number) => join(dir, `tmp-${String(index).padStart(4, "0")}`);
+      for (let index = 1; index <= 1025; index += 1) {
+        writeFileSync(fileFor(index), "");
+        await handlers.get("tool_result")?.(
+          {
+            toolName: "bash",
+            toolCallId: `ledger-live-${index}`,
+            input: { command: "mktemp" },
+            content: [{ type: "text", text: `${fileFor(index)}\n` }],
+            isError: false,
+          },
+          { cwd: "/w" },
+        );
+      }
+
+      const stop = await stopText(handlers);
+      expect(stop).not.toContain(fileFor(1));
+      for (let index = 2; index <= 1025; index += 1) {
+        expect(stop).toContain(fileFor(index));
+      }
     });
   });
 
@@ -2926,6 +2968,10 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
     ["0.44.0-alpha.beta", "0.44.0-alpha.1", "bun add -g docks-kit@0.44.0-alpha.beta"],
     ["0.44.0", "0.44.0-rc.1", "bun add -g docks-kit@0.44.0"],
     ["0.44.0-rc.1", "0.44.0", "omp plugin upgrade docks-kit-omp"],
+    ["1.0.0-rc.1", "1.0.0-rc.01", undefined],
+    ["1.3.0", "1.0.0-rc.01", undefined],
+    ["1.0.0-rc.4", "1.0.0-rc..4", undefined],
+    ["1.3.0", "1.0.0-rc..4", undefined],
   ])(
     "compares prerelease versions accurately (%s plugin vs %s CLI)",
     async (pluginVersion, cliVersion, expected) => {

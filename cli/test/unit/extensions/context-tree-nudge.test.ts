@@ -583,25 +583,56 @@ describe("context-tree-nudge extension", () => {
     const dirs = shared;
     const work = tempDir("context-tree-empty-root-");
     const stubEnv = gitStub(path.join(work, "git-empty-stub"), "process.exit(0);");
-    await withEnv({ ...stubEnv, GIT_CEILING_DIRECTORIES: path.dirname(dirs.root) }, async () => {
-      expect(await nudgeText([path.join(dirs.main, "sub/a.txt")], dirs.main)).toBe(null);
-    });
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(dirs.main);
+    try {
+      await withEnv({ ...stubEnv, GIT_CEILING_DIRECTORIES: path.dirname(dirs.root) }, async () => {
+        expect(await nudgeText([path.join(dirs.main, "sub/a.txt")], dirs.main)).toBe(null);
+      });
+    } finally {
+      cwdSpy.mockRestore();
+    }
   });
 
   it("resolves symlinked GIT_WORK_TREE paths to match existingFolder", async () => {
     const dirs = shared;
-    const link = path.join(tempDir("context-tree-wt-link-"), "wt-link");
+    const work = tempDir("context-tree-wt-link-");
+    const link = path.join(work, "wt-link");
     fs.symlinkSync(dirs.main, link, "junction");
+    const stubEnv = gitStub(
+      path.join(work, "git-wt-stub"),
+      `require("node:fs").writeSync(1, ${JSON.stringify(`${link}\n`)}); process.exit(0);`,
+    );
     await withEnv(
       {
-        GIT_DIR: path.join(dirs.main, ".git"),
-        GIT_WORK_TREE: link,
+        ...stubEnv,
         GIT_CEILING_DIRECTORIES: path.dirname(dirs.root),
       },
       async () => {
         expect(await nudgeText([path.join(dirs.main, "sub/a.txt")], dirs.main)).toContain("sub");
       },
     );
+  });
+
+  it("does not falsely nudge an ancestor node when realpath fails with EACCES on a symlinked folder", async () => {
+    const dirs = fixture();
+    const noNode = path.join(dirs.main, "no-node");
+    fs.mkdirSync(noNode, { recursive: true });
+    const alias = path.join(dirs.main, "sub", "alias");
+    fs.symlinkSync(process.platform === "win32" ? noNode : "../no-node", alias, "junction");
+    const realpath = fs.promises.realpath.bind(fs.promises);
+    const realpathSpy = vi.spyOn(fs.promises, "realpath").mockImplementation((target, options) => {
+      if (String(target) === alias) {
+        return Promise.reject(Object.assign(new Error("EACCES"), { code: "EACCES" }));
+      }
+      return realpath(target, options);
+    });
+    try {
+      const file = path.join(alias, "x.txt");
+      await expect(nudgeText([file], dirs.main)).rejects.toMatchObject({ code: "EACCES" });
+      expect(await runNudge(dirs, { toolName: "edit", details: { path: file } })).toBeUndefined();
+    } finally {
+      realpathSpy.mockRestore();
+    }
   });
 
   it("ignores empty path strings so they cannot nudge the parent of ctx.cwd", async () => {

@@ -20,6 +20,7 @@
  * it without a package install. No subprocess uses a command interpreter.
  */
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,13 +103,35 @@ function markReminded(key: string): void {
   }
 }
 
+function isStalePathResource(resource: HygieneResource): boolean {
+  switch (resource.kind) {
+    case "worktree":
+    case "scratch":
+    case "tempDir":
+    case "tempFile":
+      return !existsSync(resource.path);
+    default:
+      return false;
+  }
+}
+
+function reclaimStalePending(): void {
+  for (const [key, resource] of pendingLedger) {
+    if (isStalePathResource(resource)) pendingLedger.delete(key);
+  }
+}
+
 /**
  * Resource detection creates a fresh object for each creation. A pending stop
  * checks that object's identity before it applies its result. Reminded keys stay skipped.
  */
 function recordResource(resource: HygieneResource): void {
   const key = resourceKey(resource);
-  if (!reminded.has(key)) setBounded(pendingLedger, key, resource, MAX_PENDING_LEDGER);
+  if (reminded.has(key)) return;
+  if (!pendingLedger.has(key) && pendingLedger.size >= MAX_PENDING_LEDGER) {
+    reclaimStalePending();
+  }
+  setBounded(pendingLedger, key, resource, MAX_PENDING_LEDGER);
 }
 
 /**
