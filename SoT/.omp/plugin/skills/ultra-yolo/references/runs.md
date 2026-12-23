@@ -260,10 +260,12 @@ Ask no stall question. On each stall (the contract's Stall rule), apply its
 steps 1 to 3 while an untried approach has evidence. A review loop keeps its
 ceiling (the contract's review loop item 5): nothing extends it. Reject a
 finding only with evidence against the finding itself, never because fixes
-failed. When the last round of a review ceiling ends without a pass that ends
-the loop, or when no untried approach has evidence, run the contract's Work
-preservation, set the plan `blocked` with the stall reason, run the contract's
-Teardown exit without a merge, and report.
+failed. When a finding returns across rounds because a boundary, layer, or
+cache contract is broken, redesign the boundary instead of piling on special
+cases or relaxing the requirement. When the last round of a review ceiling
+ends without a pass that ends the loop, or when no untried approach has
+evidence, run the contract's Work preservation, set the plan `blocked` with
+the stall reason, run the contract's Teardown exit without a merge, and report.
 
 ### Merge without the question
 

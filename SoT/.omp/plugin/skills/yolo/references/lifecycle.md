@@ -96,7 +96,11 @@ Use the contract's review loop with its Yolo runs ceiling. Dispatch the
 a wrapper is missing, dispatch a fresh read-only agent with the matching
 instructions. Start the task text of each reviewer dispatch, also each panel
 lens and each new dispatch, with the dispatch line of `plan-manager`
-(`skill://plan-manager/references/review-dispatch.md`).
+(`skill://plan-manager/references/review-dispatch.md`). When a grant is in
+force, confirm in each `plan-reviewer` dispatch that the grant covers each
+specific delegated architecture, tradeoff, and prerequisite-refactor decision
+in the plan so the reviewer checks their deliberation records instead of
+returning `blocked` for user input.
 
 Post one comment per round through `docks-kit plan round-comment`, with the
 blocks of the round, its footer line, and the manager response to the previous
@@ -135,8 +139,10 @@ comments says. The helper advises when an edit needs that round.
 | Code `pass` with no open finding | Go to Landing |
 | Code `pass` with an open finding | Apply the contract's Code pass items 2 to 6. They decide whether the pass lands with the one follow-up issue, is a repair round, needs fixes first, or needs a plan-review round first. Land only on a derived `pass` |
 
-Make and record each repair as the contract's Repairs says, in both phases. A
-code repair also gets the tests that `plan-manager` phase 6 asks for. Reject a
+Make and record each repair as the contract's Repairs says, in both phases.
+Repair findings at the root cause across the right layer boundary; do not patch
+symptoms or weaken a cache or architectural invariant to pass a round. A code
+repair also gets the tests that `plan-manager` phase 6 asks for. Reject a
 finding only with evidence, in the `Rejected` list of the manager response.
 When a finding returns after a repair, redesign the fix and record it under
 `Redesigned`, as item 5 of the contract's review loop says. A tradeoff follows

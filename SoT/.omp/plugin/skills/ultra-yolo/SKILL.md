@@ -3,7 +3,7 @@ name: ultra-yolo
 description: "Use when the user explicitly invokes ultra-yolo with a request and wants the yolo plan lifecycle with reviews until each phase passes and a merge without the merge question when the grant, the reviewed head, the required checks, and every Checklist item hold. Not for runs that keep the merge question (use yolo), user checkpoints (use plan-manager), workspace setup (use plan-workspace), or production deploys, publishing, and releases."
 disable-model-invocation: true
 metadata:
-  updated: "2026-12-22"
+  updated: "2026-12-23"
 ---
 
 # Ultra-yolo
@@ -38,7 +38,11 @@ constraint of the yolo skill except its merge rule stays in force.
 The merge confirms only the local teardown and the linked branch. Each remote
 non-production cleanup and each production cleanup needs its own question after
 the merge, because the grant does not answer it. Reject a finding only with
-evidence against the finding itself, never because fixes failed.
+evidence against the finding itself, never because fixes failed. Every durable
+architecture, layering, caching, and prerequisite-refactor rule of `yolo`
+applies in full; never ship a shortcut, shim, unbounded cache, or narrowed fix
+to beat a review ceiling or reach an unattended merge; block at the ceiling
+instead.
 </constraint>
 
 ## References
@@ -120,6 +124,9 @@ event, and re-verify gates before merging.
 ```text
 BAD: Merge with `gh pr merge --auto` because the checks passed an hour ago.
 GOOD: Check every gate right before the merge, end with the Verified-grant check, send the REST merge with `sha=<reviewed-head>`, and read its status line.
+
+BAD: Ship a shim or narrowed shortcut on the last round to pass before the review ceiling and reach an unattended merge.
+GOOD: Fix the broken boundary at the root cause, or block at the ceiling with the redesign record and no merge.
 ```
 
 ## Report a problem with this skill
