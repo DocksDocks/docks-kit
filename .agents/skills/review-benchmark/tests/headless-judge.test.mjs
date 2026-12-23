@@ -583,7 +583,7 @@ test('judge.mjs builds symlink-free blinded .judge-view without results.md/cases
   assert.equal(logs[0].toolsArg, 'read,grep,glob', 'judge must pass read,grep,glob without find');
   assert.match(
     logs[0].prompt,
-    /The blinded judge view omits case\.json, findings\.json, meta\.json, report\.md, manifest\.json, judgments\.json, judge-meta\.json, and any snapshot review-benchmark\/results\.md or review-benchmark\/cases\//,
+    /The blinded judge view omits the workspace and case-level case\.json, findings\.json, meta\.json, report\.md, manifest\.json, judgments\.json, judge-meta\.json, and any snapshot review-benchmark\/results\.md or review-benchmark\/cases\//,
   );
 
   const viewDir = path.join(ws, '.judge-view');
@@ -1554,4 +1554,110 @@ test('judgeReadScope still rejects failed probes with non-empty resultFiles, out
     viewDir,
   );
   assert.deepEqual(mixedList.outside, ['read: ../findings.json']);
+});
+
+test('judgeReadScope rejects selector dangling symlinks, existing literal selector files, grep/glob comma or space lists, ENOTDIR, mixed existing semicolons, and urlCache on error: true while allowing absent selector probes', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/plan.md', '# Plan\n');
+  put(viewDir, 'code-2/snapshot/.agents/skills/review-benchmark', 'file-not-dir\n');
+
+  const absentSelectorRes = judgeReadScope(
+    [
+      {
+        name: 'read',
+        path: 'code-1/snapshot/.agents/skills/review-benchmark/results.md:1-10',
+        error: true,
+      },
+    ],
+    viewDir,
+  );
+  assert.deepEqual(absentSelectorRes, {
+    outside: [],
+    missing: ['read: code-1/snapshot/.agents/skills/review-benchmark/results.md:1-10'],
+  });
+
+  const literalView = path.join(root, '.judge-view-literal');
+  put(literalView, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(literalView, 'code-1/snapshot/.agents/skills/review-benchmark/results.md:1-2', '# Leaked literal\n');
+  const existingLiteralRes = judgeReadScope(
+    [
+      {
+        name: 'read',
+        path: 'code-1/snapshot/.agents/skills/review-benchmark/results.md:1-2',
+        error: true,
+      },
+    ],
+    literalView,
+  );
+  assert.deepEqual(existingLiteralRes.outside, [
+    'read: forbidden file code-1/snapshot/.agents/skills/review-benchmark/results.md:1-2',
+  ]);
+  assert.equal('missing' in existingLiteralRes, false);
+
+  const symlinkView = path.join(root, '.judge-view-selector-links');
+  put(symlinkView, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  fs.symlinkSync('nonexistent-case.json', path.join(symlinkView, 'code-1/case.json:1-2'));
+  fs.symlinkSync('nonexistent-case.json', path.join(symlinkView, 'code-1/case.json?q=.mode'));
+
+  for (const target of ['code-1/case.json:1-2', 'code-1/case.json?q=.mode']) {
+    const res = judgeReadScope([{ name: 'read', path: target, error: true }], symlinkView);
+    assert.deepEqual(res.outside, [`read: forbidden file ${target}`], `expected rejection for ${target}`);
+    assert.equal('missing' in res, false);
+  }
+
+  const grepGlobTargets = [
+    'code-1/case.json,../findings.json',
+    'code-1/plan.md ../findings.json',
+    `code-1/case.json,${root}/findings.json`,
+    'code-1/case.json,code-1/meta.json',
+    'code-1/case.json,~/case.json',
+    'code-1/case.json,https://github.com/DocksDocks/docks-kit/blob/main/case.json',
+  ];
+  for (const tool of ['grep', 'glob']) {
+    for (const target of grepGlobTargets) {
+      const res = judgeReadScope([{ name: tool, path: target, error: true }], viewDir);
+      assert.deepEqual(res.outside, [`${tool}: forbidden file ${target}`], `expected rejection for ${tool} ${target}`);
+      assert.equal('missing' in res, false);
+    }
+  }
+
+  for (const enotdirTarget of [
+    'code-1/plan.md/case.json',
+    'code-2/snapshot/.agents/skills/review-benchmark/results.md',
+  ]) {
+    const res = judgeReadScope([{ name: 'read', path: enotdirTarget, error: true }], viewDir);
+    assert.deepEqual(
+      res.outside,
+      [`read: forbidden file ${enotdirTarget}`],
+      `expected ENOTDIR rejection for ${enotdirTarget}`,
+    );
+    assert.equal('missing' in res, false);
+  }
+
+  const metaView = path.join(root, '.judge-view-existing-meta');
+  put(metaView, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(metaView, 'code-1/meta.json', '{"config":{}}\n');
+  for (const tool of ['read', 'grep', 'glob']) {
+    const res = judgeReadScope([{ name: tool, path: 'code-1/case.json;code-1/meta.json', error: true }], metaView);
+    assert.deepEqual(res.outside, [`${tool}: forbidden file code-1/meta.json`], `expected rejection for ${tool}`);
+  }
+
+  const sessionDir = path.join(root, 'runtime', 'judge-sessions', 'shard-1');
+  const sessionFile = path.join(sessionDir, '2026-12-23T12-10-00Z_judge.jsonl');
+  const stemCacheDir = path.join(sessionDir, '2026-12-23T12-10-00Z_judge', 'url-search');
+  fs.mkdirSync(stemCacheDir, { recursive: true });
+  fs.writeFileSync(sessionFile, '{"type":"session","version":1}\n');
+  const cachedDocFile = path.join(stemCacheDir, '4z8q1m2n.md');
+  fs.writeFileSync(cachedDocFile, '# Cached doc\n');
+  const missingCacheFile = path.join(stemCacheDir, 'case.json');
+
+  for (const tool of ['read', 'grep']) {
+    for (const cacheTarget of [cachedDocFile, missingCacheFile]) {
+      const res = judgeReadScope([{ name: tool, path: cacheTarget, error: true }], viewDir, { sessionFile });
+      assert.deepEqual(res.outside, [`${tool}: ${cacheTarget}`], `expected urlCache rejection for ${tool} ${cacheTarget}`);
+      assert.equal('missing' in res, false);
+    }
+  }
 });
