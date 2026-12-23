@@ -1,7 +1,6 @@
 import { Clock, Effect } from "effect";
 
-import { engineHome } from "../runtime/home";
-import { dispatchCosts, type DispatchCost } from "../telemetry/reviewTelemetry";
+import type { DispatchCost } from "../telemetry/reviewTelemetry";
 import { parseIssueNumber, parseOptions, type FlagRules } from "./args";
 import { DAY_MS, parseCalendarDate } from "./core";
 import {
@@ -25,6 +24,7 @@ import {
 } from "./reviewLoops";
 import { isManagerResponseHeading } from "./commentDoc";
 import type { ReviewKind } from "./reviewVerdict";
+import { PlanFiles } from "./services";
 import { readTimelineTrustBatch, type TimelineTrust } from "./timelineTrust";
 import { attempt, fail, type IssueComment } from "./types";
 
@@ -472,15 +472,14 @@ export const planStats = Effect.fn("plan.stats")(function* (args: ReadonlyArray<
     )
     .sort((a, b) => a.number - b.number);
   const { host, owner, name } = selection.repository;
-  const telemetry: TelemetryRead = yield* dispatchCosts(
-    engineHome(),
-    `${host}/${owner}/${name}`,
-  ).pipe(
-    Effect.map((rows): TelemetryRead => ({ kind: "read", index: dispatchIndex(rows) })),
-    Effect.catch((error) =>
-      Effect.succeed<TelemetryRead>({ kind: "failed", message: error.message }),
-    ),
-  );
+  const telemetry: TelemetryRead = yield* (yield* PlanFiles)
+    .dispatchCosts(`${host}/${owner}/${name}`)
+    .pipe(
+      Effect.map((rows): TelemetryRead => ({ kind: "read", index: dispatchIndex(rows) })),
+      Effect.catch((error) =>
+        Effect.succeed<TelemetryRead>({ kind: "failed", message: error.message }),
+      ),
+    );
   const dispatches = telemetry.kind === "read" ? telemetry.index : new Map();
   const batch = yield* readTimelineTrustBatch(
     selection.repository,

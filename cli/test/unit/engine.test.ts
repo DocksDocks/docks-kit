@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, FileSystem, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type * as EngineNativeModule from "../../src/engine/index";
+import type * as EngineNativeModule from "../../src/engine/native";
 
 const mocks = vi.hoisted(() => ({ runEngineNative: vi.fn() }));
 
-vi.mock("../../src/engine/index", () => ({ runEngineNative: mocks.runEngineNative }));
+vi.mock("../../src/engine/native", () => ({ runEngineNative: mocks.runEngineNative }));
 
 import { engine } from "../../src/engine";
 import { HostProcess } from "../../src/runtime/exec";
@@ -183,7 +183,7 @@ describe("EngineNative Effect seam", () => {
   });
 
   it("prints the verbose-only output of a dry run only with the verbose flag", async () => {
-    const actual = await vi.importActual<typeof EngineNativeModule>("../../src/engine/index");
+    const actual = await vi.importActual<typeof EngineNativeModule>("../../src/engine/native");
     mocks.runEngineNative.mockImplementation(actual.runEngineNative);
     const home = mkdtempSync(join(tmpdir(), "engine-public-"));
     vi.stubEnv("HOME", home);

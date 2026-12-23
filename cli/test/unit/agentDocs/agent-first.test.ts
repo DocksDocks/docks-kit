@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
+import { Effect, Layer } from "effect";
+import { describe, expect, it, vi } from "vitest";
 
-import { repositoryListings } from "../../../src/agentDocs/agentFirstCheck";
-import { AgentDocsServicesLive } from "../../../src/agentDocs/services";
-import { byteOrder } from "../../../src/agentDocs/shared";
+import { repositoryListings, runAgentFirst } from "../../../src/agentDocs/agentFirstCheck";
+import { AgentDocsFiles, AgentDocsGit } from "../../../src/agentDocs/services";
+import { byteOrder, durableDocScan } from "../../../src/agentDocs/shared";
 
 import {
   AGENT_DOCS_HOST_SUPPORTED,
@@ -36,6 +36,7 @@ import {
   routed,
   run,
   skill,
+  withBunMarkdown,
 } from "../../lib/agentDocs/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
@@ -140,18 +141,86 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       expectRun(run("agent-first", ["check"], fx, ".github"), 0, []);
     });
 
-    it("shares plain-tree paths but rechecks files before each use", async () => {
+    it("memoizes agentsDocs within a listing and refreshes on a new listing", async () => {
       const fx = fixture({ git: false, files: { "old/AGENTS.md": STALE } });
-      const discover = () => repositoryListings({ root: fx.dir, inGit: false }).nodes;
+      let statCalls = 0;
+      const counted = Layer.mergeAll(
+        AgentDocsGit.layer,
+        Layer.effect(
+          AgentDocsFiles,
+          Effect.gen(function* () {
+            const files = yield* AgentDocsFiles;
+            return AgentDocsFiles.of({
+              ...files,
+              stat: (file) => {
+                statCalls += 1;
+                return files.stat(file);
+              },
+            });
+          }),
+        ).pipe(Layer.provide(AgentDocsFiles.layer)),
+      );
+      const discover = () => repositoryListings({ root: fx.dir, inGit: false });
       const current = discover();
       const paths = await Effect.runPromise(
         Effect.gen(function* () {
-          const first = yield* current;
+          const first = yield* current.nodes;
+          const docs = yield* current.agentsDocs;
           renameSync(join(fx.dir, "old"), join(fx.dir, "new"));
-          return [first, yield* current, yield* discover()];
-        }).pipe(Effect.provide(AgentDocsServicesLive)),
+          return [first, docs, yield* current.nodes, yield* discover().nodes];
+        }).pipe(Effect.provide(counted)),
       );
-      expect(paths).toEqual([["old/AGENTS.md"], [], ["new/AGENTS.md"]]);
+      expect(paths).toEqual([
+        ["old/AGENTS.md"],
+        ["old/AGENTS.md"],
+        ["old/AGENTS.md"],
+        ["new/AGENTS.md"],
+      ]);
+      expect(statCalls).toBe(2);
+    });
+
+    it("recomputes agentsDocs when uncached gitFiles returns a new tracked list", async () => {
+      const fx = fixture({
+        git: false,
+        files: {
+          "first/AGENTS.md": STALE,
+          "second/AGENTS.md": STALE,
+        },
+      });
+      const responses = ["first/AGENTS.md\0", "second/AGENTS.md\0"];
+      let calls = 0;
+      const gitLayer = Layer.succeed(
+        AgentDocsGit,
+        AgentDocsGit.of({
+          run: () => {
+            const stdout = responses[calls] ?? "";
+            calls += 1;
+            return Effect.succeed({
+              status: 0,
+              signal: null,
+              stdout,
+              stderr: "warning: unreadable ignore file\n",
+              error: undefined,
+            });
+          },
+        }),
+      );
+      const layer = Layer.mergeAll(gitLayer, AgentDocsFiles.layer);
+      const listing = repositoryListings({ root: fx.dir, inGit: true });
+      const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      try {
+        const result = await Effect.runPromise(
+          Effect.gen(function* () {
+            const first = yield* listing.agentsDocs;
+            const second = yield* listing.agentsDocs;
+            return [first, second];
+          }).pipe(Effect.provide(layer)),
+        );
+        expect(result).toEqual([["first/AGENTS.md"], ["second/AGENTS.md"]]);
+        expect(calls).toBe(2);
+      } finally {
+        stderrSpy.mockRestore();
+      }
     });
 
     it.skipIf(IS_ROOT)("keeps Git warnings from each successful listing", () => {
@@ -604,6 +673,161 @@ The row \`@docs/guide.md\` is a code span.
         NOT_A_REPOSITORY,
       );
       expectUsage(run("agent-first", ["bogus"], fx), "agent-first");
+    });
+
+    it("C5 strips curly-quoted text containing UTF-8 punctuation sharing E2/80 bytes and stays linear on unmatched curly quotes", async () => {
+      const quoted = [
+        "\u201CIt\u2019s currently 3 files\u201D",
+        "\u201CWe currently ship \u2014 3 files\u201D",
+        "\u201CWe currently ship \u2013 3 files\u201D",
+        "\u201CWe currently\u2026 3 files\u201D",
+        "\u201C\u2018currently\u2019 3 files\u201D",
+        "\u201Ccurrently \u2022 3 files\u201D",
+        "\u201CIt\u2019s currently ok\u201D and recently shipped.",
+        '"unmatched \u201Ccurrently\u201D ok.',
+        '\u201Cunmatched "currently" ok.',
+        'word"quoted"currently shipped.',
+        `${"\u201C".repeat(8_000)} "currently" ok.`,
+        `${"\u201C".repeat(8_000)} currently shipped.`,
+      ].join("\n");
+      const fx = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "AGENTS.md": `${ROOT_AGENTS}\n${quoted}\n`,
+        },
+      });
+      const start = performance.now();
+      const scanned = await Effect.runPromise(
+        durableDocScan([join(fx.dir, "AGENTS.md")], {
+          findingLabel: "FINDING C5",
+          errorLabel: "C5",
+        }).pipe(Effect.provide(AgentDocsFiles.layer)),
+      );
+      const elapsedMs = performance.now() - start;
+      expect(elapsedMs).toBeLessThan(1_000);
+      expect(scanned).toEqual([
+        `FINDING C5 time-relative ${join(fx.dir, "AGENTS.md")}:13`,
+        `FINDING C5 time-relative ${join(fx.dir, "AGENTS.md")}:16`,
+        `FINDING C5 time-relative ${join(fx.dir, "AGENTS.md")}:18`,
+      ]);
+      expectRun(run("agent-first", ["check"], fx), 0, [
+        "FINDING C5 time-relative AGENTS.md:13",
+        "FINDING C5 time-relative AGENTS.md:16",
+        "FINDING C5 time-relative AGENTS.md:18",
+      ]);
+    });
+
+    it("C6 ignores body description lines after closing frontmatter fence and allows block-scalar comments", () => {
+      const fx = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          ".agents/skills/body-only/SKILL.md":
+            "---\nname: body-only\n---\n\ndescription: Use when pretending.\n",
+          ".agents/skills/empty-block/SKILL.md":
+            "---\nname: empty-block\ndescription: |\n---\n\nUse when body follows empty block.\n",
+          ".agents/skills/comment-literal/SKILL.md": skill(
+            "comment-literal",
+            "| # note\n  Use when literal block has a comment.",
+          ),
+          ".agents/skills/comment-folded/SKILL.md": skill(
+            "comment-folded",
+            ">- # note\n  Use when folded block has a comment.",
+          ),
+          ".agents/skills/comment-bad/SKILL.md": skill(
+            "comment-bad",
+            "| # note\n  Does not start right.",
+          ),
+        },
+      });
+      expectRun(run("agent-first", ["check"], fx), 0, [
+        "FAIL C6 description does not start with 'Use when': .agents/skills/body-only/SKILL.md",
+        "FAIL C6 description does not start with 'Use when': .agents/skills/comment-bad/SKILL.md",
+        "FAIL C6 description does not start with 'Use when': .agents/skills/empty-block/SKILL.md",
+      ]);
+    });
+
+    it("C7 treats @~/... as unresolved when HOME is unset or empty instead of checking /...", () => {
+      const fx = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "note.md": "exists at root-relative path\n",
+        },
+      });
+      const rootRelative = join(fx.dir, "note.md").replace(/^\/+/u, "");
+      writeFileSync(join(fx.dir, "AGENTS.md"), `${ROOT_AGENTS}Read @~/${rootRelative} first.\n`);
+      delete fx.env["HOME"];
+      expectRun(run("agent-first", ["check"], fx), 0, [
+        `FINDING C7 eager import AGENTS.md:6: @~/${rootRelative} (no file at ~/${rootRelative})`,
+      ]);
+      fx.env["HOME"] = "";
+      expectRun(run("agent-first", ["check"], fx), 0, [
+        `FINDING C7 eager import AGENTS.md:6: @~/${rootRelative} (no file at ~/${rootRelative})`,
+      ]);
+    });
+
+    it("restores the working directory in runAgentFirst on both success and failure", async () => {
+      const fx = fixture({ ...BASE, dirs: ["sub"] });
+      const subDir = join(fx.dir, "sub");
+      const changes: Array<string> = [];
+      const originalCwd = process.cwd();
+      try {
+        process.chdir(subDir);
+        const trackingFiles = Layer.effect(
+          AgentDocsFiles,
+          Effect.gen(function* () {
+            const files = yield* AgentDocsFiles;
+            return AgentDocsFiles.of({
+              ...files,
+              changeFolder: (folder) =>
+                files.changeFolder(folder).pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      changes.push(folder);
+                    }),
+                  ),
+                ),
+            });
+          }),
+        ).pipe(Layer.provide(AgentDocsFiles.layer));
+        const baseLayer = Layer.mergeAll(AgentDocsGit.layer, trackingFiles);
+        await withBunMarkdown(() =>
+          Effect.runPromise(runAgentFirst(["check"]).pipe(Effect.provide(baseLayer))),
+        );
+        expect(changes).toEqual([fx.dir, subDir]);
+        expect(process.cwd()).toBe(subDir);
+
+        changes.length = 0;
+        const failingLayer = Layer.mergeAll(
+          Layer.succeed(
+            AgentDocsGit,
+            AgentDocsGit.of({
+              run: (args) =>
+                args[0] === "rev-parse"
+                  ? Effect.succeed({
+                      status: 0,
+                      signal: null,
+                      stdout: `${fx.dir}\n`,
+                      stderr: "",
+                      error: undefined,
+                    })
+                  : Effect.die(new Error("boom")),
+            }),
+          ),
+          trackingFiles,
+        );
+        await expect(
+          withBunMarkdown(() =>
+            Effect.runPromise(runAgentFirst(["check"]).pipe(Effect.provide(failingLayer))),
+          ),
+        ).rejects.toThrow("boom");
+        expect(changes).toEqual([fx.dir, subDir]);
+        expect(process.cwd()).toBe(subDir);
+      } finally {
+        process.chdir(originalCwd);
+      }
     });
   },
 );

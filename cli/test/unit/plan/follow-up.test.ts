@@ -2,7 +2,12 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { Effect, Layer } from "effect";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+
+import { fileFollowUp } from "../../../src/plan/commands/followUp";
+import { PlanOutput } from "../../../src/plan/output";
+import { PlanFiles, PlanProcess, PlanRepository, PlanWaits } from "../../../src/plan/services";
 
 import {
   PLAN_CLI_HOST_SUPPORTED,
@@ -1647,6 +1652,127 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
           expect(issueCount(context)).toBe(1);
         }
       }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a directory or oversized --body-file before acquiring the lock",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("body-file bounds plan");
+      const pending = filed(context, plan, { phase: "code" });
+      const dirPath = join(context.scratch, "body-dir");
+      mkdirSync(dirPath);
+      const bigPath = join(context.scratch, "body-big.md");
+      writeFileSync(bigPath, "x".repeat(262_145));
+      const runWithBodyFile = (bodyFile: string) =>
+        context.run(
+          "follow-up",
+          String(plan),
+          "--repo",
+          TARGET,
+          "--pending",
+          pending,
+          "--phase",
+          "code",
+          "--round",
+          "5",
+          "--title",
+          `Follow-up review findings (#${plan}, code pass round 5)`,
+          "--body-file",
+          bodyFile,
+          "--reviewed-blob",
+          "-",
+          "--locked",
+        );
+      refuse(runWithBodyFile(dirPath), `${dirPath} is not a regular file; no issue created`);
+      refuse(
+        runWithBodyFile(bigPath),
+        `${bigPath} holds 262145 bytes, more than 262144; no issue created`,
+      );
+      expect(reactions(context, plan, pending)).toEqual([]);
+      expect(issueCount(context)).toBe(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "resolves a non-UTF-8 --body-file path through argumentBytes",
+    async () => {
+      const context = planCliContext();
+      const plan = context.createPlan("raw body-file plan");
+      const pending = filed(context, plan, { phase: "code" });
+      const fakeProc = join(context.scratch, "fake-proc");
+      mkdirSync(join(fakeProc, "self"), { recursive: true });
+      const rawBodyBytes = Buffer.concat([
+        Buffer.from(`${context.scratch}/body-`, "utf8"),
+        Buffer.from([0xff]),
+        Buffer.from(".md", "utf8"),
+      ]);
+      const displayPath = `${context.scratch}/body-\uFFFD.md`;
+      const flags = [
+        "--repo",
+        TARGET,
+        "--pending",
+        pending,
+        "--phase",
+        "code",
+        "--round",
+        "5",
+        "--title",
+        `Follow-up review findings (#${plan}, code pass round 5)`,
+        "--body-file",
+        displayPath,
+        "--reviewed-blob",
+        "-",
+        "--locked",
+      ];
+      const cmdlineParts = [
+        Buffer.from("docks-kit"),
+        Buffer.from("plan"),
+        Buffer.from("follow-up"),
+        Buffer.from(String(plan)),
+        ...flags.map((flag) => (flag === displayPath ? rawBodyBytes : Buffer.from(flag, "utf8"))),
+      ];
+      writeFileSync(
+        join(fakeProc, "self", "cmdline"),
+        Buffer.concat(cmdlineParts.flatMap((part) => [part, Buffer.from([0])])),
+      );
+      vi.stubEnv("PLAN_CLI_PROC_ROOT", fakeProc);
+      vi.stubEnv("PATH", context.env["PATH"] ?? "");
+      vi.stubEnv("GH_STUB_STATE", context.env["GH_STUB_STATE"] ?? "");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+
+      let readTarget: Buffer | undefined;
+      const out: Array<string> = [];
+      const files = Layer.succeed(
+        PlanFiles,
+        PlanFiles.of({
+          ...PlanFiles.direct,
+          readBounded: (target, limit) => {
+            if (Buffer.isBuffer(target)) readTarget = target;
+            expect(limit).toBe(262_144);
+            return Effect.succeed({ kind: "ok", bytes: Buffer.from(FINDINGS, "utf8") });
+          },
+        }),
+      );
+      const layer = Layer.mergeAll(PlanProcess.layer, files, PlanWaits.layer, PlanRepository.layer);
+      await Effect.runPromise(
+        fileFollowUp([String(plan), ...flags]).pipe(
+          Effect.provide(layer),
+          Effect.provideService(PlanOutput, {
+            writeOut: (chunk) => {
+              out.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+            },
+            writeError: () => {},
+          }),
+        ),
+      );
+      expect(readTarget).toEqual(rawBodyBytes);
+      expect(out.join("")).toMatch(/^https:\/\/github\.com\/DocksDocks\/fixture\/issues\/\d+\n$/);
     },
     SPAWN_TIMEOUT_MS,
   );

@@ -17,17 +17,22 @@ import { basename, delimiter, join } from "node:path";
 
 import { BunServices } from "@effect/platform-bun";
 import { Clock, Effect, Layer, Schema } from "effect";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { PinnedIssue, PinnedRepository } from "../../../src/plan/github";
+import { PlanOutput } from "../../../src/plan/output";
 import { checkBlock, checkResponse, roundCommentBody } from "../../../src/plan/roundBlocks";
+import { roundComment as runRoundComment } from "../../../src/plan/roundComment";
 import { postRoundComment } from "../../../src/plan/roundPost";
 import { readInputs, recordHeader, writeInputs } from "../../../src/plan/roundRecord";
 import {
   HostUptime,
   PlanFiles,
   PlanProcess,
+  PlanRepository,
   PlanServicesLive,
+  PlanWaits,
+  withProcessScope,
   type PublicationWindow,
 } from "../../../src/plan/services";
 import { LateStartError, PlanRefusal, UnknownPostError } from "../../../src/plan/types";
@@ -2439,6 +2444,209 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       // Past the 5 s at which the child would have written its completion marker had it run on.
       pause(3_000);
       expect(existsSync(finished), "the window ended the child").toBe(false);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it("confirms postRoundComment on empty errors array and rejects non-empty or non-array errors", async () => {
+    const pinned: PinnedRepository = {
+      host: "github.com",
+      owner: "DocksDocks",
+      name: "fixture",
+      env: {},
+    };
+    const read: PinnedIssue<string> = {
+      facts: {
+        login: "plan-agent",
+        body: body(),
+        actorCount: 1,
+        actors: ["plan-agent"],
+        id: "I_7",
+        defaultBranch: undefined,
+      },
+      comments: [],
+      comment: undefined,
+    };
+    const text = planBlock(1);
+    const expired = new PlanRefusal({ message: `${REFUSED}the window closed` });
+    const unknown = new UnknownPostError({ message: "unknown" });
+    const validData = {
+      addComment: {
+        commentEdge: {
+          node: { fullDatabaseId: "42", body: text, author: { login: "plan-agent" } },
+        },
+      },
+    };
+    const runWith = (payload: Record<string, unknown>) => {
+      let calls = 0;
+      const processes = Layer.succeed(
+        PlanProcess,
+        PlanProcess.of({
+          run: () => {
+            calls += 1;
+            return Effect.succeed({ status: 1, stdout: "", stderr: "fail", error: undefined });
+          },
+          runAsync: () => Effect.die(new Error("unused")),
+          runTimed: () => Effect.die(new Error("unused")),
+          runStartingBy: () => {
+            calls += 1;
+            return Effect.succeed({
+              status: 0,
+              stdout: JSON.stringify(payload),
+              stderr: "",
+              error: undefined,
+            });
+          },
+          setDeadline: () => Effect.void,
+          setWindow: () => Effect.void,
+          windowClosed: () => Effect.succeed(false),
+        }),
+      );
+      return Effect.runPromise(
+        Effect.result(
+          postRoundComment(REFUSED, pinned, read, 7, text, WINDOW, expired, unknown).pipe(
+            Effect.provide(Layer.merge(processes, PlanRepository.layer)),
+          ),
+        ),
+      ).then((outcome) => ({ outcome, calls }));
+    };
+
+    const accepted = await runWith({ data: validData, errors: [] });
+    expect(accepted.outcome._tag).toBe("Success");
+    if (accepted.outcome._tag === "Success") expect(accepted.outcome.success).toBe("42");
+    expect(accepted.calls).toBe(1);
+
+    for (const errors of [[{ message: "partial" }], "bad", null, { message: "bad" }]) {
+      const rejected = await runWith({ data: validData, errors });
+      expect(rejected.outcome._tag).toBe("Failure");
+      if (rejected.outcome._tag === "Failure") expect(rejected.outcome.failure).toBe(unknown);
+      expect(rejected.calls).toBeGreaterThan(1);
+    }
+  });
+
+  it(
+    "clears the publication window when roundComment exits early inside publicationStateMismatch",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { base, head } = codeCandidate(
+        context,
+        { "src/parser.ts": "one\n" },
+        { "src/parser.ts": "two\n" },
+      );
+      const instructions = baseInstructions(context, number, 1, {
+        MANIFEST: "AGENTS.md\n",
+        "AGENTS.md": "# Rules\n",
+      });
+      const inputsResult = reviewInputs(
+        context,
+        number,
+        "code",
+        1,
+        "--head",
+        head,
+        "--base",
+        base,
+        "--instructions",
+        instructions,
+      );
+      const folder = inputsFolder(inputsResult);
+      const blockDir = mkdtempSync(join(tmpdir(), "plan-round-block-"));
+      onTestFinished(() => rmSync(blockDir, { recursive: true, force: true }));
+      const blockFile = join(blockDir, "code-block.md");
+      writeFileSync(blockFile, CODE_BLOCK);
+      vi.stubEnv("PATH", context.env["PATH"] ?? "");
+      vi.stubEnv("GH_STUB_STATE", context.env["GH_STUB_STATE"] ?? "");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+
+      const windowCalls: Array<PublicationWindow | undefined> = [];
+      let activeWindow: PublicationWindow | undefined;
+      const liveProcess = PlanProcess.layer;
+      const wrappedProcess = Layer.effect(
+        PlanProcess,
+        Effect.gen(function* () {
+          const inner = yield* PlanProcess;
+          const withRepo = (options?: Parameters<typeof inner.run>[2]) => ({
+            ...options,
+            cwd: options?.cwd ?? context.scratch,
+            env: { ...context.env, ...options?.env },
+          });
+          return PlanProcess.of({
+            ...inner,
+            setWindow: (window) =>
+              Effect.tap(inner.setWindow(window), () =>
+                Effect.sync(() => {
+                  windowCalls.push(window);
+                  activeWindow = window;
+                }),
+              ),
+            run: (command, args, options) => {
+              if (activeWindow !== undefined && command === "git" && args.includes("status"))
+                return Effect.succeed({
+                  status: 0,
+                  stdout: " M src/parser.ts\0",
+                  stderr: "",
+                  error: undefined,
+                });
+              return inner.run(command, args, withRepo(options));
+            },
+            runAsync: (command, args, options) => inner.runAsync(command, args, withRepo(options)),
+            runTimed: (command, args, options) => inner.runTimed(command, args, withRepo(options)),
+            runStartingBy: (window, command, args, options) =>
+              inner.runStartingBy(window, command, args, withRepo(options)),
+          });
+        }),
+      ).pipe(Layer.provide(liveProcess));
+      const wrappedFiles = Layer.succeed(
+        PlanFiles,
+        PlanFiles.of({
+          ...PlanFiles.direct,
+          linkTarget: (target) => {
+            const key = Buffer.isBuffer(target) ? target.toString("latin1") : target;
+            if (key.endsWith("/self/cwd"))
+              return Effect.succeed(Buffer.from(context.scratch, "latin1"));
+            return PlanFiles.direct.linkTarget(target);
+          },
+        }),
+      );
+      const layer = Layer.mergeAll(
+        wrappedProcess,
+        wrappedFiles,
+        PlanWaits.layer,
+        PlanRepository.layer,
+      );
+      const error = await Effect.runPromise(
+        withProcessScope(
+          runRoundComment([
+            String(number),
+            "--repo",
+            REVIEW_TARGET,
+            "--kind",
+            "code",
+            "--round",
+            "1",
+            "--inputs",
+            folder,
+            "--block",
+            blockFile,
+            "--instructions",
+            instructions,
+          ]),
+        ).pipe(
+          Effect.flip,
+          Effect.provide(layer),
+          Effect.provideService(PlanOutput, {
+            writeOut: () => {},
+            writeError: () => {},
+          }),
+        ),
+      );
+      expect(error.message).toBe(CLEAN);
+      expect(windowCalls).toHaveLength(2);
+      expect(windowCalls[0]).toBeDefined();
+      expect(windowCalls[1]).toBeUndefined();
     },
     SPAWN_TIMEOUT_MS,
   );

@@ -12,7 +12,12 @@ import { Clock, Context, Duration, Effect, FileSystem, Layer } from "effect";
 import { errnoCode } from "../runtime/errorText";
 import { nodeError } from "../runtime/fileText";
 import { engineHome } from "../runtime/home";
+import { rawPlatform } from "../runtime/os";
 import { createScratchDir, scratchRoot } from "../scratch/scratch";
+import {
+  dispatchCosts as readDispatchCosts,
+  type DispatchCost,
+} from "../telemetry/reviewTelemetry";
 import { FileError, fileOperation } from "../fileOperation";
 import type { GitObjectFormat } from "./core";
 import { LateStartError, SpawnError, type RepositoryInfo } from "./types";
@@ -515,7 +520,7 @@ const unlessOtherKind = <A>(
 
 const REGULAR_FILE_FLAGS =
   fs.constants.O_RDONLY |
-  (process.platform === "win32" ? 0 : fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  (rawPlatform() === "win32" ? 0 : fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
 
 function folderIdentity(path: FilePath): string | undefined {
   const stats = fs.lstatSync(path, { bigint: true });
@@ -570,7 +575,7 @@ function fileBlobIdSync(path: FilePath, format: GitObjectFormat): string | undef
 function readBoundedSync(path: FilePath, limit: number): BoundedFileRead {
   let fd: number | undefined;
   try {
-    const nonBlocking = process.platform === "win32" ? 0 : fs.constants.O_NONBLOCK;
+    const nonBlocking = rawPlatform() === "win32" ? 0 : fs.constants.O_NONBLOCK;
     fd = fs.openSync(path, fs.constants.O_RDONLY | nonBlocking);
     const stats = fs.fstatSync(fd);
     if (!stats.isFile()) return { kind: "not-file" };
@@ -684,6 +689,10 @@ export class PlanFiles extends Context.Service<
 
     readonly scratchFolder: (label: string) => Effect.Effect<string, FileError>;
 
+    readonly dispatchCosts: (
+      repository: string,
+    ) => Effect.Effect<ReadonlyArray<DispatchCost>, FileError>;
+
     readonly makeTempDir: (prefix: string) => Effect.Effect<string, FileError>;
 
     readonly removeEmptyDir: (path: FilePath) => Effect.Effect<void, FileError>;
@@ -721,6 +730,8 @@ export class PlanFiles extends Context.Service<
     ...corePlanFiles,
     scratchFolder: () =>
       Effect.fail(new FileError({ message: "scratchFolder requires FileSystem" })),
+    dispatchCosts: () =>
+      Effect.fail(new FileError({ message: "dispatchCosts requires FileSystem" })),
   });
 
   static readonly layer = Layer.effect(
@@ -739,6 +750,12 @@ export class PlanFiles extends Context.Service<
                 code: errnoCode(error._tag === "ScratchOperationFailed" ? error.cause : cause),
               });
             }),
+          ),
+
+        dispatchCosts: (repository) =>
+          readDispatchCosts(engineHome(), repository).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.mapError((error) => new FileError({ message: error.message })),
           ),
       }),
     ),

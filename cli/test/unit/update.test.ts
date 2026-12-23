@@ -22,7 +22,7 @@ import {
 } from "../../src/runtime/exec";
 import { hostOs } from "../../src/runtime/os";
 import * as os from "../../src/runtime/os";
-import type { Ctx } from "../../src/engine/index";
+import type { Ctx } from "../../src/engine/native";
 import {
   EngineContext,
   type BunBootstrapFailure,

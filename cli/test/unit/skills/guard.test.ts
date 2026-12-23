@@ -1,10 +1,14 @@
+import { Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { FileError } from "../../../src/fileOperation";
+import { SkillFiles } from "../../../src/skills/files";
 import {
   frontFindings,
   frontFindingsOf,
   slopFindings,
   slopFindingsOf,
+  walkSkillFiles,
 } from "../../../src/skills/guard";
 import { parseSkill, scoreSkill, scoreSkillOf } from "../../../src/skills/rubric";
 
@@ -786,5 +790,54 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard rules", { timeout: SPAWN_TI
       },
     ]);
     expect(scoreSkill(singleSlop, now)).toBe(BASE_POINTS - 1);
+  });
+
+  it("walkSkillFiles propagates permission and IO FileErrors while treating ENOENT as empty", async () => {
+    const makeLayer = (
+      readFolder: (
+        folder: string,
+      ) => Effect.Effect<
+        ReadonlyArray<{ readonly name: string; readonly isDirectory: boolean }>,
+        FileError
+      >,
+    ) =>
+      Layer.succeed(
+        SkillFiles,
+        SkillFiles.of({
+          exists: () => Effect.succeed(true),
+          isDirectory: () => Effect.succeed(true),
+          readFolder,
+          readFile: () => Effect.succeed(""),
+          workingFolder: Effect.succeed("/tmp"),
+        }),
+      );
+
+    for (const code of ["EACCES", "EIO"] as const) {
+      const exit = await Effect.runPromiseExit(
+        walkSkillFiles("skills").pipe(
+          Effect.provide(
+            makeLayer((folder) =>
+              folder === "skills"
+                ? Effect.succeed([{ name: "locked", isDirectory: true }])
+                : Effect.fail(new FileError({ message: `${code}: failed '${folder}'`, code })),
+            ),
+          ),
+        ),
+      );
+      expect(Exit.isFailure(exit) && exit.cause.reasons[0]).toMatchObject({
+        error: { _tag: "FileError", code },
+      });
+    }
+
+    const missing = await Effect.runPromise(
+      walkSkillFiles("skills").pipe(
+        Effect.provide(
+          makeLayer(() =>
+            Effect.fail(new FileError({ message: "ENOENT: missing 'skills'", code: "ENOENT" })),
+          ),
+        ),
+      ),
+    );
+    expect(missing).toEqual([]);
   });
 });

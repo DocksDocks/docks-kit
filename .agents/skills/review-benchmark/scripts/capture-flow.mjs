@@ -52,7 +52,7 @@ export const hasDotPart = (target) => target.split('/').some((part) => part === 
  * - `unsearchable`: the lstat of the next part failed with EACCES, so this user cannot search `part`, the part above.
  * - `failed`: the lstat of `part` failed with another error, such as ENAMETOOLONG; `error` is its message.
  * The parts are read from `/` down, so no lookup passes a part that is not yet checked, such as a symbolic link loop.
- * The rule of untrustedParent of cli/src/engine-native/scratch.ts.
+ * The rule of untrustedParent of cli/src/scratch/scratch.ts.
  */
 export function untrustedPart(parts, { missingOk = false, lstat = fs.lstatSync } = {}) {
   const uid = process.getuid();
@@ -144,13 +144,12 @@ export function createStop() {
 }
 
 /**
- * the number of the signal of `stop` when a stop came first. A stop recorded before the final check ends the sequence
- * before the next step: during a redaction (it closes the control input of the redaction and waits for its end),
- * during the read of a redacted copy, or in the turn after the last validation. A stop recorded after the final check
- * does not stop the publication.
- * - `redact(name)` starts the redaction of one transcript and gives `{ done, closeControl }`: `done` resolves when the
- *   redaction ends and rejects when it fails, and `closeControl()` ends its control input.
- * - `readCopy(name)` gives the text of the redacted copy, and `validate(name, text)` throws on a problem of it.
+ * Returns 0 after publishing, or 128 plus `stop`'s signal number if a stop came first. A stop before the final check
+ * ends the sequence before the next step: during redaction (closing control input and waiting for it), during copy
+ * read, or in the turn after the last validation. A stop after the final check does not stop publication.
+ * - `redact(name)` starts one transcript's redaction and gives `{ done, closeControl }`: `done` resolves on end and
+ *   rejects on failure; `closeControl()` closes control input.
+ * - `readCopy(name)` gives the redacted copy text; `validate(name, text)` throws on a problem.
  * - `publish(names)` writes the checked copies to the out folder.
  */
 export async function finishCapture({ names, redact, readCopy, validate, publish, stop }) {

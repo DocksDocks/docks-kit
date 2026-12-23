@@ -517,3 +517,77 @@ it("scans deeply nested binary expressions without overflowing the stack", () =>
     findings: [{ line: 1, column: 26_009, form: "unconditional skip" }],
   });
 });
+
+it("catches chained Jasmine global calls while ignoring non-calls and shadowed locals", () => {
+  const table: ReadonlyArray<readonly [Row, Expected]> = [
+    [{ lines: ['fit.each([1])("a", f);'] }, found(1, 1, "unsupported test API: global fit")],
+    [{ lines: ['xit.each([1])("a", f);'] }, found(1, 1, "unsupported test API: global xit")],
+    [
+      { lines: ['fdescribe.each([1])("g", f);'] },
+      found(1, 1, "unsupported test API: global fdescribe"),
+    ],
+    [
+      { lines: ['xdescribe.each([1])("g", f);'] },
+      found(1, 1, "unsupported test API: global xdescribe"),
+    ],
+    [
+      { lines: ['globalThis.fit.each([1])("a", f);'] },
+      found(1, 1, "unsupported test API: global fit"),
+    ],
+    [{ lines: ["const len = fit.length;"] }, NONE],
+    [{ lines: ["const ref = globalThis.fit;"] }, NONE],
+    [{ lines: ['const fit = { each: () => () => {} }; fit.each([1])("a", f);'] }, NONE],
+  ];
+  expect(scanWritten(table)).toEqual(expectedRows(table));
+});
+
+it("does not emit false modifier option findings for override or condition calls", () => {
+  const table: ReadonlyArray<readonly [Row, Expected]> = [
+    [{ lines: ["test.override({ ...base });"] }, NONE],
+    [{ lines: ["test.override({ skip: () => 1 });"] }, NONE],
+    [{ lines: ['test.skipIf({ ...cfg })("a", f);'] }, NONE],
+    [{ lines: ['test.skipIf({ skip: true })("a", f);'] }, found(3, 1, "unconditional skip")],
+  ];
+  expect(scanRows(table.map(([row]) => row))).toEqual(expectedRows(table));
+});
+
+it("evaluates __proto__ keys in literal object expressions without invoking Object.prototype setters", () => {
+  const rootProto: object = Object.getPrototypeOf({});
+  const protoDescriptor = Object.getOwnPropertyDescriptor(rootProto, "__proto__");
+  if (protoDescriptor === undefined) {
+    throw new Error("Object.prototype.__proto__ descriptor missing");
+  }
+  const table: ReadonlyArray<readonly [Row, Expected]> = [
+    [
+      { lines: ["expect({ __proto__: { polluted: true } }).toEqual({});"] },
+      found(3, 1, "literal-only assertion"),
+    ],
+    [
+      { lines: ["expect({ __proto__: null }).toEqual({});"] },
+      found(3, 1, "literal-only assertion"),
+    ],
+    [{ lines: ['test.skipIf({ __proto__: null })("a", f);'] }, found(3, 1, "unconditional skip")],
+  ];
+  let protoSets = 0;
+  Object.defineProperty(rootProto, "__proto__", {
+    ...protoDescriptor,
+    set(this: unknown, value: unknown) {
+      protoSets += 1;
+      if (
+        typeof this === "object" &&
+        this !== null &&
+        (value === null || typeof value === "object")
+      ) {
+        Reflect.setPrototypeOf(this, value);
+      }
+    },
+  });
+  let scanned: ReturnType<typeof scanRows>;
+  try {
+    scanned = scanRows(table.map(([row]) => row));
+  } finally {
+    Object.defineProperty(rootProto, "__proto__", protoDescriptor);
+  }
+  expect(protoSets).toBe(0);
+  expect(scanned).toEqual(expectedRows(table));
+});

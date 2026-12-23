@@ -129,28 +129,30 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill file errors", { timeout: SPAWN_TI
   });
 });
 
-// The guard walk catches a read error and skips that folder (the script's findSkillFiles).
 describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard walk", { timeout: SPAWN_TIMEOUT_MS }, () => {
-  it.skipIf(IS_ROOT)("skips an unreadable folder below the root", () => {
+  it.skipIf(IS_ROOT)("fails on an unreadable folder below the root", () => {
     const fx = fixture({
       git: false,
       files: { "skills/probe/SKILL.md": CLEAN, "skills/locked/inner/SKILL.md": CLEAN },
       modes: { "skills/locked": 0 },
     });
-    expectRun(run("guard", ["skills"], fx), 0, [...CLEAN_LINES, passed(1, 0)]);
+    expectFileError(
+      run("guard", ["skills"], fx),
+      [],
+      "EACCES: permission denied, scandir 'skills/locked'",
+    );
   });
 
-  it.skipIf(IS_ROOT)("an unreadable root holds no skill", () => {
+  it.skipIf(IS_ROOT)("fails on an unreadable root", () => {
     const fx = fixture({
       git: false,
       files: { "skills/probe/SKILL.md": CLEAN },
       modes: { skills: 0 },
     });
-    expectRun(
+    expectFileError(
       run("guard", ["skills"], fx),
-      1,
-      [failed(1, 0, 0)],
-      "FAIL: no SKILL.md found under skills\n",
+      [],
+      "EACCES: permission denied, scandir 'skills'",
     );
   });
 });

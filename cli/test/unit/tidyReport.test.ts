@@ -20,6 +20,7 @@ import { planTidy } from "../../src/tidy/plan";
 import { defaultTidyHost } from "../../src/tidy/processes";
 import { buildTidyReport, type TidyReportSection } from "../../src/tidy/report";
 import { measureTempDirectorySizes } from "../../src/tidy/report/shared";
+import { memorySection } from "../../src/tidy/report/system";
 import {
   createTidyCache,
   type DockerAccess,
@@ -660,5 +661,47 @@ describe("measureTempDirectorySizes", () => {
     );
 
     expect(failure.message).toBe("du is not on PATH");
+  });
+
+  it.runIf(LINUX)("skips df in memorySection when no candidate mount points exist", async () => {
+    const runCalls: Array<ReadonlyArray<string>> = [];
+    const host: TidyHost = {
+      ...stubHost([]),
+      run: (command, args) => {
+        runCalls.push([command, ...args]);
+        return Effect.succeed({ code: 0, stdout: "", stderr: "", missing: false });
+      },
+    };
+    const lines = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        return yield* memorySection([], host).pipe(
+          Effect.provideService(
+            FileSystem.FileSystem,
+            FileSystem.FileSystem.of({
+              ...fs,
+              readFileString: (path) =>
+                path === "/proc/meminfo"
+                  ? Effect.succeed("SwapTotal:      1024 kB\nSwapFree:        256 kB\n")
+                  : fs.readFileString(path),
+              lstat: (path) =>
+                path === "/tmp" || path === "/dev/shm"
+                  ? Effect.fail(
+                      systemError({
+                        _tag: "NotFound",
+                        module: "FileSystem",
+                        method: "lstat",
+                        pathOrDescriptor: path,
+                        cause: Object.assign(new Error("ENOENT"), { code: "ENOENT" }),
+                      }),
+                    )
+                  : fs.lstat(path),
+            }),
+          ),
+        );
+      }).pipe(Effect.provide(BunServices.layer)),
+    );
+    expect(runCalls).toEqual([]);
+    expect(lines).toEqual(["swap: 0.8 MB used of 1.0 MB"]);
   });
 });

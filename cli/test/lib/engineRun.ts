@@ -5,7 +5,7 @@
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
 
-import { runEngineNative, type EngineOperation } from "../../src/engine/index";
+import { runEngineNative, type EngineOperation } from "../../src/engine/native";
 import { HostProcess } from "../../src/runtime/exec";
 import type { EngineServices } from "../../src/engine/services";
 import { engineServicesLayer } from "../../src/services";
