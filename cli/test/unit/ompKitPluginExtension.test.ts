@@ -265,6 +265,24 @@ describe("splitShellSegments", () => {
       { words: ["echo", "done"], background: false },
     ]);
   });
+
+  it("ignores quoted << and arithmetic << while parsing unquoted heredoc command substitutions", () => {
+    expect(splitShellSegments("grep -rn '<<' src\nrm -f /home/docks/*")).toEqual([
+      { words: ["grep", "-rn", "<<", "src"], background: false },
+      { words: ["rm", "-f", "/home/docks/*"], background: false },
+    ]);
+    expect(splitShellSegments("(( x = 1 << 2 ))\nrm -f /home/docks/*")).toEqual([
+      { words: ["x", "=", "1", "<<", "2"], background: false },
+      { words: ["rm", "-f", "/home/docks/*"], background: false },
+    ]);
+    expect(splitShellSegments("cat <<EOF\n$(git restore .)\nEOF")).toEqual([
+      { words: ["cat", "<<EOF"], background: false },
+      { words: ["git", "restore", "."], background: false },
+    ]);
+    expect(splitShellSegments("cat <<'EOF'\n$(git restore .)\nEOF")).toEqual([
+      { words: ["cat", "<<EOF"], background: false },
+    ]);
+  });
   it("excludes && and redirections from TRIGGER while matching every background command", () => {
     const nonTriggering = [
       "git status && git diff",

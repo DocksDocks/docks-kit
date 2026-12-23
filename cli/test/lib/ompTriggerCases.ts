@@ -434,8 +434,12 @@ export const CASES: Record<TriggerRuleName, RuleCases> = {
       "DOCKER_HOST=unix:///var/run/docker.sock docker rm c",
       "kubectl --context staging delete pod api",
       "kubectl delete -n staging pod x",
+      "kubectl get pod cleanup",
+      "AWS_PROFILE=dev aws s3 rm",
+      "AWS_PROFILE=dev aws s3 rm s3://bucket/key",
       "wrangler delete --env preview",
       'psql -h localhost -c "DROP TABLE tmp"',
+      'psql postgres://[::1]/app -c "DROP TABLE tmp"',
     ],
     correctCalls: [
       {

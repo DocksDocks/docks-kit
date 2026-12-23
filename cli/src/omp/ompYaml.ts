@@ -106,9 +106,23 @@ function bashPatternKey(approval: string, match: string): string {
   return `${approval.trim().toLowerCase()}\u0000${match.trim().replace(/\s+/gu, " ")}`;
 }
 
-const RETIRED_BASH_PATTERN_KEYS: ReadonlySet<string> = new Set(
-  OMP_RETIRED_BASH_PATTERNS.map((rule) => bashPatternKey(rule.approval, rule.match)),
+const RETIRED_BASH_PATTERNS: ReadonlySet<string> = new Set(
+  OMP_RETIRED_BASH_PATTERNS.filter((rule) => rule.approval === "deny").map((rule) => rule.match),
 );
+
+function isExactRetiredBashPattern(node: unknown): boolean {
+  if (!isMap(node) || node.items.length !== 2) return false;
+  let match: string | undefined;
+  let approval: string | undefined;
+  for (const pair of node.items) {
+    const key = stringKey(pair.key);
+    const value = isScalar(pair.value) ? pair.value.value : pair.value;
+    if (key === "match" && typeof value === "string") match = value;
+    else if (key === "approval" && typeof value === "string") approval = value;
+    else return false;
+  }
+  return approval === "deny" && match !== undefined && RETIRED_BASH_PATTERNS.has(match);
+}
 
 function bashPatternInfo(
   node: unknown,
@@ -144,8 +158,9 @@ const mergeBashPatterns: MergeSequence = (path, sotSeq, deployedSeq) => {
     kit[approval === "deny" || approval === "prompt" ? approval : "allow"].push(item);
   }
   for (const item of deployedSeq.items) {
+    if (isExactRetiredBashPattern(item)) continue;
     const info = bashPatternInfo(item);
-    if (info !== undefined && (kitKeys.has(info.key) || RETIRED_BASH_PATTERN_KEYS.has(info.key))) {
+    if (info !== undefined && kitKeys.has(info.key)) {
       continue;
     }
     const approval = info?.approval;

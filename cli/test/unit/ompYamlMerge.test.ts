@@ -342,4 +342,59 @@ describe("omp YAML merge", () => {
     expect(patterns).toContainEqual({ match: "user-guard *", approval: "deny" });
     expect(patterns).toContainEqual({ match: "user-check *", approval: "prompt" });
   });
+
+  it("keeps deployed bash patterns with extra whitespace or extra mapping keys instead of treating them as retired", () => {
+    const sot = read(join(REPO_DIR, "SoT", ".omp"), "config.yml");
+    const deployed = [
+      "bash:",
+      "  patterns:",
+      '    - { match: "*git  push *$*", approval: deny }',
+      '    - { match: "rm *-*f* /*", approval: deny, env: { FOO: "1" } }',
+      '    - { match: "*git push *$*", approval: prompt }',
+      '    - { match: "rm *-*f* /*", approval: deny }',
+      "",
+    ].join("\n");
+
+    const merged: unknown = parse(mergeConfig(sot, deployed));
+    if (!Predicate.isObject(merged) || !Predicate.isObject(merged["bash"])) {
+      throw new Error("Expected bash config");
+    }
+    const rawPatterns = merged["bash"]["patterns"];
+    if (!Array.isArray(rawPatterns)) throw new Error("Expected bash.patterns array");
+    expect(
+      rawPatterns.some(
+        (entry: unknown) =>
+          Predicate.isObject(entry) &&
+          entry["match"] === "*git  push *$*" &&
+          entry["approval"] === "deny",
+      ),
+    ).toBe(true);
+    expect(
+      rawPatterns.some(
+        (entry: unknown) =>
+          Predicate.isObject(entry) &&
+          entry["match"] === "rm *-*f* /*" &&
+          entry["approval"] === "deny" &&
+          Predicate.isObject(entry["env"]) &&
+          entry["env"]["FOO"] === "1",
+      ),
+    ).toBe(true);
+    expect(
+      rawPatterns.some(
+        (entry: unknown) =>
+          Predicate.isObject(entry) &&
+          entry["match"] === "*git push *$*" &&
+          entry["approval"] === "prompt",
+      ),
+    ).toBe(true);
+    expect(
+      rawPatterns.some(
+        (entry: unknown) =>
+          Predicate.isObject(entry) &&
+          Object.keys(entry).length === 2 &&
+          entry["match"] === "rm *-*f* /*" &&
+          entry["approval"] === "deny",
+      ),
+    ).toBe(false);
+  });
 });

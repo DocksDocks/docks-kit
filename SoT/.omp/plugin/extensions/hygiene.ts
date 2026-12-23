@@ -274,6 +274,31 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
    */
   let sweepError: string | undefined;
   let cliNotice: Promise<string | undefined> | undefined;
+  let pendingAskCommand: string | undefined;
+  let approvedAskCommand: string | undefined;
+
+  const applyGuardBlock = (
+    blocked:
+      | { readonly block: true; readonly reason: string; readonly tier: "hard" | "ask" }
+      | undefined,
+    toolName: string,
+    rawText: string,
+    isSubagent: boolean,
+  ): { block: true; reason: string } | undefined => {
+    if (blocked === undefined) return undefined;
+    if (isSubagent || blocked.tier === "hard") {
+      return { block: true, reason: blocked.reason };
+    }
+    const key = `${toolName}\u0000${rawText.trim()}`;
+    if (approvedAskCommand === key) {
+      approvedAskCommand = undefined;
+      pendingAskCommand = undefined;
+      return undefined;
+    }
+    approvedAskCommand = undefined;
+    pendingAskCommand = key;
+    return { block: true, reason: blocked.reason };
+  };
 
   pi.registerTool({
     name: "scratch_new",
@@ -345,7 +370,12 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
         const command = event.input?.["command"];
         if (typeof command === "string") {
           const segments = scopedSegments(command, ROOT_SCOPE);
-          const blocked = guardBashSegments(segments, ctx.cwd, homedir(), process.env, isSubagent);
+          const blocked = applyGuardBlock(
+            guardBashSegments(segments, ctx.cwd, homedir(), process.env, isSubagent),
+            "bash",
+            command,
+            isSubagent,
+          );
           if (blocked !== undefined) return blocked;
           if (event.toolCallId !== undefined) {
             setBounded(parsedSegmentsCache, event.toolCallId, segments, MAX_PARSED_SEGMENTS);
@@ -363,7 +393,12 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
       if (event.toolName === "eval") {
         const code = event.input?.["code"];
         if (typeof code === "string") {
-          const blocked = guardEvalCode(code, ctx.cwd, homedir(), process.env, isSubagent);
+          const blocked = applyGuardBlock(
+            guardEvalCode(code, ctx.cwd, homedir(), process.env, isSubagent),
+            "eval",
+            code,
+            isSubagent,
+          );
           if (blocked !== undefined) return blocked;
         }
         return undefined;
@@ -378,6 +413,15 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
   });
 
   pi.on("tool_result", async (event, ctx) => {
+    if (
+      ctx.agent?.kind !== "sub" &&
+      event.toolName === "ask" &&
+      !Object.is(event.isError, true) &&
+      pendingAskCommand !== undefined
+    ) {
+      approvedAskCommand = pendingAskCommand;
+      pendingAskCommand = undefined;
+    }
     let lines: Array<string>;
     try {
       lines = await resourceLines(event, ctx);
@@ -400,6 +444,8 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
   });
 
   pi.on("session_stop", async (event) => {
+    pendingAskCommand = undefined;
+    approvedAskCommand = undefined;
     try {
       if (Object.is(event.stop_hook_active, true)) return undefined;
       if (pendingLedger.size === 0) return undefined;

@@ -118,8 +118,19 @@ describe("guardBashCommand catastrophic blocks", () => {
     "rm -f /tmp/../home/docks/*",
     "rm -f /../*",
     "rm -f /etc/*",
+    "rm -f /usr/local/bin/*",
+    "rm -f /etc/ssl/certs/*",
+    "rm -f /tmp/../usr/local/bin/*",
     "rm -f /tmp/*",
     "rm -f /var/tmp/*",
+    "grep -rn '<<' src\nrm -f /home/docks/*",
+    "echo '<<'\nrm -f /etc/*",
+    "grep '<<EOF' a\nrm -f /home/docks/*",
+    "(( x = 1 << 2 ))\nrm -f /home/docks/*",
+    "cat <<EOF\n$(rm -f /home/docks/*)\nEOF",
+    "cat <<EOF\n$(git restore .)\nEOF",
+    "trap 'git restore .' EXIT",
+    "function f { git restore .; }; f",
     "rm ~/notes.txt",
     'rm "$HOME/notes.txt"',
     "unlink ~",
@@ -198,6 +209,9 @@ describe("guardBashCommand catastrophic blocks", () => {
     "git push --force-with-lease origin refs/heads/*:refs/heads/*",
     "git push --prune origin refs/heads/*",
     "git push --prune --all origin",
+    'git push --delete origin "$branch"',
+    'git push origin :"$branch"',
+    'git push --prune origin "$branch"',
     "F=--force; git push $F origin main",
     "b=+main; git push origin $b",
     "git push $F origin feat/x",
@@ -277,6 +291,7 @@ describe("guardBashCommand catastrophic blocks", () => {
     "docker -Hssh://prod rm c",
     "docker --host ssh://dev@prod.example.com rm c",
     "docker-compose -H ssh://prod down",
+    "docker compose -H ssh://prod down",
     "podman-compose --host ssh://prod down",
     "docker --context prod volume rm v",
     "docker -c production rmi img",
@@ -297,23 +312,30 @@ describe("guardBashCommand catastrophic blocks", () => {
     "terraform apply -destroy",
     "railway down",
     "pulumi destroy",
+    "pulumi down",
     "aws s3 rb s3://prod-bucket",
     "aws ec2 stop-instances --instance-ids i-123",
     "aws ec2 terminate-instances --instance-ids i-123",
     "gcloud compute instances delete vm-1",
+    "gcloud compute instances stop x",
     "az group delete --name prod",
     "fly apps destroy my-app",
     "rclone purge prod:bucket",
+    "rclone --config /tmp/remote.conf purge prod:assets",
     "rclone sync ./dist prod:bucket",
     "rclone sync staging:a prod:a",
+    "rclone sync --transfers 4 staging:assets prod:assets",
     "gh repo delete org/repo",
     "gh release delete v1.0.0",
     "gh api -X DELETE repos/org/repo",
     "gh api --method=DELETE repos/org/repo",
     'psql -h prod.db.internal -c "DROP TABLE users"',
     'psql -hprod.db -c "DROP TABLE users"',
+    'psql -h prod.db -c" DROP TABLE tmp"',
+    'psql "service=prod" -c "DROP TABLE x"',
     "PGHOST=prod.db dropdb app",
     'MYSQL_HOST=prod.db mysql -e "DROP DATABASE app"',
+    'mysql -h prod.db -e" DROP TABLE tmp"',
     'psql "$DATABASE_URL" -c "DROP TABLE users"',
     'psql "host=prod.db dbname=x" -c "DROP TABLE users"',
     'psql postgres://dev@prod.db/app -c "DROP TABLE users"',
@@ -362,6 +384,7 @@ describe("guardBashCommand autonomy unlocks", () => {
     "git branch -df feat/old",
     "git config --get core.hooksPath",
     "git config --get core.hooksPath ^foo",
+    "git config --type path core.hooksPath",
     "git config get core.hooksPath",
     "git config core.hooksPath",
     "git commit -uno -m x",
@@ -428,6 +451,8 @@ describe("guardBashCommand autonomy unlocks", () => {
     "redis-cli -h 127.0.0.1 FLUSHALL",
     "gh run delete 12345",
     "gh cache delete 67890",
+    "gh search code delete",
+    "gh issue list --search delete",
     "gh pr create --draft",
     "gh api repos/org/repo",
     "gh api repos/org/repo -- -X DELETE",
@@ -440,11 +465,17 @@ describe("guardBashCommand autonomy unlocks", () => {
     "helm uninstall app --namespace preview-pr-4",
     "wrangler delete --env dev",
     "fly apps destroy --app my-app-staging",
+    "fly logs -a delete-service",
     "supabase branches delete dev",
     "neonctl branches delete preview-1",
     "pscale branch delete mydb test",
     "aws s3 rb s3://my-app-staging-bucket",
+    "aws lambda invoke --function-name delete-user o.json",
     "AWS_PROFILE=dev aws s3 rm s3://bucket/key",
+    "cat <<'EOF'\n$(rm -f /home/docks/*)\nEOF",
+    'cat <<"EOF"\n$(git restore .)\nEOF',
+    "cat <<\\EOF\n$(git restore .)\nEOF",
+    "(( x = 1 << 2 ))\necho done",
     "gcloud compute instances delete vm-1 --project my-dev-proj",
     "terraform destroy -var env=staging",
     "pulumi destroy --stack dev",
@@ -492,6 +523,7 @@ describe("guardEvalCode", () => {
     "await sh`git reset --hard`",
     'sh("git worktree add ../bad")',
     'subprocess.run(["git", "reset", "--hard"])',
+    'from subprocess import run; run("git restore .", shell=True)',
     'subprocess.Popen("rm -rf /tmp/x", shell=True)',
     'os.system("git push -f origin main")',
     'os.popen("git clean -fdx")',
@@ -499,10 +531,13 @@ describe("guardEvalCode", () => {
     'Bun.spawn(["rm", "-rf", "/tmp/x"])',
     'Bun.spawnSync({ cmd: ["git", "reset", "--hard"] })',
     "await $`git reset --hard`",
+    "await Bun.$`git restore .`",
     'await tool.bash({ command: "git push -f origin main" })',
     "shutil.rmtree('/tmp/dir')",
     "os.removedirs('/tmp/a/b')",
     'fs.rmSync("/tmp/dir", { recursive: true })',
+    'fs.rm("x", opts, cb)',
+    'fs.rm("x", { recursive: true }, cb)',
     'fs.rmSync("d", {"recursive":true})',
     'fs.rmSync("d", { recursive })',
     'fs.rmSync("d", opts)',
@@ -528,6 +563,8 @@ describe("guardEvalCode", () => {
     'await Bun.file("/tmp/out.json").delete()',
     'fs.rmSync("/tmp/out.json")',
     'fs.rmSync("/tmp/out.json", { force: true })',
+    'fs.rm("x", cb)',
+    'fs.rm("x", () => {})',
     'push("git reset --hard")',
     'print("shutil.rmtree")',
     '// shutil.rmtree("/tmp/x")\nconsole.log("ok")',
@@ -549,6 +586,7 @@ describe("guardEvalCode", () => {
     expect(guardRes).toEqual({
       block: true,
       reason: "Command nesting exceeds guard parser limit.",
+      tier: "hard",
     });
 
     const { handlers } = await extensionRegistrations(join(EXTENSIONS_DIR, "hygiene.ts"));
@@ -562,9 +600,121 @@ describe("guardEvalCode", () => {
       reason: "Command nesting exceeds guard parser limit.",
     });
   });
+
+  it("assigns hard vs ask tiers and keeps hard precedence in compound commands", () => {
+    expect(checkBash("rm -rf /tmp/x")?.tier).toBe("hard");
+    expect(checkBash("git push -f origin main")?.tier).toBe("hard");
+    expect(checkBash("git config --unset core.hooksPath")?.tier).toBe("hard");
+    expect(checkBash("docker system prune")?.tier).toBe("hard");
+    expect(checkBash("git reset --hard")?.tier).toBe("ask");
+    expect(checkBash("git clean -fdx")?.tier).toBe("ask");
+    expect(checkBash("git checkout -- .")?.tier).toBe("ask");
+    expect(checkBash("git restore .")?.tier).toBe("ask");
+    expect(checkBash("git stash drop")?.tier).toBe("ask");
+    expect(checkBash("git rm -r dir")?.tier).toBe("ask");
+    expect(checkBash("git branch -D main")?.tier).toBe("ask");
+    expect(checkBash("kubectl delete pod web-1")?.tier).toBe("ask");
+    expect(checkBash("docker -H ssh://prod rm c")?.tier).toBe("ask");
+    expect(checkBash("git reset --hard && rm -rf /tmp/x")?.tier).toBe("hard");
+  });
 });
 
 describe("hygiene.ts tool_call integration, caching, and Docker stop batching", () => {
+  it("enforces main-session one-shot post-ask approval while keeping hard blocks and subagents locked", async () => {
+    const { handlers } = await extensionRegistrations(join(EXTENSIONS_DIR, "hygiene.ts"));
+    const toolCall = handlers.get("tool_call");
+    const toolResult = handlers.get("tool_result");
+    const sessionStop = handlers.get("session_stop");
+    expect(toolCall).toBeDefined();
+    expect(toolResult).toBeDefined();
+    expect(sessionStop).toBeDefined();
+
+    const first = await toolCall?.(
+      { toolName: "bash", toolCallId: "a1", input: { command: "git reset --hard" } },
+      { cwd: CWD },
+    );
+    expect(first).toEqual({ block: true, reason: "Do not run git reset --hard." });
+
+    const blindRetry = await toolCall?.(
+      { toolName: "bash", toolCallId: "a2", input: { command: "git reset --hard" } },
+      { cwd: CWD },
+    );
+    expect(blindRetry).toEqual({ block: true, reason: "Do not run git reset --hard." });
+
+    await toolResult?.(
+      { toolName: "ask", toolCallId: "ask-err", isError: true, content: [] },
+      { cwd: CWD },
+    );
+    const afterFailedAsk = await toolCall?.(
+      { toolName: "bash", toolCallId: "a3", input: { command: "git reset --hard" } },
+      { cwd: CWD },
+    );
+    expect(afterFailedAsk).toMatchObject({ block: true });
+
+    await toolResult?.(
+      { toolName: "ask", toolCallId: "ask-1", isError: false, content: [] },
+      { cwd: CWD },
+    );
+
+    const subagentAttempt = await toolCall?.(
+      { toolName: "bash", toolCallId: "sub-1", input: { command: "git reset --hard" } },
+      { cwd: CWD, agent: { kind: "sub" } },
+    );
+    expect(subagentAttempt).toMatchObject({ block: true });
+
+    const approvedOnce = await toolCall?.(
+      { toolName: "bash", toolCallId: "a4", input: { command: "git reset --hard" } },
+      { cwd: CWD },
+    );
+    expect(approvedOnce).toBeUndefined();
+
+    const secondRetry = await toolCall?.(
+      { toolName: "bash", toolCallId: "a5", input: { command: "git reset --hard" } },
+      { cwd: CWD },
+    );
+    expect(secondRetry).toMatchObject({ block: true });
+
+    await toolResult?.(
+      { toolName: "ask", toolCallId: "ask-2", isError: false, content: [] },
+      { cwd: CWD },
+    );
+    const differentAsk = await toolCall?.(
+      { toolName: "bash", toolCallId: "a6", input: { command: "git clean -fdx" } },
+      { cwd: CWD },
+    );
+    expect(differentAsk).toMatchObject({ block: true });
+    const invalidatedPrior = await toolCall?.(
+      { toolName: "bash", toolCallId: "a7", input: { command: "git reset --hard" } },
+      { cwd: CWD },
+    );
+    expect(invalidatedPrior).toMatchObject({ block: true });
+
+    await toolResult?.(
+      { toolName: "ask", toolCallId: "ask-3", isError: false, content: [] },
+      { cwd: CWD },
+    );
+    await sessionStop?.({}, { cwd: CWD });
+    const afterStop = await toolCall?.(
+      { toolName: "bash", toolCallId: "a8", input: { command: "git reset --hard" } },
+      { cwd: CWD },
+    );
+    expect(afterStop).toMatchObject({ block: true });
+
+    const hardFirst = await toolCall?.(
+      { toolName: "bash", toolCallId: "h1", input: { command: "rm -rf /tmp/x" } },
+      { cwd: CWD },
+    );
+    expect(hardFirst).toMatchObject({ block: true });
+    await toolResult?.(
+      { toolName: "ask", toolCallId: "ask-hard", isError: false, content: [] },
+      { cwd: CWD },
+    );
+    const hardAfterAsk = await toolCall?.(
+      { toolName: "bash", toolCallId: "h2", input: { command: "rm -rf /tmp/x" } },
+      { cwd: CWD },
+    );
+    expect(hardAfterAsk).toMatchObject({ block: true });
+  });
   it("blocks dangerous bash and eval calls through tool_call and allows valid ones", async () => {
     const { handlers } = await extensionRegistrations(join(EXTENSIONS_DIR, "hygiene.ts"));
     const toolCall = handlers.get("tool_call");

@@ -342,13 +342,21 @@ const DENSE_UNITS: Readonly<Record<string, ReadonlyArray<string>>> = {
   "remote-cleanup.md#0": [
     "kubectl x ",
     "kubectl get ",
+    "kubectl get pod ",
     "kubectl delete -n staging ",
     "wrangler delete --env preview ",
     "aws s3 ls ",
+    "AWS_PROFILE=dev aws ",
     "kubectl -x ",
     "rclone ls ",
   ],
-  "remote-cleanup.md#1": ["psql x ", "psql x; ", "redis-cli x ", "mysql -e drop "],
+  "remote-cleanup.md#1": [
+    "psql x ",
+    "psql x; ",
+    "psql postgres://[::1]/app ",
+    "redis-cli x ",
+    "mysql -e drop ",
+  ],
   "remote-cleanup.md#2": ["gh x ", "gh api ", "gh api -X ", "gh repo "],
   "remote-cleanup.md#3": [
     "docker x ",

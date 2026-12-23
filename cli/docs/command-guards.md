@@ -36,26 +36,44 @@ trigger rules apply to eval too.
 | `find ... -delete`, `find ... -exec rm` (also `-execdir`, `-ok`, `-okdir`), `xargs rm` | deny |
 | `git push` on feature branches (including `$branch`, `&&`, `--force-with-lease`) | run (parsed `hygiene.ts` guards block force pushes to `main`/`master` and bare `--force`/`-f`) |
 | `git worktree add` | `hygiene.ts` silently allows `<data>/agent-worktrees/<repo>/<name>` and blocks invalid locations |
-| `git clean`, `git reset --hard`, bulk `git checkout .` / `git restore .`, `git stash drop|clear`, hook skips | blocked by `hygiene.ts` `tool_call` and trigger rules |
+| `git clean`, `git reset --hard`, `git stash drop\|clear`, `git rm -r`, hook skips (`--no-verify`, `commit`/`am -n`, `core.hooksPath=...`) | blocked by `hygiene.ts` `tool_call` and `git-safety.md` trigger rule |
+| Bulk `git checkout -- .`, `git restore .`, `git config --unset core.hooksPath` | blocked by the parsed `hygiene.ts` `tool_call` guard |
 | `git rm -- <path>`, `git worktree remove -- <path>`, `gio trash` | run |
 | `docks-kit scratch remove <path>` | run; the command removes only a path inside the scratch root, the system temporary directory, `/tmp`, or `/var/tmp` (on Windows, only the first two) |
 | `trash <path>` (macOS) | allow |
 
-The `hygiene.ts` `tool_call` handler parses shell commands and blocks every
-force/mirror/prune/`+` push to `main` or `master`, bare `--force`/`-f` on any
-branch, hook skips (`--no-verify`, `git commit -n`, `git am -n`,
-`core.hooksPath` mutations), bulk discards, invalid `git worktree add` paths,
-global Docker/Podman prunes, and destructive remote production cleanups while
-allowing routine feature-branch pushes, `git branch -D <feature>`, local
-Docker/Podman cleanups, `sqlite3`, `gh run/cache delete`, and non-production
-remote targets.
+The `hygiene.ts` `tool_call` handler parses shell commands and `eval` code in
+two tiers:
+
+- **Hard blocks** stay blocked in every session even after `ask`: catastrophic
+  `rm`/`unlink`/`shred` (root, home, nested system-directory globs, recursive,
+  `--no-preserve-root`, `sudo rm`, `find -delete`/`-exec rm`, `xargs rm`,
+  `HOME=`), force/mirror/prune/`+`/delete pushes to `main` or `master`, bare
+  `--force`/`-f` without lease, hook skips (`--no-verify`, `git commit -n`,
+  `git am -n`, `core.hooksPath` mutations including `git config --unset core.hooksPath`),
+  invalid `git worktree add` paths, global Docker/Podman prunes, bulk recursive
+  `eval` deletion, and nesting-limit overflows.
+- **Ask-gated blocks** stay permanently blocked in subagents, and in the main
+  session stay blocked until an `ask` tool call succeeds immediately before
+  retrying that exact command once (a one-shot pass that clears on use, on
+  `session_stop`, or when another ask-gated command blocks): production remote
+  cleanups, remote production Docker/Podman operations, `git reset --hard`,
+  `git clean`, `git checkout -- .`, `git restore .`, `git stash drop`/`clear`,
+  `git rm -r`, and `git branch -D main`/`master`.
+
+Routine feature-branch pushes, `git branch -D <feature>`, local Docker/Podman
+cleanups, `sqlite3`, `gh run/cache delete`, and non-production remote targets
+run without blocking.
 
 ## Commands that skip the repository's hooks
 
 A git command can skip the hooks of the repository, for example with
-`--no-verify`, `git commit -n`, `git am -n`, or a `core.hooksPath` change.
-Both `hygiene.ts` `tool_call` and the `git-safety.md` trigger rule block each
-hook skip while allowing read-only `git config --get core.hooksPath`.
+`--no-verify`, `git commit -n`, `git am -n`, or a `core.hooksPath` change
+(including `git config --unset core.hooksPath`). The parsed `hygiene.ts`
+`tool_call` guard blocks every hook-skip form while allowing read-only queries
+such as `git config --get core.hooksPath` and `git config --type path core.hooksPath`.
+The `git-safety.md` trigger rule provides an additional streaming backstop for
+`--no-verify`, `commit`/`am -n`, and `core.hooksPath` assignments.
 
 ## How an agent removes files
 

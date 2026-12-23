@@ -141,6 +141,7 @@ export interface ScopedSegment extends ShellSegment {
 interface ShellToken {
   text: string;
   quoted: boolean;
+  firstQuotedAt: number;
   lastUnquoted: number;
 }
 
@@ -163,14 +164,21 @@ export function scopedSegments(
   command: string,
   rootScope: string,
   nestingDepth = 0,
+  inArithmetic = false,
 ): Array<ScopedSegment> {
   if (nestingDepth > MAX_NESTING_DEPTH) throw new ShellNestingLimitError();
   const segments: Array<ScopedSegment> = [];
   const nested: Array<ScopedSegment> = [];
   const ownSegments: Array<ScopedSegment> = [];
   const separators = new Set<Separator>();
-  const heredocs: Array<{ delimiter: string; strip: boolean; bodies: Array<string> }> = [];
+  const heredocs: Array<{
+    delimiter: string;
+    strip: boolean;
+    quoted: boolean;
+    bodies: Array<string>;
+  }> = [];
   const scopes = [rootScope];
+  const arithStack: Array<number> = inArithmetic ? [0] : [];
   let childScopes = 0;
   let words: Array<string> = [];
   let currentHeredocBodies: Array<string> = [];
@@ -181,21 +189,43 @@ export function scopedSegments(
 
   const currentScope = (): string => scopes.at(-1) ?? rootScope;
   const childScope = (): string => `${currentScope()}/${childScopes++}`;
-  const startToken = (): ShellToken => (token ??= { text: "", quoted: false, lastUnquoted: -1 });
+  const startToken = (): ShellToken =>
+    (token ??= { text: "", quoted: false, firstQuotedAt: -1, lastUnquoted: -1 });
+  const markQuoted = (current: ShellToken): void => {
+    if (!current.quoted) {
+      current.quoted = true;
+      current.firstQuotedAt = current.text.length;
+    }
+  };
   const finishWord = (): void => {
     if (token === undefined) return;
-    const word = token.text;
+    const { text: word, quoted, firstQuotedAt } = token;
     token = undefined;
     if (heredocOperator !== undefined) {
-      heredocs.push({ delimiter: word, strip: heredocOperator, bodies: currentHeredocBodies });
+      heredocs.push({
+        delimiter: word,
+        strip: heredocOperator,
+        quoted,
+        bodies: currentHeredocBodies,
+      });
       heredocOperator = undefined;
-    } else if (!word.includes("<<<")) {
-      const match = /^\d*<<(-?)(.*)$/.exec(word);
+    } else if (arithStack.length === 0) {
+      const match = /^(\d*<<)(-?)(.*)$/.exec(word);
       if (match !== null) {
-        const strip = match[1] === "-";
-        const delimiter = match[2] ?? "";
-        if (delimiter === "") heredocOperator = strip;
-        else heredocs.push({ delimiter, strip, bodies: currentHeredocBodies });
+        const baseOpLen = (match[1] ?? "").length;
+        const opUnquoted = firstQuotedAt === -1 || firstQuotedAt >= baseOpLen;
+        const isHereString =
+          match[2] === "" &&
+          (match[3] ?? "").startsWith("<") &&
+          (firstQuotedAt === -1 || firstQuotedAt > baseOpLen);
+        if (opUnquoted && !isHereString) {
+          const dashUnquoted =
+            match[2] === "-" && (firstQuotedAt === -1 || firstQuotedAt > baseOpLen);
+          const strip = dashUnquoted;
+          const delimiter = dashUnquoted ? (match[3] ?? "") : `${match[2] ?? ""}${match[3] ?? ""}`;
+          if (delimiter === "" && !quoted) heredocOperator = strip;
+          else heredocs.push({ delimiter, strip, quoted, bodies: currentHeredocBodies });
+        }
       }
     }
     words.push(word);
@@ -226,7 +256,7 @@ export function scopedSegments(
 
   const readAnsiCQuoted = (start: number): number => {
     const current = startToken();
-    current.quoted = true;
+    markQuoted(current);
     let index = start;
     while (index < command.length && command[index] !== "'") {
       const ch = command[index] ?? "";
@@ -301,13 +331,16 @@ export function scopedSegments(
     return index < command.length ? index + 1 : index;
   };
 
-  const readSubstitution = (start: number): number => {
-    if (nestingDepth + scopes.length > MAX_NESTING_DEPTH) throw new ShellNestingLimitError();
+  const findSubstitutionEnd = (
+    source: string,
+    start: number,
+  ): { readonly end: number; readonly isArith: boolean } => {
     let depth = 0;
     let openQuote: "'" | '"' | "$'" | undefined;
+    let droppedToOneAt = -1;
     let index = start + 1;
-    for (; index < command.length; index++) {
-      const char = command[index];
+    for (; index < source.length; index++) {
+      const char = source[index];
       if (openQuote !== undefined) {
         if (char === "\\" && (openQuote === '"' || openQuote === "$'")) index++;
         else if (
@@ -319,16 +352,33 @@ export function scopedSegments(
         continue;
       }
       if (char === "\\") index++;
-      else if (char === "$" && command[index + 1] === "'") {
+      else if (char === "$" && source[index + 1] === "'") {
         openQuote = "$'";
         index++;
       } else if (char === "'" || char === '"') openQuote = char;
       else if (char === "(") depth++;
-      else if (char === ")" && --depth === 0) break;
+      else if (char === ")") {
+        depth--;
+        if (depth === 1 && droppedToOneAt < 0) droppedToOneAt = index;
+        if (depth === 0) break;
+      }
     }
-    nested.push(...scopedSegments(command.slice(start + 2, index), childScope(), nestingDepth + 1));
-    startToken().text += command.slice(start, index + 1);
-    return index + 1;
+    const isArith =
+      source[start] === "$" &&
+      source[start + 2] === "(" &&
+      index > start + 2 &&
+      source[index - 1] === ")" &&
+      (droppedToOneAt < 0 || droppedToOneAt === index - 1);
+    return { end: index, isArith };
+  };
+
+  const readSubstitution = (start: number): number => {
+    if (nestingDepth + scopes.length > MAX_NESTING_DEPTH) throw new ShellNestingLimitError();
+    const { end, isArith } = findSubstitutionEnd(command, start);
+    const inner = isArith ? command.slice(start + 3, end - 1) : command.slice(start + 2, end);
+    nested.push(...scopedSegments(inner, childScope(), nestingDepth + 1, isArith));
+    startToken().text += command.slice(start, end + 1);
+    return end + 1;
   };
 
   const readBacktick = (start: number): number => {
@@ -344,7 +394,7 @@ export function scopedSegments(
 
   const readDoubleQuoted = (start: number): number => {
     const current = startToken();
-    current.quoted = true;
+    markQuoted(current);
     let index = start;
     while (index < command.length && command[index] !== '"') {
       const char = command[index];
@@ -377,9 +427,36 @@ export function scopedSegments(
     return index + 1;
   };
 
+  const scanHeredocSubstitutions = (body: string): void => {
+    let pos = 0;
+    while (pos < body.length) {
+      const ch = body[pos] ?? "";
+      const nx = body[pos + 1];
+      if (ch === "\\") {
+        pos += nx === "$" || nx === "`" || nx === "\\" || nx === "\n" ? 2 : 1;
+      } else if (ch === "$" && nx === "(") {
+        if (nestingDepth + scopes.length > MAX_NESTING_DEPTH) throw new ShellNestingLimitError();
+        const { end, isArith } = findSubstitutionEnd(body, pos);
+        const inner = isArith ? body.slice(pos + 3, end - 1) : body.slice(pos + 2, end);
+        nested.push(...scopedSegments(inner, childScope(), nestingDepth + 1, isArith));
+        pos = end + 1;
+      } else if (ch === "`") {
+        if (nestingDepth + scopes.length > MAX_NESTING_DEPTH) throw new ShellNestingLimitError();
+        let end = pos + 1;
+        while (end < body.length && body[end] !== "`") {
+          end += body[end] === "\\" ? 2 : 1;
+        }
+        nested.push(...scopedSegments(body.slice(pos + 1, end), childScope(), nestingDepth + 1));
+        pos = end + 1;
+      } else {
+        pos++;
+      }
+    }
+  };
+
   const skipHeredocBodies = (start: number): number => {
     let index = start;
-    for (const { delimiter, strip, bodies } of heredocs.splice(0)) {
+    for (const { delimiter, strip, quoted, bodies } of heredocs.splice(0)) {
       const bodyLines: Array<string> = [];
       while (index < command.length) {
         const newline = command.indexOf("\n", index);
@@ -391,7 +468,11 @@ export function scopedSegments(
         if (normalized === delimiter) break;
         bodyLines.push(normalized);
       }
-      if (bodyLines.length > 0) bodies.push(bodyLines.join("\n"));
+      if (bodyLines.length > 0) {
+        const body = bodyLines.join("\n");
+        bodies.push(body);
+        if (!quoted) scanHeredocSubstitutions(body);
+      }
     }
     heredocOperator = undefined;
     return index;
@@ -405,8 +486,8 @@ export function scopedSegments(
       const close = command.indexOf("'", index + 1);
       const end = close === -1 ? command.length : close;
       const current = startToken();
+      markQuoted(current);
       current.text += command.slice(index + 1, end);
-      current.quoted = true;
       index = end + 1;
     } else if (char === "$" && next === "'") {
       index = readAnsiCQuoted(index + 2);
@@ -415,8 +496,8 @@ export function scopedSegments(
     } else if (char === "\\") {
       if (next !== undefined && next !== "\n") {
         const current = startToken();
+        markQuoted(current);
         current.text += next;
-        current.quoted = true;
       }
       index += 2;
     } else if (char === "$" && next === "(") {
@@ -454,16 +535,45 @@ export function scopedSegments(
       const continues = words.length === 0 && token === undefined && pendingSeparators.size > 0;
       finishSegment(continues ? undefined : ";");
       index = skipHeredocBodies(index + 1);
-    } else if (char === "(" && token === undefined) {
+    } else if (char === "(" && (token === undefined || arithStack.length > 0)) {
       if (nestingDepth + scopes.length > MAX_NESTING_DEPTH) throw new ShellNestingLimitError();
-      if (definesFunction(words)) skipsCommands = true;
-      finishSegment(undefined);
-      scopes.push(childScope());
-      index++;
+      if (arithStack.length > 0) {
+        finishWord();
+        arithStack[arithStack.length - 1] = (arithStack.at(-1) ?? 0) + 1;
+        scopes.push(childScope());
+        index++;
+      } else if (next === "(") {
+        finishSegment(undefined);
+        arithStack.push(0);
+        scopes.push(childScope());
+        index += 2;
+      } else {
+        if (definesFunction(words)) skipsCommands = true;
+        finishSegment(undefined);
+        scopes.push(childScope());
+        index++;
+      }
     } else if (char === ")") {
       finishSegment(undefined);
-      if (scopes.length > 1) scopes.pop();
-      index++;
+      if (arithStack.length > 0) {
+        const top = arithStack.at(-1) ?? 0;
+        if (top > 0) {
+          arithStack[arithStack.length - 1] = top - 1;
+          if (scopes.length > 1) scopes.pop();
+          index++;
+        } else if (next === ")") {
+          arithStack.pop();
+          if (scopes.length > 1) scopes.pop();
+          index += 2;
+        } else {
+          arithStack.pop();
+          if (scopes.length > 1) scopes.pop();
+          index++;
+        }
+      } else {
+        if (scopes.length > 1) scopes.pop();
+        index++;
+      }
     } else if (char === ";") {
       finishSegment(";");
       index++;
