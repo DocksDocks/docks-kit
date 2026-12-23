@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { Clock, Effect, Exit, FileSystem, Schema } from "effect";
 
-import { openTelemetrySnapshot } from "../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
+import { openTelemetrySnapshot } from "./telemetrySnapshot";
 import { KIT_VERSION } from "../kitVersion";
 import { errorMessage } from "./errorText";
 import { p } from "./pathJoin";

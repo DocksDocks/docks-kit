@@ -77,7 +77,8 @@
     {
       "files": [
         "cli/src/engine-native/kitDb.ts",
-        "cli/src/engine-native/kitLock.ts"
+        "cli/src/engine-native/kitLock.ts",
+        "cli/src/engine-native/telemetrySnapshot.ts"
       ],
       "rules": {
         "no-restricted-imports": [
