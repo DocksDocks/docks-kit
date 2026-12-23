@@ -423,9 +423,14 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
       };
     }
     if (identity.kind !== "main") return;
-    session = readContext(ctx, MAIN_NEEDS);
+    const nextSession = readContext(ctx, MAIN_NEEDS);
+    if (timer !== undefined) {
+      session?.clearTimer(timer);
+      timer = undefined;
+    }
+    session = nextSession;
     readMarkerPath();
-    timer ??= session.setInterval(repair, REPAIR_INTERVAL_MS);
+    timer = session.setInterval(repair, REPAIR_INTERVAL_MS);
     await ensureRegistered();
   });
 
@@ -477,7 +482,11 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
     beatTimer = undefined;
     if (identity !== undefined) talk.asks.forgetAgent(agentRef(env.scope, bindingKey, identity).id);
     const registration = delivery.registration;
-    if (registration !== undefined) await withdraw(registration);
+    try {
+      if (registration !== undefined) await withdraw(registration);
+    } finally {
+      delivery.dispose();
+    }
     return undefined;
   });
 

@@ -16,7 +16,7 @@ import type { JSXNode } from "@oh-my-pi/pi-tui";
 import { hasProperty, isRecord } from "../shared";
 import { ANY_LINE_BREAK, literal, oneLine } from "../tool/attachments";
 import { formatDuration, replyHint, replyNote } from "../tool/format";
-import { type TalkDetails, decodeTalkMessage } from "../tool/host";
+import { TALK_DETAILS_VERSION, type TalkDetails, decodeTalkMessage } from "../tool/host";
 import type { HostUi } from "./host";
 
 /** The body lines that a collapsed card shows. */
@@ -186,7 +186,7 @@ const matchesSnapshot = (
   }
   const { details } = snap;
   if (
-    details["v"] !== 1 ||
+    details["v"] !== TALK_DETAILS_VERSION ||
     details["messageId"] !== snap.messageId ||
     details["kind"] !== snap.kind ||
     details["sentAt"] !== snap.sentAt ||

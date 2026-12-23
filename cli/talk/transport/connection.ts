@@ -72,6 +72,8 @@ export const makeConnection = Effect.fnUntraced(function* (socket: Socket) {
   socket.on("error", (error) => closed(error.message));
   socket.on("end", () => closed("the peer ended the connection"));
   socket.on("close", () => closed("the connection closed"));
+  if (socket.destroyed) closed("the connection closed");
+  else if (socket.readableEnded) closed("the peer ended the connection");
 
   const read = Effect.gen(function* () {
     while (ready.length === 0) {
@@ -106,10 +108,13 @@ export const makeConnection = Effect.fnUntraced(function* (socket: Socket) {
     return undefined;
   });
 
+  let finishing = false;
   const connection: Connection = {
     read,
     write,
     finish: Effect.sync(() => {
+      if (finishing) return;
+      finishing = true;
       socket.end();
       if (socket.destroyed) return;
       const timer = setTimeout(() => socket.destroy(), FINISH_GRACE_MS);
