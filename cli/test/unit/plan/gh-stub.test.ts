@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { CHECKOUT_GIT_ENV, GIT_ENV } from "../../../src/plan/git";
 import { invokeGhStub } from "../../fixtures/gh-stub/ghStub.ts";
 import { parseStubState, type StubState } from "../../fixtures/gh-stub/state.ts";
 import { BUN_RUNTIME, GH_STUB_ENTRY_ENV } from "../../lib/cliEntry";
@@ -33,7 +34,7 @@ import {
   resolveGhStubDir,
   shellQuote,
 } from "../../lib/plan/harness";
-import { runPlanInProcess } from "../../lib/plan/inProcess";
+import { mergeInProcessGitEnv, runPlanInProcess } from "../../lib/plan/inProcess";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 /**
@@ -1018,6 +1019,89 @@ console.log(JSON.stringify({ dir: GH_STUB_DIR, status: r.status, out: r.stdout.t
         expect(readdirSync(utf8Root).sort()).toStrictEqual(["state-é", "t-é"]);
       } finally {
         removeTree(utf8Root);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it("removes undefined override keys in mergeInProcessGitEnv even when absent from process.env", () => {
+    const hadXdg = Object.hasOwn(process.env, "XDG_CONFIG_HOME");
+    const savedXdg = process.env["XDG_CONFIG_HOME"];
+    try {
+      delete process.env["XDG_CONFIG_HOME"];
+      const merged = mergeInProcessGitEnv(
+        { XDG_CONFIG_HOME: "/fixture/cfg", PATH: "/bin" },
+        { XDG_CONFIG_HOME: undefined },
+      );
+      expect(Object.hasOwn(merged, "XDG_CONFIG_HOME")).toBe(false);
+      expect(merged["XDG_CONFIG_HOME"]).toBeUndefined();
+      expect(merged["PATH"]).toBe("/bin");
+    } finally {
+      if (hadXdg && savedXdg !== undefined) process.env["XDG_CONFIG_HOME"] = savedXdg;
+      else delete process.env["XDG_CONFIG_HOME"];
+    }
+  });
+
+  it(
+    "strips ambient GIT_INDEX_FILE from GIT_ENV, CHECKOUT_GIT_ENV, and process.env during runPlanInProcess while preserving explicit overrides",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "plan-inproc-ambient-gitenv-"));
+      const sameStartupValue = join(root, "ambient-startup-index");
+      const savedProcessIndex = process.env["GIT_INDEX_FILE"];
+      const savedGitEnvIndex = GIT_ENV["GIT_INDEX_FILE"];
+      const savedCheckoutGitEnvIndex = CHECKOUT_GIT_ENV["GIT_INDEX_FILE"];
+      try {
+        writeFileSync(sameStartupValue, "CORRUPT");
+        const ctx = planCliContext();
+        writeFileSync(join(ctx.scratch, "tracked.txt"), "ambient\n");
+        ctx.git("add", "tracked.txt");
+        ctx.git("commit", "--quiet", "-m", "tracked ambient");
+        const setup = setupDispositionsPlan(ctx, ctx.scratch, ctx.git("rev-parse", "HEAD"));
+
+        process.env["GIT_INDEX_FILE"] = sameStartupValue;
+        GIT_ENV["GIT_INDEX_FILE"] = sameStartupValue;
+        CHECKOUT_GIT_ENV["GIT_INDEX_FILE"] = sameStartupValue;
+
+        const pending = runPlanInProcess(ctx, setup.args);
+
+        expect(Object.hasOwn(process.env, "GIT_INDEX_FILE")).toBe(false);
+        expect(Object.hasOwn(GIT_ENV, "GIT_INDEX_FILE")).toBe(false);
+        expect(Object.hasOwn(CHECKOUT_GIT_ENV, "GIT_INDEX_FILE")).toBe(false);
+        expect(GIT_ENV["GIT_NO_REPLACE_OBJECTS"]).toBe("1");
+        expect(CHECKOUT_GIT_ENV["GIT_OPTIONAL_LOCKS"]).toBe("0");
+
+        const mergedUnmodified = mergeInProcessGitEnv(ctx.env, GIT_ENV);
+        expect(mergedUnmodified["GIT_INDEX_FILE"]).toBeUndefined();
+        const mergedCheckout = mergeInProcessGitEnv(ctx.env, CHECKOUT_GIT_ENV);
+        expect(mergedCheckout["GIT_INDEX_FILE"]).toBeUndefined();
+
+        const mergedOverride = mergeInProcessGitEnv(ctx.env, {
+          ...GIT_ENV,
+          GIT_INDEX_FILE: sameStartupValue,
+        });
+        expect(mergedOverride["GIT_INDEX_FILE"]).toBe(sameStartupValue);
+
+        GIT_ENV["GIT_TEST_AMBIENT_STRAY"] = "stray";
+        CHECKOUT_GIT_ENV["GIT_TEST_AMBIENT_STRAY"] = "stray";
+
+        const result = await pending;
+        expect(result.status, result.stderr).toBe(0);
+
+        expect(process.env["GIT_INDEX_FILE"]).toBe(sameStartupValue);
+        expect(GIT_ENV["GIT_INDEX_FILE"]).toBe(sameStartupValue);
+        expect(CHECKOUT_GIT_ENV["GIT_INDEX_FILE"]).toBe(sameStartupValue);
+        expect(Object.hasOwn(GIT_ENV, "GIT_TEST_AMBIENT_STRAY")).toBe(false);
+        expect(Object.hasOwn(CHECKOUT_GIT_ENV, "GIT_TEST_AMBIENT_STRAY")).toBe(false);
+      } finally {
+        delete GIT_ENV["GIT_TEST_AMBIENT_STRAY"];
+        delete CHECKOUT_GIT_ENV["GIT_TEST_AMBIENT_STRAY"];
+        if (savedProcessIndex === undefined) delete process.env["GIT_INDEX_FILE"];
+        else process.env["GIT_INDEX_FILE"] = savedProcessIndex;
+        if (savedGitEnvIndex === undefined) delete GIT_ENV["GIT_INDEX_FILE"];
+        else GIT_ENV["GIT_INDEX_FILE"] = savedGitEnvIndex;
+        if (savedCheckoutGitEnvIndex === undefined) delete CHECKOUT_GIT_ENV["GIT_INDEX_FILE"];
+        else CHECKOUT_GIT_ENV["GIT_INDEX_FILE"] = savedCheckoutGitEnvIndex;
+        removeTree(root);
       }
     },
     SPAWN_TIMEOUT_MS,

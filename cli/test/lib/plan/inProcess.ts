@@ -7,6 +7,7 @@ import { Clock, Duration, Effect, Layer } from "effect";
 
 import { fileOperation } from "../../../src/fileOperation";
 import { runPlanWithServices } from "../../../src/plan/commands";
+import { CHECKOUT_GIT_ENV, GIT_ENV } from "../../../src/plan/git";
 import { PlanOutput } from "../../../src/plan/output";
 import {
   HostUptime,
@@ -40,23 +41,55 @@ const GIT_BEHAVIOR_KEYS = new Set([
   "LC_ALL",
 ]);
 
-const INITIAL_HOST_GIT_ENV: Readonly<Record<string, string | undefined>> = Object.fromEntries(
-  Object.entries(process.env).filter(([key]) => isGitVariable(key)),
-);
+const isAmbientGitVariable = (key: string): boolean =>
+  isGitVariable(key) && !GIT_BEHAVIOR_KEYS.has(key);
+
+interface GitEnvSnapshots {
+  readonly host: Map<string, string | undefined>;
+  readonly gitEnv: Map<string, string | undefined>;
+  readonly checkoutGitEnv: Map<string, string | undefined>;
+}
+
+function snapshotAndStripGitEnv(
+  target: NodeJS.ProcessEnv,
+  predicate: (key: string) => boolean,
+): Map<string, string | undefined> {
+  const snapshot = new Map<string, string | undefined>();
+  for (const key of Object.keys(target)) {
+    if (predicate(key)) {
+      snapshot.set(key, target[key]);
+      delete target[key];
+    }
+  }
+  return snapshot;
+}
+
+function restoreGitEnvSnapshot(
+  target: NodeJS.ProcessEnv,
+  predicate: (key: string) => boolean,
+  snapshot: Map<string, string | undefined>,
+): void {
+  for (const key of Object.keys(target)) {
+    if (predicate(key) && !snapshot.has(key)) {
+      delete target[key];
+    }
+  }
+  for (const [key, value] of snapshot) {
+    if (value === undefined) delete target[key];
+    else target[key] = value;
+  }
+}
 
 let activeGitSanitizers = 0;
-let savedHostGitEnv: Map<string, string | undefined> | undefined;
+let savedHostGitEnv: GitEnvSnapshots | undefined;
 
 function acquireCleanHostGitEnv(): () => void {
   if (activeGitSanitizers === 0) {
-    const snapshot = new Map<string, string | undefined>();
-    for (const key of Object.keys(process.env)) {
-      if (isGitVariable(key)) {
-        snapshot.set(key, process.env[key]);
-        delete process.env[key];
-      }
-    }
-    savedHostGitEnv = snapshot;
+    savedHostGitEnv = {
+      host: snapshotAndStripGitEnv(process.env, isGitVariable),
+      gitEnv: snapshotAndStripGitEnv(GIT_ENV, isAmbientGitVariable),
+      checkoutGitEnv: snapshotAndStripGitEnv(CHECKOUT_GIT_ENV, isAmbientGitVariable),
+    };
   }
   activeGitSanitizers += 1;
   let released = false;
@@ -65,28 +98,38 @@ function acquireCleanHostGitEnv(): () => void {
     released = true;
     activeGitSanitizers -= 1;
     if (activeGitSanitizers === 0) {
-      const snapshot = savedHostGitEnv;
+      const snapshots = savedHostGitEnv;
       savedHostGitEnv = undefined;
-      for (const key of Object.keys(process.env)) {
-        if (isGitVariable(key) && !snapshot?.has(key)) {
-          delete process.env[key];
-        }
-      }
-      if (snapshot !== undefined) {
-        for (const [key, value] of snapshot) {
-          if (value === undefined) delete process.env[key];
-          else process.env[key] = value;
-        }
+      if (snapshots !== undefined) {
+        restoreGitEnvSnapshot(process.env, isGitVariable, snapshots.host);
+        restoreGitEnvSnapshot(GIT_ENV, isAmbientGitVariable, snapshots.gitEnv);
+        restoreGitEnvSnapshot(CHECKOUT_GIT_ENV, isAmbientGitVariable, snapshots.checkoutGitEnv);
       }
     }
   };
 }
 
-const isAmbientStartupGit = (key: string, value: string): boolean =>
-  isGitVariable(key) &&
-  !GIT_BEHAVIOR_KEYS.has(key) &&
-  Object.hasOwn(INITIAL_HOST_GIT_ENV, key) &&
-  INITIAL_HOST_GIT_ENV[key] === value;
+export function mergeInProcessGitEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  callEnv: NodeJS.ProcessEnv | undefined,
+): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...baseEnv };
+  if (callEnv !== undefined) {
+    for (const [key, value] of Object.entries(callEnv)) {
+      if (value === undefined) {
+        delete merged[key];
+      } else if (isGitVariable(key) || GIT_BEHAVIOR_KEYS.has(key)) {
+        merged[key] = value;
+      } else if (
+        !(Object.hasOwn(GIT_ENV, key) && GIT_ENV[key] === value) &&
+        process.env[key] !== value
+      ) {
+        merged[key] = value;
+      }
+    }
+  }
+  return merged;
+}
 
 export interface InProcessPlanResult {
   readonly status: number;
@@ -201,24 +244,8 @@ export async function runPlanInProcess(
       return merged;
     };
 
-    const gitEnvFor = (callEnv: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv => {
-      const merged: NodeJS.ProcessEnv = { ...baseEnv };
-      if (callEnv !== undefined) {
-        for (const [key, value] of Object.entries(callEnv)) {
-          if (value === undefined) {
-            if (key in process.env || isGitVariable(key) || GIT_BEHAVIOR_KEYS.has(key)) {
-              delete merged[key];
-            }
-          } else if (
-            !isAmbientStartupGit(key, value) &&
-            (isGitVariable(key) || GIT_BEHAVIOR_KEYS.has(key) || process.env[key] !== value)
-          ) {
-            merged[key] = value;
-          }
-        }
-      }
-      return merged;
-    };
+    const gitEnvFor = (callEnv: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv =>
+      mergeInProcessGitEnv(baseEnv, callEnv);
 
     const control: ProcessControl = { deadline: undefined, bound: undefined, ranOut: false };
 
