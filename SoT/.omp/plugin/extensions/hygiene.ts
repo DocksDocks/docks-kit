@@ -39,27 +39,27 @@ import {
   toError,
 } from "./docks-kit-cli-core.ts";
 import {
-  claimSweep,
   createdStashes,
   creationReminder,
   detectResources,
   type HygieneResource,
-  lastAbsoluteLine,
-  matchesTrigger,
-  mtimeMs,
-  QUOTED_OR_ESCAPED,
   REPORT_TIMEOUT_MS,
   resourceKey,
   SCRATCH_TIMEOUT_MS,
-  splitShellSegments,
-  STAMP_FILE,
   STASH_SNAPSHOT_TIMEOUT_MS,
   stashList,
   type StashListCache,
   stillExists,
   stopReminder,
-  sweepDue,
 } from "./hygiene-core.ts";
+import {
+  commandBaseName,
+  lastAbsoluteLine,
+  matchesTrigger,
+  QUOTED_OR_ESCAPED,
+  splitShellSegments,
+} from "./hygiene-shell-core.ts";
+import { claimSweep, mtimeMs, STAMP_FILE, sweepDue } from "./hygiene-sweep-core.ts";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const CLI_NOTICE_WAIT_MS = 500;
@@ -163,10 +163,6 @@ function bashCall(
   const command = event.input?.["command"];
   if (typeof command !== "string" || !matchesTrigger(command)) return undefined;
   return { command, cwd: ctx.cwd };
-}
-
-function commandBaseName(word: string): string {
-  return (word.split(/[\\/]/).pop() ?? word).replace(/\.exe$/i, "");
 }
 
 function mayStash(command: string): boolean {
