@@ -188,8 +188,10 @@ Write the record before you act on the choice. A full record has these parts:
    experiment with its command and output.
 4. Failure modes and second-order effects of each option.
 5. Reversibility and cost.
-6. Durability test: the option fixes the root cause, moves every caller, and
-   leaves no shim, alias, or temporary workaround.
+6. Durability test: the option fixes the root cause, keeps clean architecture
+   and layer boundaries, defines one owner with bounds and an explicit
+   invalidation or staleness contract when caching applies, moves every caller,
+   and leaves no shim, alias, or temporary workaround.
 7. Pre-mortem: assume that the choice failed after six months. Name the most
    likely cause and the guard against it.
 8. Choice: the chosen option, and each rejected option with its reason.
@@ -258,7 +260,8 @@ installed, the rules at the end of this section replace the docks skills,
 | New behavior specified by inputs and outputs | `tests`. The Red baseline below sets the order. |
 | Tests for code that already exists | `tests` (`references/backfill.md`) |
 | A bug, regression, or review finding | `fix-workflow` |
-| Module, class, or service boundaries | `solid` |
+| Architecture, layering, module, class, or service boundaries | `solid` |
+| Cross-layer impact, blast radius, or architectural framing | `zoom-out` |
 | Every change to code, tests, comments, or error messages | `code-clarity` |
 | Identifier types, input parsing, tagged unions | `type-safety-discipline` |
 | A linter or type-checker error | `lint-no-suppressions` |
@@ -270,6 +273,18 @@ installed, the rules at the end of this section replace the docks skills,
 | Keyboard, focus, and ARIA | `accessibility` |
 | Visual polish and motion | `make-interfaces-feel-better` |
 | Self-review before code review round 1 | `code-review` |
+
+- Under an active grant (the contract's Delegated decisions), a full
+  deliberation record replaces a companion skill's user ask for design
+  tradeoffs, fix tiers (such as `fix-workflow`), or prerequisite refactors.
+- Separate domain logic, application orchestration, and IO or infrastructure
+  adapters into clear layers so business rules do not depend on transport,
+  storage, or UI details.
+- Add a cache only at an explicit architectural boundary with one owner, a
+  bounded size or expiry, and a clear invalidation or staleness contract; fix
+  redundant work or query shape before adding a cache.
+- When a durable change needs a prerequisite refactor, put the refactor first
+  in Steps instead of bolting a workaround onto a broken boundary.
 
 Do not start `security` or `refactor`. Each one opens
 its own plan. Put that work into the Steps of this plan.
@@ -286,6 +301,10 @@ When the docks skills are not installed, apply these rules:
 - Name things with domain words. Write comments that give the reason, not the
   mechanics. Make each error name the failed operation, its subject, and the
   recovery.
+- Keep domain logic separate from application orchestration and IO or
+  infrastructure adapters. Fix redundant work before caching, and place any
+  cache at an explicit boundary with one owner, bounded size or expiry, and a
+  clear invalidation or staleness contract.
 
 ## Red baseline
 
@@ -583,6 +602,10 @@ For each finding, take the first option that meets it:
 3. Correct it in place.
 4. Only then add a guard, a row, a step, or a Research fact.
 
+Do not drop or weaken a requirement, layer boundary, cache invalidation
+invariant, or prerequisite refactor that the goal needs just to quiet a
+finding; fix the root cause.
+
 A change to a Goal outcome or to the scope needs the user (item 5 of the
 contract's review loop). A note on the strength of a proof (the Grade section
 of the `plan-reviewer` skill) changes no section that a plan pass reviews. Add
@@ -610,6 +633,10 @@ the stated requirement:
 3. A rejection, with evidence, of the part of the finding that goes beyond the
    stated requirement.
 4. Only then, a more complete model of the input or the state.
+
+Option 2 must not trade away the goal's root-cause fix, layer separation, or
+cache correctness. When repeated findings come from a broken boundary, take
+option 4 and fix the boundary.
 
 Record the choice in the `Redesigned` entry with the full deliberation record
 (Deliberation record): name the option that you took and, for each earlier
