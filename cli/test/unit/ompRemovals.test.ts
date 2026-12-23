@@ -41,7 +41,7 @@ import { deployYaml, prepareOmpConfig } from "../../src/omp/ompFileDeploy";
 import { DEPENDENCIES } from "../../src/toolchain/deps";
 import { HostProcess } from "../../src/runtime/exec";
 import { p } from "../../src/runtime/pathJoin";
-import type { Ctx } from "../../src/engine/index";
+import type { Ctx } from "../../src/engine/native";
 import { makeLogger } from "../../src/runtime/logger";
 import { makePlatform, type EngineServices } from "../../src/engine/services";
 import { kitHome } from "../../src/kitHome";

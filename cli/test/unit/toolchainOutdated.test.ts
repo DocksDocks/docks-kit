@@ -10,7 +10,7 @@ import { BunServices } from "@effect/platform-bun";
 import { Clock, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, Predicate } from "effect";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
-import type { Ctx } from "../../src/engine/index";
+import type { Ctx } from "../../src/engine/native";
 import { writeCache } from "../../src/telemetry/kitDb";
 import { makeEngineServices } from "../../src/engine/services";
 import { latestUpstream, outdatedReport, type UpstreamInputs } from "../../src/toolchain/toolchain";

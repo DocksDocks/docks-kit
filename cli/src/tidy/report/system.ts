@@ -66,6 +66,7 @@ export const memorySection = Effect.fnUntraced(function* (
             concurrency: 2,
           });
           const mounts = mountCandidates.filter((_, index) => stats[index] !== undefined);
+          if (mounts.length === 0) return { mounts, df: undefined };
           const df = yield* host.run("df", ["-kP", ...mounts]);
           return { mounts, df };
         }),
@@ -82,21 +83,23 @@ export const memorySection = Effect.fnUntraced(function* (
       lines.push(`swap: ${formatKb(total - free)} used of ${formatKb(total)}`);
     }
     const { mounts, df } = dfProbe;
-    if (df.code !== 0) lines.push(`unavailable: df: ${firstLine(df)}`);
-    else {
-      const dfRows = df.stdout
-        .split("\n")
-        .slice(1)
-        .filter((line) => line.trim() !== "");
-      dfRows.forEach((line, index) => {
-        const fields = line.trim().split(/\s+/);
-        const size = Number(fields[1]);
-        const used = Number(fields[2]);
-        const mount = mounts[index];
-        if (mount !== undefined && Number.isFinite(size) && Number.isFinite(used)) {
-          lines.push(`${mount}: ${formatKb(used)} used of ${formatKb(size)} (${fields[0]})`);
-        }
-      });
+    if (df !== undefined) {
+      if (df.code !== 0) lines.push(`unavailable: df: ${firstLine(df)}`);
+      else {
+        const dfRows = df.stdout
+          .split("\n")
+          .slice(1)
+          .filter((line) => line.trim() !== "");
+        dfRows.forEach((line, index) => {
+          const fields = line.trim().split(/\s+/);
+          const size = Number(fields[1]);
+          const used = Number(fields[2]);
+          const mount = mounts[index];
+          if (mount !== undefined && Number.isFinite(size) && Number.isFinite(used)) {
+            lines.push(`${mount}: ${formatKb(used)} used of ${formatKb(size)} (${fields[0]})`);
+          }
+        });
+      }
     }
   }
   if (rows === undefined) {

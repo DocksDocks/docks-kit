@@ -1,77 +1,109 @@
-import { Cause, Effect, Exit, type FileSystem } from "effect";
-import type { PlatformError } from "effect/PlatformError";
+import { CliError } from "effect/cli";
+import { Cause, Effect } from "effect";
+import { bail } from "../bail";
+import { runEngineNative, type EngineFailure, type EngineOperation } from "./native";
+import { failureText } from "../runtime/errorText";
+import { nodeError } from "../runtime/fileText";
+import { rawPlatform } from "../runtime/os";
+import { targetForHost } from "../runtime/os/targets";
 
-import type { KitHomeInvalid } from "../kitHome";
-import { DependencyManagerService, LoggerService, PlatformService } from "../services";
-import { EngineContext, makeCtx, type BunInstallFolderFailed, type RunFlags } from "./engineCtx";
-import type { HostProcess, ProcessStopFailed } from "../runtime/exec";
-import type { LockAcquireError } from "../runtime/kitLock";
-import type { LeaseHeld, LoggerWriteFailed } from "../runtime/logger";
-import { modeToolchain, type ToolchainOperation } from "./modes";
-import type { OmpTargetRefused } from "../omp/ompFileDeploy";
-import type { PluginFileRemoveFailed, PluginFolderRemoveFailed } from "../omp/ompKitPlugin";
-import type { OmpYamlInvalid } from "../omp/ompYaml";
-import type { Logger } from "./services";
-import { engineSync } from "./syncDispatch";
+const requireSupportedHost = () => {
+  const platform = rawPlatform();
+  const arch = process.arch;
+  return targetForHost(platform, arch) !== undefined
+    ? Effect.void
+    : bail(
+        `unsupported host ${platform}/${arch}; docks-kit supports Linux on x64 and arm64, macOS on arm64, and Windows on x64`,
+        2,
+      );
+};
 
-export type { Ctx } from "./engineCtx";
+const failureDetail = (error: EngineFailure): string => {
+  let detail: string;
+  switch (error._tag) {
+    case "KitHomeInvalid":
+    case "OmpYamlInvalid":
+    case "OmpTargetRefused":
+    case "PluginFolderRemoveFailed":
+    case "PluginFileRemoveFailed":
+    case "BunInstallFolderFailed":
+    case "ProcessStopFailed":
+    case "LoggerWriteFailed":
+      detail = error.message;
+      break;
+    case "LockAcquireError":
+      detail = failureText(error.cause);
+      break;
+    case "PlatformError":
+      detail = failureText(nodeError(error));
+      break;
+    case "LeaseHeld":
+      detail = failureText(error);
+      break;
+  }
+  return detail;
+};
 
-export type EngineFailure =
-  | LockAcquireError
-  | KitHomeInvalid
-  | LeaseHeld
-  | PlatformError
-  | OmpYamlInvalid
-  | OmpTargetRefused
-  | PluginFolderRemoveFailed
-  | PluginFileRemoveFailed
-  | BunInstallFolderFailed
-  | ProcessStopFailed
-  | LoggerWriteFailed;
+export const engineFailureDetail = (cause: Cause.Cause<EngineFailure>): string => {
+  const last = cause.reasons.filter((reason) => !Cause.isInterruptReason(reason)).at(-1);
+  if (last === undefined) return failureText(undefined);
+  return Cause.isFailReason(last) ? failureDetail(last.error) : failureText(last.defect);
+};
 
-export type EngineOperation =
-  | ({ readonly command: "sync" } & RunFlags)
-  | ({ readonly command: "toolchain" } & ToolchainOperation);
+const flagWords = (flags: ReadonlyArray<readonly [boolean, string]>): Array<string> =>
+  flags.flatMap(([given, word]) => (given ? [word] : []));
 
-export const runEngineNative: (
-  operation: EngineOperation,
-) => Effect.Effect<
-  number,
-  EngineFailure,
-  LoggerService | DependencyManagerService | PlatformService | HostProcess | FileSystem.FileSystem
-> = Effect.fn("runEngineNative")(function* (operation: EngineOperation) {
-  const baseLogger = yield* LoggerService;
-  const logger: Logger = {
-    change: (msg) => baseLogger.change(msg),
-    progress: (msg) => baseLogger.progress(msg),
-    clearProgress: () => baseLogger.clearProgress(),
+const operationWords = (operation: EngineOperation): Array<string> => {
+  if (operation.command === "sync") {
+    return [
+      "sync",
+      ...flagWords([
+        [operation.dryRun, "--dry-run"],
+        [operation.verbose, "--verbose"],
+      ]),
+    ];
+  }
+  let words: Array<string>;
+  switch (operation.op) {
+    case "check":
+      words = ["toolchain", "check", ...flagWords([[operation.verbose, "--verbose"]])];
+      break;
+    case "ensure":
+      words = [
+        "toolchain",
+        "ensure",
+        operation.tool,
+        ...flagWords([
+          [operation.verbose, "--verbose"],
+          [operation.dryRun, "--dry-run"],
+        ]),
+      ];
+      break;
+    case "outdated":
+      words = ["toolchain", "outdated", ...flagWords([[operation.refresh, "--refresh"]])];
+      break;
+  }
+  return words;
+};
 
-    verbose: (msg) => Effect.suspend(() => (ctx.verbose ? baseLogger.verbose(msg) : Effect.void)),
-    warn: (msg) => baseLogger.warn(msg),
-    err: (msg) => baseLogger.err(msg),
-    echo: (line) => baseLogger.echo(line),
-    withTerminal: (message, use) => baseLogger.withTerminal(message, use),
-    settle: baseLogger.settle,
-  };
-  const ctx = yield* makeCtx(
-    { logger, deps: yield* DependencyManagerService, platform: yield* PlatformService },
-    {
-      dryRun: "dryRun" in operation && operation.dryRun,
-      verbose: "verbose" in operation && operation.verbose,
-    },
-  );
-  const run = operation.command === "sync" ? engineSync() : modeToolchain(operation);
-  const exit = yield* Effect.exit(
-    run.pipe(
-      Effect.provideService(EngineContext, ctx),
-      Effect.catchTag("LockWaitInvalid", (invalid) => Effect.as(logger.err(invalid.message), 2)),
-    ),
-  );
+export const engine = (operation: EngineOperation) =>
+  Effect.gen(function* () {
+    yield* requireSupportedHost();
 
-  if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* exit;
-  const settled = yield* Effect.exit(logger.settle);
-  if (Exit.isSuccess(settled)) return yield* exit;
-  return yield* Effect.failCause(
-    Exit.isSuccess(exit) ? settled.cause : Cause.combine(exit.cause, settled.cause),
-  );
-});
+    const code = yield* runEngineNative(operation).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.fail(
+              new CliError.UserError({
+                cause: Cause.squash(cause),
+                userMessage: `engine operation '${operationWords(operation).join(" ")}' failed: ${engineFailureDetail(cause)}`,
+              }),
+            ),
+      ),
+    );
+    if (code !== 0) {
+      return yield* Effect.sync(() => process.exit(code));
+    }
+    return undefined;
+  });

@@ -105,8 +105,9 @@ export function releaseKitLock(lock: KitLock): void {
   heldConnections.delete(lock.connection);
   try {
     lock.connection.exec("ROLLBACK");
+  } catch {
   } finally {
-    lock.connection.close();
+    closeQuietly(lock.connection);
   }
 }
 

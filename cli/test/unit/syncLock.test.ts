@@ -39,7 +39,7 @@ import { BunServices } from "@effect/platform-bun";
 import { Cause, Clock, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
-import { runEngineNative } from "../../src/engine/index";
+import { runEngineNative } from "../../src/engine/native";
 import { kitCacheDir } from "../../src/runtime/cachePaths";
 import { HostProcess, liveHostProcess } from "../../src/runtime/exec";
 import { releaseKitLock, tryAcquireKitLock } from "../../src/runtime/kitLock";

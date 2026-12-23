@@ -8,6 +8,7 @@ export const recordedSignalCode = (): number | undefined => recorded;
 
 export const recordSignal = Effect.acquireRelease(
   Effect.sync(() => {
+    recorded = undefined;
     const listener = (): void => {
       recorded ??= SIGNAL_EXIT_CODE;
     };
