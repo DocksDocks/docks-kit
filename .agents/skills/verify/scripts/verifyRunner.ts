@@ -467,15 +467,15 @@ export async function waitUntil(
   if (timeoutMs <= 0) return check();
   const deadline = performance.now() + timeoutMs;
   let eventPending = waitEvent !== undefined;
+  let wake: (() => void) | undefined;
   if (waitEvent !== undefined) {
-    void waitEvent.then(
-      () => {
-        eventPending = false;
-      },
-      () => {
-        eventPending = false;
-      },
-    );
+    const onEvent = (): void => {
+      eventPending = false;
+      const current = wake;
+      wake = undefined;
+      current?.();
+    };
+    void waitEvent.then(onEvent, onEvent);
   }
   while (true) {
     if (check()) return true;
@@ -489,14 +489,16 @@ export async function waitUntil(
         const onDone = (): void => {
           if (finished) return;
           finished = true;
+          if (wake === onDone) wake = undefined;
           done();
         };
         timer = setTimeout(onDone, step);
-        if (eventPending && waitEvent !== undefined) {
-          void waitEvent.then(onDone, onDone);
+        if (eventPending) {
+          wake = onDone;
         }
       });
     } finally {
+      wake = undefined;
       if (timer !== undefined) clearTimeout(timer);
     }
   }
