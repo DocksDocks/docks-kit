@@ -67,28 +67,32 @@ function envSearchPath(env: NodeJS.ProcessEnv, windows: boolean): string {
   return "";
 }
 
-function pathEntries(searchPath: string, windows: boolean): ReadonlyArray<string> {
-  if (!windows) return searchPath.split(":");
+function windowsPathEntries(searchPath: string): Array<string> {
   const entries: Array<string> = [];
-  let entry = "";
-  let quoted = false;
-  for (const char of searchPath) {
-    if (char === '"') quoted = !quoted;
-    if (char === ";" && !quoted) {
-      entries.push(entry);
-      entry = "";
-    } else {
-      entry += char;
+  let index = 0;
+  while (index <= searchPath.length) {
+    if (searchPath[index] === '"') {
+      const close = searchPath.indexOf('"', index + 1);
+      if (close !== -1 && (close + 1 === searchPath.length || searchPath[close + 1] === ";")) {
+        entries.push(searchPath.slice(index + 1, close));
+        if (close + 1 === searchPath.length) break;
+        index = close + 2;
+        continue;
+      }
     }
-  }
-  if (quoted) {
-    for (const part of entry.split(";")) {
-      entries.push(part.replaceAll('"', ""));
+    const next = searchPath.indexOf(";", index);
+    if (next === -1) {
+      entries.push(searchPath.slice(index).replaceAll('"', ""));
+      break;
     }
-  } else {
-    entries.push(entry);
+    entries.push(searchPath.slice(index, next).replaceAll('"', ""));
+    index = next + 1;
   }
-  return entries.map((value) => (/^".*"$/.test(value) ? value.slice(1, -1) : value));
+  return entries;
+}
+
+function pathEntries(searchPath: string, windows: boolean): ReadonlyArray<string> {
+  return windows ? windowsPathEntries(searchPath) : searchPath.split(":");
 }
 
 export function resolveDocksKit(

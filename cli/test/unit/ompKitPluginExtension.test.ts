@@ -1515,6 +1515,7 @@ describe("subprocesses", () => {
 
   it("resolves Windows PATH case-insensitively and parses quoted semicolon segments", () => {
     const quotedExe = "C:\\Program Files;v2\\bin\\docks-kit.exe";
+    const trailingSemicolonExe = "C:\\dir;\\docks-kit.exe";
     const secondExe = "C:\\tools\\bin\\docks-kit.exe";
     faults.virtualFiles.add(quotedExe);
     faults.virtualFiles.add(secondExe);
@@ -1530,15 +1531,40 @@ describe("subprocesses", () => {
     expect(
       resolveDocksKit({ PATH: "", path: '"C:\\Program Files;v2\\bin";C:\\tools\\bin' }, "win32"),
     ).toBe(secondExe);
+
+    faults.virtualFiles.clear();
+    faults.virtualFiles.add(trailingSemicolonExe);
+    expect(resolveDocksKit({ Path: '"C:\\dir;";C:\\tools\\bin' }, "win32")).toBe(
+      trailingSemicolonExe,
+    );
+    expect(resolveDocksKit({ Path: '"C:\\dir;"' }, "win32")).toBe(trailingSemicolonExe);
   });
 
-  it("recovers from unmatched quotes in Windows PATH without swallowing later entries", () => {
-    const goodExe = "C:\\good\\docks-kit.exe";
-    faults.virtualFiles.add(goodExe);
-    try {
-      expect(resolveDocksKit({ Path: '"C:\\bad;C:\\good' }, "win32")).toBe(goodExe);
-    } finally {
-      faults.virtualFiles.delete(goodExe);
+  it("recovers from unmatched quotes in Windows PATH without hiding subsequent balanced quoted entries", () => {
+    const combined = '"C:\\bad;C:\\good;"C:\\Program Files;v2\\bin";C:\\tail';
+    for (const expected of [
+      "C:\\bad\\docks-kit.exe",
+      "C:\\good\\docks-kit.exe",
+      "C:\\Program Files;v2\\bin\\docks-kit.exe",
+      "C:\\tail\\docks-kit.exe",
+    ]) {
+      faults.virtualFiles.clear();
+      faults.virtualFiles.add(expected);
+      expect(resolveDocksKit({ Path: combined }, "win32"), expected).toBe(expected);
+    }
+
+    for (const [searchPath, expected] of [
+      ['"C:\\bad;C:\\good', "C:\\good\\docks-kit.exe"],
+      ['C:\\first;"C:\\mid;C:\\end', "C:\\mid\\docks-kit.exe"],
+      ['C:\\first;"C:\\mid;C:\\end', "C:\\end\\docks-kit.exe"],
+      ['C:\\first;"C:\\end', "C:\\end\\docks-kit.exe"],
+      ['C:\\first;C:\\end"', "C:\\end\\docks-kit.exe"],
+    ] as const) {
+      faults.virtualFiles.clear();
+      faults.virtualFiles.add(expected);
+      expect(resolveDocksKit({ Path: searchPath }, "win32"), `${searchPath} -> ${expected}`).toBe(
+        expected,
+      );
     }
   });
 });
@@ -2335,32 +2361,118 @@ describe("extension handlers", () => {
       await stopText(handlers);
     });
 
-    it("reclaims stale pendingLedger entries at the 1,024 cap so live resources survive", async () => {
+    it("reclaims all four stale path kinds at the 1,024 cap while live path and container entries survive", async () => {
       const { handlers } = await load();
       dockerChecks.answer = (respond) => respond("");
       await stopText(handlers);
 
       const dir = sandbox();
-      const fileFor = (index: number) => join(dir, `tmp-${String(index).padStart(4, "0")}`);
-      writeFileSync(fileFor(1), "");
+      const liveContainerId = "4d".repeat(32);
+      const liveContainerShort = liveContainerId.slice(0, 12);
+      const liveFile = join(dir, "live-0001");
+      const staleWorktree = join(dir, "stale-worktree");
+      const staleScratch = join(dir, "stale-scratch");
+      const staleTempDir = join(dir, "stale-temp-dir");
+      const staleTempFile = join(dir, "stale-temp-file");
+      const fillerFor = (index: number) => join(dir, `filler-${String(index).padStart(4, "0")}`);
+      writeFileSync(liveFile, "");
 
-      for (let index = 1; index <= 1025; index += 1) {
+      await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "ledger-reclaim-container",
+          input: { command: "docker run -d --rm img" },
+          content: [{ type: "text", text: `${liveContainerId}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+
+      await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "ledger-reclaim-live-file",
+          input: { command: "mktemp" },
+          content: [{ type: "text", text: `${liveFile}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+
+      await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "ledger-reclaim-stale-worktree",
+          input: { command: "git worktree add stale-worktree" },
+          content: [],
+          isError: false,
+        },
+        { cwd: dir },
+      );
+
+      await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "ledger-reclaim-stale-scratch",
+          input: { command: "docks-kit scratch new stale" },
+          content: [{ type: "text", text: `${staleScratch}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+
+      await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "ledger-reclaim-stale-tempdir",
+          input: { command: "mktemp -d" },
+          content: [{ type: "text", text: `${staleTempDir}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+
+      await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "ledger-reclaim-stale-tempfile",
+          input: { command: "mktemp" },
+          content: [{ type: "text", text: `${staleTempFile}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+
+      for (let index = 1; index <= 1022; index += 1) {
+        const path = fillerFor(index);
+        writeFileSync(path, "");
         await handlers.get("tool_result")?.(
           {
             toolName: "bash",
-            toolCallId: `ledger-reclaim-${index}`,
+            toolCallId: `ledger-reclaim-filler-${index}`,
             input: { command: "mktemp" },
-            content: [{ type: "text", text: `${fileFor(index)}\n` }],
+            content: [{ type: "text", text: `${path}\n` }],
             isError: false,
           },
           { cwd: "/w" },
         );
       }
 
+      mkdirSync(staleWorktree, { recursive: true });
+      mkdirSync(staleScratch, { recursive: true });
+      mkdirSync(staleTempDir, { recursive: true });
+      writeFileSync(staleTempFile, "");
+
+      dockerChecks.answer = (respond) => respond("present\n");
       const stop = await stopText(handlers);
-      expect(stop).toContain(fileFor(1));
-      expect(stop).not.toContain(fileFor(2));
-      expect(stop).not.toContain(fileFor(1025));
+      expect(stop).toContain(liveContainerShort);
+      expect(stop).toContain(liveFile);
+      expect(stop).toContain(fillerFor(1));
+      expect(stop).toContain(fillerFor(1022));
+      expect(stop).not.toContain(staleWorktree);
+      expect(stop).not.toContain(staleScratch);
+      expect(stop).not.toContain(staleTempDir);
+      expect(stop).not.toContain(staleTempFile);
     });
 
     it("bounds live pendingLedger entries at 1,024 FIFO when all entries still exist", async () => {
@@ -2972,6 +3084,8 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
     ["1.3.0", "1.0.0-rc.01", undefined],
     ["1.0.0-rc.4", "1.0.0-rc..4", undefined],
     ["1.3.0", "1.0.0-rc..4", undefined],
+    ["1.0.0-rc.1", "1.0.0-rc_1", undefined],
+    ["1.3.0", "1.0.0-rc_1", undefined],
   ])(
     "compares prerelease versions accurately (%s plugin vs %s CLI)",
     async (pluginVersion, cliVersion, expected) => {
