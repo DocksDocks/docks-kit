@@ -44,7 +44,7 @@ import { codeFindingFields, codeFindingLine, normalizeFile, parseLocator, splitF
 export { parseLocator };
 
 const USAGE =
-  'usage: score.mjs findings <ws> | pairs <ws> --cases <cases-dir> [--keys <keys-dir>] | report <ws> [--keys <keys-dir>] [--configs <name,...> | --arms <folder,...>] [--reference <column>] [--margin <per 50 known>] [--sequential] [--lead <folder,...> --lead-ref <folder>] | power <ws> [--keys <keys-dir>] [--arms <folder>,<folder>] [--margins <per 50 known,...>] [--cases <cases-dir>] [--reviewer <code-reviewer|plan-reviewer>] [--split <dev|heldout>] | corpus --cases <cases-dir> [--keys <keys-dir>] | sample <ws> [--seed <n>] | transcripts <ws> --omp-sessions <dir> | settings <ws> | names <ws>';
+  'usage: score.mjs findings <ws> | pairs <ws> --cases <cases-dir> [--keys <keys-dir>] | report <ws> [--keys <keys-dir>] [--configs <name,...> | --arms <folder,...>] [--reference <column>] [--margin <per 50 known>] [--sequential] [--lead <folder,...> --lead-ref <folder>] [--out <file>] | power <ws> [--keys <keys-dir>] [--arms <folder>,<folder>] [--margins <per 50 known,...>] [--cases <cases-dir>] [--reviewer <code-reviewer|plan-reviewer>] [--split <dev|heldout>] | corpus --cases <cases-dir> [--keys <keys-dir>] | sample <ws> [--seed <n>] | transcripts <ws> --omp-sessions <dir> | settings <ws> | names <ws>';
 const CASE_KINDS = new Set(['code', 'code-delta', 'plan', 'plan-delta']);
 const REVIEWER_ORDER = ['full', 'correctness', 'spec-and-tests', 'text-and-safety', 'delta', 'plan'];
 const RUN_DIR = /^run-(\d+)$/;
@@ -1419,6 +1419,7 @@ function scoreRound(round, knownIds, judged, meta) {
       ? Math.max(...costs.map((cost) => cost.seconds))
       : null,
     tokens: total(costs.map((cost) => cost?.tokens)),
+    costUsd: total(costs.map((cost) => cost?.costUsd)),
     found: knownIds.filter((id) => found.has(id)),
     repaired: repairedFixes.map((fix) => fix.known),
     knownRepair: repairedFixes.length > 0,
@@ -1695,6 +1696,7 @@ function scoreRun(run, caseEntry, judged, metas) {
     missingReads: sum(reviewers.map((reviewer) => reviewer.entry?.readScope?.missing?.length ?? 0)),
     seconds: total(roundScores.map((round) => round.seconds)),
     tokens: total(roundScores.map((round) => round.tokens)),
+    costUsd: total(roundScores.map((round) => round.costUsd)),
     fixerSeconds: sum(roundScores.map((round) => round.fixerSeconds)),
     fixerTokens: sum(roundScores.map((round) => round.fixerTokens)),
     ...runFacts(reviewers.map((reviewer) => reviewer.entry)),
@@ -2574,8 +2576,23 @@ function decisionTable(runs, columns, columnOf, { reference, sharedCases, margin
   return measureTable(rows, columns, runsOf);
 }
 
-// The loop runs of a case group, with the model, effort, and served tier that the transcripts show. The fixer seconds
-// and fixer tokens medians cover only the loops that ran a fixer.
+function formatUsd(value) {
+  return value === null || value === undefined || !Number.isFinite(value) ? '-' : `$${value.toFixed(4)}`;
+}
+
+function costTotalRow(runs) {
+  if (!runs.some((run) => typeof run.costUsd === 'number')) return [];
+  return [
+    [
+      'Cost USD total',
+      (list) => {
+        const costs = list.map((run) => run.costUsd).filter((value) => typeof value === 'number');
+        return costs.length ? formatUsd(sum(costs)) : '-';
+      },
+    ],
+  ];
+}
+
 function loopTable(runs, columns, columnOf) {
   const runsOf = columnRuns(runs, columnOf);
   const lastRound = Math.max(0, ...runs.map((run) => run.rounds.length));
@@ -2591,6 +2608,7 @@ function loopTable(runs, columns, columnOf) {
     ...[...KNOWN_ROWS, VALID_EXTRAS_ROW, EXTRA_ONLY_ROW, ...ANSWER_ROWS].map(perRunRow),
     ['Tokens median', (list) => whole(median(list, 'tokens'))],
     ['Side-call tokens median', (list) => whole(median(list, 'sideCallTokens'))],
+    ...costTotalRow(runs),
     ['Loops with a fixer', (list) => withFixer(list).length],
     ['Fixer seconds median', (list) => oneDecimal(median(withFixer(list), 'fixerSeconds'))],
     ['Fixer tokens median', (list) => whole(median(withFixer(list), 'fixerTokens'))],
@@ -2599,8 +2617,6 @@ function loopTable(runs, columns, columnOf) {
   return measureTable(rows, columns, runsOf);
 }
 
-// The single reviews of a case group: runs of one round without round folders, with the model, effort, and served tier
-// that the transcripts show.
 function singleReviewTable(runs, columns, columnOf) {
   const runsOf = columnRuns(runs, columnOf);
   const seconds = (list) => summarize(list.map((run) => run.seconds));
@@ -2612,6 +2628,7 @@ function singleReviewTable(runs, columns, columnOf) {
     ['Seconds max', (list) => oneDecimal(seconds(list).max)],
     ...[...KNOWN_ROWS, VALID_EXTRAS_ROW, ...ANSWER_ROWS].map(perRunRow),
     ['Tokens median', (list) => whole(median(list, 'tokens'))],
+    ...costTotalRow(runs),
   ];
   return measureTable(rows, columns, runsOf);
 }
@@ -3442,13 +3459,21 @@ export function transcriptFacts(entries) {
   let requested = null;
   let userMessages = 0;
   let ompVersion = null;
+  let costUsd = 0;
+  let hasCost = false;
   for (const entry of entries) {
     ompVersion = runtimeVersion(entry) ?? ompVersion;
     if (entry.type === 'thinking_level_change') effort = entry.thinkingLevel ?? null;
     else if (entry.type === 'model_change' && typeof entry.model === 'string') model = entry.model;
     else if (entry.type === 'service_tier_change') requested = entry.serviceTier ?? null;
-    else if (entry.type === 'model_usage')
+    else if (entry.type === 'model_usage') {
       facts.sideCalls.push({ model: modelId(entry), purpose: entry.purpose ?? null, tokens: usageTokens(entry.usage) });
+      const sideCost = entry.usage?.cost?.total;
+      if (typeof sideCost === 'number' && Number.isFinite(sideCost)) {
+        costUsd += sideCost;
+        hasCost = true;
+      }
+    }
     else if (entry.type === 'message' && entry.message?.role === 'user') userMessages += 1;
     else if (entry.type === 'message' && entry.message?.role === 'assistant') {
       const { message } = entry;
@@ -3456,6 +3481,11 @@ export function transcriptFacts(entries) {
       if (failedRequest(message)) fact.failed = true;
       else if (abortedRequest(message)) fact.aborted = true;
       facts.messages.push(fact);
+      const turnCost = message.usage?.cost?.total;
+      if (typeof turnCost === 'number' && Number.isFinite(turnCost)) {
+        costUsd += turnCost;
+        hasCost = true;
+      }
       for (const { id, call } of toolCallsOf(message)) {
         toolCalls.push(call);
         if (id !== undefined) callsById.set(id, call);
@@ -3476,6 +3506,7 @@ export function transcriptFacts(entries) {
   }
   const family = tierFamily(model ?? facts.messages.find((message) => message.model)?.model ?? '');
   facts.requestedTier = family === null ? null : (requested?.[family] ?? null);
+  if (hasCost) facts.costUsd = Number(costUsd.toFixed(6));
   if (ompVersion !== null) facts.ompVersion = ompVersion;
   if (userMessages > 1) facts.revived = true;
   return toolCalls.length ? { ...facts, toolCalls } : facts;
@@ -3550,7 +3581,7 @@ export function checkTranscriptShape(entries, source = 'transcript') {
 // the owner or every repository (see OWNER_MENTION). An exclusion removes a repository or the owner only when it
 // covers the whole repository or the whole owner on GitHub: an exclusion of part of a repository, or of another site,
 // leaves the repository in the search. A dot that ends a sentence is not part of a repository name.
-function targetsBenchmark(query) {
+export function targetsBenchmark(query) {
   const repositoryName = (name) => (name === undefined ? undefined : name.replace(/\.+$/, '').toLowerCase());
   const mentions = (text) => [...text.matchAll(OWNER_MENTION)].map(([, name]) => repositoryName(name));
   const { owner, repositories } = BENCHMARK_REPOSITORY;
@@ -3760,7 +3791,7 @@ function isUnder(folder, target) {
 function scopeRules(
   runDir,
   round,
-  { pluginRoots, agentFiles, skillRoots, heldSkills, changedFiles, bundled, probe, urlCache = null, walkBudget },
+  { pluginRoots, agentFiles, skillRoots, heldSkills, changedFiles, bundled, workDir = null, probe, urlCache = null, walkBudget },
 ) {
   if (!Number.isSafeInteger(walkBudget) || walkBudget < 0) {
     throw new Error(`readScope: walkBudget must be a safe non-negative integer, not ${walkBudget}`);
@@ -3770,12 +3801,19 @@ function scopeRules(
   const [caseId, arm, run] = [caseDir, armDir, runDir].map((dir) => path.basename(dir));
   const rounds = Array.from({ length: round ?? 0 }, (_, index) => index + 1);
   const roundDirs = round === undefined ? [runDir] : rounds.map((number) => path.join(runDir, `round-${number}`));
-  const inputDirs = bundled ? [caseDir] : [caseDir, ...roundDirs];
-  const inputFolders = bundled ? BUNDLED_INPUT_FOLDERS : INPUT_FOLDERS;
-  const trees = rounds.map((number) =>
-    path.join(path.dirname(caseDir), JUDGE_TREES, runLabel(caseId, arm, runPath(run, number))),
-  );
-  const ownFiles = bundled ? [] : agentFiles;
+  const isolatedWork = workDir ? path.resolve(workDir) : null;
+  const inputDirs = isolatedWork ? [isolatedWork] : bundled ? [caseDir] : [caseDir, ...roundDirs];
+  const inputFolders = isolatedWork
+    ? ['snapshot', BASE_INSTRUCTIONS]
+    : bundled
+      ? BUNDLED_INPUT_FOLDERS
+      : INPUT_FOLDERS;
+  const trees = isolatedWork
+    ? []
+    : rounds.map((number) =>
+        path.join(path.dirname(caseDir), JUDGE_TREES, runLabel(caseId, arm, runPath(run, number))),
+      );
+  const ownFiles = bundled || isolatedWork ? [] : agentFiles;
   return {
     inputDirs,
     folders: [...inputDirs.flatMap((dir) => inputFolders.map((name) => path.join(dir, name))), ...trees],
@@ -3783,16 +3821,16 @@ function scopeRules(
       ? (name) => BUNDLED_INPUT_FILES.has(name)
       : (name) => INPUT_FILES.has(name) || name.endsWith('.diff'),
     // A bundled prompt names no copy of the plan contract, so a bundled reviewer has none (null).
-    contractCopy: bundled ? null : path.join(runDir, CONTRACT_COPY),
-    pluginRoots: bundled ? [] : pluginRoots,
+    contractCopy: bundled ? null : path.join(isolatedWork ?? runDir, CONTRACT_COPY),
+    pluginRoots: bundled || isolatedWork ? [] : pluginRoots,
     agentFiles: ownFiles.map((file) => path.resolve(file)),
     selfReview: ownFiles.length > 0,
     skillRoots: ownFiles.length > 0 ? skillRoots : [],
-    skillReads: !bundled,
+    skillReads: !bundled && !isolatedWork,
     measuredSkills: new Set([...REVIEWER_SKILLS, ...heldSkills]),
     changed: distinct([
       ...changedFiles.flatMap(changedPathKeys),
-      ...changedFiles.flatMap((file) => monolithPartKeys(file, path.join(caseDir, 'snapshot'), probe)),
+      ...changedFiles.flatMap((file) => monolithPartKeys(file, path.join(isolatedWork ?? caseDir, 'snapshot'), probe)),
     ]),
     // The link walk of each searched folder in this call, and its entry budget (see searchLeavesScope), and the allowed
     // roots after the file system follows their links (see realRoots).
@@ -3961,7 +3999,7 @@ function skillReadAllowed(key, rules) {
 
 // The folder of a path before its first glob segment (`base`), and the segments from that segment on (`rest`). A path
 // without a glob segment is its own base and has no rest.
-function globParts(target) {
+export function globParts(target) {
   const segments = target.split('/');
   const globAt = segments.findIndex((segment) => GLOB_CHARACTER.test(segment));
   if (globAt === -1) return { base: target, rest: [] };
@@ -3987,7 +4025,7 @@ function normalizeLocal(target) {
 // links (ELOOP), gives null, and no path is rebuilt after it. Each caller counts null as outside.
 const MAX_LINKS = 40;
 const MISSING_ENTRY = new Set(['ENOENT', 'ENOTDIR']);
-function linkedPath(target, links = 0) {
+export function linkedPath(target, links = 0) {
   if (links > MAX_LINKS) return null;
   const rest = [];
   for (let existing = target; ; ) {
@@ -4148,8 +4186,10 @@ function inPageCache(dir, cache) {
 // such as `settings.json?q=.mode`, so it must also be allowed as a literal path. The checks read the path after
 // normalizeLocal.
 function localPathAllowed(written, cwd, rules, searches = false) {
-  if (!path.isAbsolute(written) && typeof cwd !== 'string') return false;
-  const target = normalizeLocal(written);
+  const expanded = written === '~' || written.startsWith('~/') ? ompFile(written, cwd) : written;
+  if (expanded === null) return false;
+  if (!path.isAbsolute(expanded) && typeof cwd !== 'string') return false;
+  const target = normalizeLocal(expanded);
   const { base, rest } = globParts(target);
   if (rest.length > 0 && rules.probe(target) !== 'missing' && !partsAllowed(target, target, [], cwd, rules, searches)) {
     return false;
@@ -4188,7 +4228,7 @@ function rulesAllow(target, base, rest, searched, cwd, rules) {
 // that the result cut with `…`, or that cannot be parsed, is allowed unless its text names the owner, because its cut
 // part can hold the repository name. Every other URL must parse, and its decoded text decides: a URL whose text
 // `decodeURIComponent` refuses, such as one with a bad escape beside an encoded repository name, is outside.
-function webPageAllowed(target, { cited = false } = {}) {
+export function webPageAllowed(target, { cited = false } = {}) {
   const { owner, repositories } = BENCHMARK_REPOSITORY;
   const ownerMention = new RegExp(escapeRegExp(owner), 'i');
   if (cited && target.includes('…')) return !ownerMention.test(target);
@@ -4513,7 +4553,7 @@ function foldListColons(basePath, list) {
 // A local path split from its trailing read selector, as splitPathAndSel of omp 19.0.0 splits it: `{ path, sel }`, or
 // `{ path }` when the tail is no selector of omp (SPLIT_SELECTOR), such as `:notes`. `fold: false` keeps a colon inside
 // a list in the path.
-function splitSelector(rawPath, fold = true) {
+export function splitSelector(rawPath, fold = true) {
   const hoisted = SPLIT_PER_CHUNK_RAW.exec(rawPath);
   if (hoisted && /raw/i.test(hoisted[1])) {
     const chunks = hoisted[1].split(',').map((chunk) => chunk.replace(/^raw:|:raw$/gi, ''));
@@ -5102,6 +5142,7 @@ export function readScope(
     runDir,
     round,
     cwd = null,
+    workDir = null,
     pluginRoots = [],
     agentFiles = [],
     skillRoots = [],
@@ -5121,6 +5162,7 @@ export function readScope(
     heldSkills,
     changedFiles,
     bundled,
+    workDir,
     probe,
     urlCache,
     walkBudget,
@@ -5235,6 +5277,46 @@ export function readScope(
   if (missing.size) scope.missing = [...missing];
   if (queries.size) scope.queries = [...queries];
   return scope;
+}
+
+export function evaluateHeadlessReadScope(entries, { runDir, workDir, caseDir, family, sessionFile }) {
+  const { toolCalls } = transcriptFacts(entries);
+  const session = transcriptSession(entries);
+  const cwd = session.cwd ?? workDir;
+  const tools = toolCallResults(entries);
+  const probe = cachedProbe(cwd);
+  const changedFiles = caseChangedFiles(caseDir, family, undefined, runDir, probe);
+  const lists = readLists(tools, cwd, probe);
+  const urlCache = sessionFile && linkedTranscriptPath(sessionFile) === null ? urlSearchCache(sessionFile) : null;
+  const scope = readScope(toolCalls ?? [], {
+    runDir,
+    workDir,
+    cwd,
+    changedFiles,
+    lists,
+    probe,
+    urlCache,
+  });
+  const realWork = linkedPath(path.resolve(workDir));
+  const outside = new Set(scope.outside);
+  for (const call of tools.calls) {
+    const patternKeys = call.name === GREP_TOOL || call.name === 'ast_grep' ? ['glob'] : ['pattern', 'glob'];
+    for (const key of patternKeys) {
+      const value = call.arguments?.[key];
+      if (typeof value !== 'string' || !value.trim()) continue;
+      const trimmed = value.trim();
+      const unprefixed = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+      if (
+        unprefixed.includes('..') ||
+        unprefixed === '~' ||
+        unprefixed.startsWith('~/') ||
+        (path.isAbsolute(unprefixed) && (realWork === null || !isUnder(realWork, path.resolve(unprefixed))))
+      ) {
+        outside.add(`${call.name} ${key}: ${trimmed}`);
+      }
+    }
+  }
+  return { ...scope, outside: [...outside] };
 }
 
 // The `.jsonl` files under the session folder `dir`, at any depth. Each link is classified by its target before any
@@ -5576,7 +5658,7 @@ function workspaceOmpVersions(ws) {
 // columns of the comparison tables, `reference` names the column that the intervals and tests compare with, `margin`
 // adds the margin checks, `sequential` the sequential looks, and `lead` with `leadRef` the self-review lead (see
 // renderReport).
-export function reportCommand(ws, { keys, configs, arms, reference, margin, sequential, lead, leadRef } = {}) {
+export function reportCommand(ws, { keys, configs, arms, reference, margin, sequential, lead, leadRef, out } = {}) {
   if (margin !== undefined && !(margin < 50)) fail(`report --margin needs a margin below 50, not ${margin}`);
   if (reference !== undefined) {
     if (!reference) fail('report --reference needs the name of a column: an arm folder of --arms or a configuration');
@@ -5614,7 +5696,9 @@ export function reportCommand(ws, { keys, configs, arms, reference, margin, sequ
     );
   }
   const text = renderReport(scores, { configs, arms, reference, margin, sequential, lead, leadRef });
-  fs.writeFileSync(path.join(ws, 'report.md'), text);
+  const target = out ? path.resolve(out) : path.join(ws, 'report.md');
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, text);
   return scores;
 }
 
@@ -5871,7 +5955,7 @@ export function settingsCommand(ws) {
 }
 
 // The fields of a reviewer entry that only the current transcript of the reviewer gives.
-const TRANSCRIPT_ONLY_FIELDS = ['readScope', 'diffCoverage', 'ompVersion', 'revived', 'replyError'];
+const TRANSCRIPT_ONLY_FIELDS = ['readScope', 'diffCoverage', 'ompVersion', 'revived', 'replyError', 'costUsd'];
 
 // Fills the meta.json of each run or round folder from the transcripts of its dispatches and keeps every other field.
 // The transcript of a dispatch is the latest repeat of its name (see pickTranscript) among the transcripts whose task
@@ -6131,7 +6215,7 @@ const COMMANDS = {
     },
   },
   report: {
-    optional: ['--keys', '--configs', '--arms', '--reference', '--margin', '--lead', '--lead-ref'],
+    optional: ['--keys', '--configs', '--arms', '--reference', '--margin', '--lead', '--lead-ref', '--out'],
     switches: ['--sequential'],
     run: (ws, options) => {
       const margin = options['--margin'];
@@ -6144,8 +6228,10 @@ const COMMANDS = {
         sequential: options['--sequential'] === true,
         lead: nameList(options['--lead']),
         leadRef: options['--lead-ref'],
+        out: options['--out'],
       });
-      return [`report.md: ${scores.runs.length} runs`];
+      const label = options['--out'] ? path.resolve(options['--out']) : 'report.md';
+      return [`${label}: ${scores.runs.length} runs`];
     },
   },
   power: {
@@ -6216,7 +6302,7 @@ export function main([command, ...args]) {
 }
 
 // The options of score.mjs whose value is a path. plainPaths checks each with requirePlainPath, and gives `options`.
-const PATH_OPTIONS = ['--omp-sessions', '--cases', '--keys'];
+const PATH_OPTIONS = ['--omp-sessions', '--cases', '--keys', '--out'];
 const plainPaths = (options) => {
   for (const option of PATH_OPTIONS) {
     if (typeof options[option] === 'string') requirePlainPath(option, options[option]);

@@ -9,7 +9,7 @@
     "SoT/.omp/plugin/extensions/*.ts",
     "!SoT/.omp/plugin/extensions/*-core.ts",
     ".agents/skills/verify/scripts/*-*.ts",
-    ".agents/skills/review-benchmark/scripts/{capture,escapes,keys,outcomes,prepare,redact,score}.mjs",
+    ".agents/skills/review-benchmark/scripts/{capture,escapes,judge,keys,outcomes,prepare,redact,run,score}.mjs",
     ".agents/skills/review-benchmark/tests/{bun-driver,setup}.mjs"
   ],
   "project": [

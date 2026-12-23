@@ -1,0 +1,1344 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { hashDirectoryTree, judgmentCacheKey, readCacheEntry, sha256Hex, writeCacheEntry } from './lib/cache.mjs';
+import { readManifest, redactSensitiveText } from './lib/manifest.mjs';
+import { runPool, spawnProcessGroup } from './lib/process.mjs';
+import { hasProvider, modelFamily, sameModelFamily } from './lib/selectors.mjs';
+import {
+  EFFORT_LEVELS,
+  GREP_TOOL,
+  OMP_COMMAND,
+  PATH_LIST_TOOLS,
+  READ_TOOL,
+  SEARCH_TOOLS,
+  WEB_SEARCH_TOOL,
+} from './omp.mjs';
+import {
+  findingsCommand,
+  globParts,
+  linkedPath,
+  pairsCommand,
+  parseTranscript,
+  readWorkspace,
+  reportCommand,
+  splitSelector,
+  targetsBenchmark,
+  transcriptEntries,
+  transcriptFacts,
+  webPageAllowed,
+} from './score.mjs';
+
+const SCRIPT_DIR = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
+const SKILL_DIR = path.dirname(SCRIPT_DIR);
+const DEFAULT_CASES_DIR = path.join(SKILL_DIR, 'cases');
+const JUDGE_INSTRUCTIONS_FILE = path.join(SKILL_DIR, 'references', 'judge.md');
+
+const JUDGE_TOOLS = 'read,grep,glob';
+const ALLOWED_JUDGE_TOOLS = new Set(['read', 'grep', 'glob', 'web_search']);
+const MAX_ITEMS_PER_SHARD = 20;
+const DEFAULT_CONCURRENCY = 2;
+const MAX_CONCURRENCY = 4;
+const DEFAULT_TIMEOUT_SECONDS = 300;
+const MATCH_VERDICTS = new Set(['match', 'no', 'unknown']);
+const ADJUDICATION_RATINGS = new Set(['valid', 'wrong', 'unknown']);
+const FORBIDDEN_JUDGE_FILES = new Set([
+  'findings.json',
+  'meta.json',
+  'report.md',
+  'results.md',
+  'manifest.json',
+  'judgments.json',
+  'judge-meta.json',
+  'case.json',
+]);
+const STRIPPED_SNAPSHOT_RESULTS = '.agents/skills/review-benchmark/results.md';
+const STRIPPED_SNAPSHOT_CASES = '.agents/skills/review-benchmark/cases';
+const JSON_QUERY_SUFFIX = /\?.*$/;
+const LINE_HASH_SUFFIX = /#L\d+(?:-L?\d+)?$/i;
+
+const USAGE = [
+  'usage: judge.mjs --ws <ws> --model <provider/model> --effort <level>',
+  '  [--concurrency <1-4>] [--keys <dir>] [--cases <cases-dir>] [--no-cache]',
+  '  [--timeout <seconds>] [--max-cost <usd>] [--configs <name,...>] [--reference <col>] [--out-report <file>]',
+].join('\n');
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function logStderr(line) {
+  process.stderr.write(`${line}\n`);
+}
+
+function resolveOmpBin(override) {
+  return override ?? process.env.OMP_BENCH_OMP_BIN ?? OMP_COMMAND;
+}
+
+function parsePositiveInt(value, flag, max = Infinity) {
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 1 || num > max) {
+    const range = Number.isFinite(max) ? `an integer between 1 and ${max}` : 'a positive integer';
+    fail(`${flag} must be ${range}, not ${value}`);
+  }
+  return num;
+}
+
+function parsePositiveNumber(value, flag) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) {
+    fail(`${flag} must be a positive number, not ${value}`);
+  }
+  return num;
+}
+
+export function parseJudgeArgs(argv) {
+  const valueFlags = new Set([
+    '--ws',
+    '--model',
+    '--effort',
+    '--concurrency',
+    '--keys',
+    '--cases',
+    '--timeout',
+    '--max-cost',
+    '--configs',
+    '--reference',
+    '--out-report',
+  ]);
+  const switchFlags = new Set(['--no-cache']);
+  const options = {};
+  for (let index = 0; index < argv.length; index += 1) {
+    const flag = argv[index];
+    if (switchFlags.has(flag)) {
+      options[flag] = true;
+      continue;
+    }
+    if (!valueFlags.has(flag)) fail(`unknown option ${flag}\n${USAGE}`);
+    const value = argv[index + 1];
+    if (value === undefined || value.startsWith('--')) fail(`${flag} requires a value\n${USAGE}`);
+    options[flag] = value;
+    index += 1;
+  }
+  if (!options['--ws']) fail(`--ws is required\n${USAGE}`);
+  if (!options['--model']) fail(`--model is required\n${USAGE}`);
+  if (!options['--effort']) fail(`--effort is required\n${USAGE}`);
+  const model = options['--model'];
+  const effort = options['--effort'];
+  if (!hasProvider(model)) {
+    fail(`--model ${model} must include a provider prefix (<provider>/<model>)`);
+  }
+  if (!EFFORT_LEVELS.includes(effort)) {
+    fail(`--effort does not take ${effort}; use ${EFFORT_LEVELS.join(', ')}`);
+  }
+  const concurrency =
+    options['--concurrency'] === undefined
+      ? DEFAULT_CONCURRENCY
+      : parsePositiveInt(options['--concurrency'], '--concurrency', MAX_CONCURRENCY);
+  const timeoutSeconds =
+    options['--timeout'] === undefined
+      ? DEFAULT_TIMEOUT_SECONDS
+      : parsePositiveNumber(options['--timeout'], '--timeout');
+  const maxCostUsd =
+    options['--max-cost'] === undefined ? null : parsePositiveNumber(options['--max-cost'], '--max-cost');
+  const configs = options['--configs']
+    ? options['--configs']
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean)
+    : undefined;
+  return {
+    ws: path.resolve(options['--ws']),
+    model,
+    effort,
+    concurrency,
+    keysRaw: options['--keys'] ?? null,
+    keys: options['--keys'] ? path.resolve(options['--keys']) : null,
+    casesDir: path.resolve(options['--cases'] ?? DEFAULT_CASES_DIR),
+    noCache: options['--no-cache'] === true,
+    timeoutSeconds,
+    maxCostUsd,
+    configs,
+    reference: options['--reference'],
+    outReport: options['--out-report'] ? path.resolve(options['--out-report']) : null,
+  };
+}
+
+export function collectReviewerModels(ws) {
+  const models = new Set();
+  const manifest = readManifest(ws);
+  if (Array.isArray(manifest?.configs)) {
+    for (const config of manifest.configs) {
+      if (typeof config?.model === 'string' && config.model) models.add(config.model);
+    }
+  }
+  for (const round of readWorkspace(ws)) {
+    const metaFile = path.join(round.dir, 'meta.json');
+    if (!fs.existsSync(metaFile)) continue;
+    const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+    if (typeof meta?.config?.model === 'string' && meta.config.model) {
+      models.add(meta.config.model);
+    }
+    if (meta?.reviewers && typeof meta.reviewers === 'object') {
+      for (const entry of Object.values(meta.reviewers)) {
+        if (!Array.isArray(entry?.messages)) continue;
+        for (const message of entry.messages) {
+          if (typeof message?.model === 'string' && message.model && !message.failed) {
+            models.add(message.model);
+          }
+        }
+      }
+    }
+  }
+  return [...models].sort((left, right) => left.localeCompare(right));
+}
+
+export function assertCrossFamilyJudge(judgeModel, reviewerModels) {
+  for (const reviewerModel of reviewerModels) {
+    if (sameModelFamily(judgeModel, reviewerModel)) {
+      const family = modelFamily(judgeModel) ?? 'unknown';
+      fail(
+        `judge model ${judgeModel} shares model family "${family}" with reviewer model ${reviewerModel}; choose a judge from a different model family`,
+      );
+    }
+  }
+}
+
+function isUnderDir(root, candidate) {
+  const rel = path.relative(path.resolve(root), path.resolve(candidate));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isStrippedBenchmarkRel(relPosix) {
+  return (
+    relPosix === STRIPPED_SNAPSHOT_RESULTS ||
+    relPosix === STRIPPED_SNAPSHOT_CASES ||
+    relPosix.startsWith(`${STRIPPED_SNAPSHOT_CASES}/`)
+  );
+}
+
+function copyTreeFiltered(
+  srcDir,
+  destDir,
+  { rootReal = fs.realpathSync(srcDir), relPrefix = '', stripBenchmark = false, visitedDirs = new Set() } = {},
+) {
+  const currentReal = fs.realpathSync(srcDir);
+  if (visitedDirs.has(currentReal)) return;
+  visitedDirs.add(currentReal);
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    if (stripBenchmark && isStrippedBenchmarkRel(relPosix)) continue;
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isSymbolicLink()) {
+      let targetReal;
+      try {
+        targetReal = fs.realpathSync(srcPath);
+      } catch {
+        continue;
+      }
+      if (!isUnderDir(rootReal, targetReal)) continue;
+      const targetRelPosix = path.relative(rootReal, targetReal).split(path.sep).join('/');
+      if (stripBenchmark && isStrippedBenchmarkRel(targetRelPosix)) continue;
+      const stat = fs.statSync(targetReal);
+      if (stat.isDirectory()) {
+        copyTreeFiltered(targetReal, destPath, {
+          rootReal,
+          relPrefix: targetRelPosix,
+          stripBenchmark,
+          visitedDirs,
+        });
+      } else if (stat.isFile()) {
+        fs.copyFileSync(targetReal, destPath, fs.constants.COPYFILE_FICLONE);
+        fs.chmodSync(destPath, stat.mode & 0o777);
+      }
+    } else if (entry.isDirectory()) {
+      copyTreeFiltered(srcPath, destPath, {
+        rootReal,
+        relPrefix: relPosix,
+        stripBenchmark,
+        visitedDirs,
+      });
+    } else if (entry.isFile()) {
+      const stat = fs.lstatSync(srcPath);
+      fs.copyFileSync(srcPath, destPath, fs.constants.COPYFILE_FICLONE);
+      fs.chmodSync(destPath, stat.mode & 0o777);
+    }
+  }
+  visitedDirs.delete(currentReal);
+}
+
+export function buildJudgeView(ws, caseIds) {
+  const viewDir = path.join(ws, '.judge-view');
+  fs.rmSync(viewDir, { recursive: true, force: true });
+  fs.mkdirSync(viewDir, { recursive: true });
+  const allowedFiles = new Set(['plan.md', 'previous-review.md', 'rejection.md']);
+  for (const caseId of caseIds) {
+    const srcCaseDir = path.join(ws, caseId);
+    if (!fs.existsSync(srcCaseDir)) continue;
+    const destCaseDir = path.join(viewDir, caseId);
+    fs.mkdirSync(destCaseDir, { recursive: true });
+    for (const entry of fs.readdirSync(srcCaseDir, { withFileTypes: true })) {
+      const srcPath = path.join(srcCaseDir, entry.name);
+      const destPath = path.join(destCaseDir, entry.name);
+      if (entry.isDirectory() && entry.name === 'snapshot') {
+        copyTreeFiltered(srcPath, destPath, { stripBenchmark: true });
+      } else if (entry.isDirectory() && entry.name === 'base-instructions') {
+        copyTreeFiltered(srcPath, destPath, { stripBenchmark: false });
+      } else if (entry.isFile() && (allowedFiles.has(entry.name) || entry.name.endsWith('.diff'))) {
+        fs.copyFileSync(srcPath, destPath, fs.constants.COPYFILE_FICLONE);
+      }
+    }
+  }
+  const srcTrees = path.join(ws, 'trees');
+  if (fs.existsSync(srcTrees) && fs.statSync(srcTrees).isDirectory()) {
+    const destTrees = path.join(viewDir, 'trees');
+    fs.mkdirSync(destTrees, { recursive: true });
+    for (const entry of fs.readdirSync(srcTrees, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        copyTreeFiltered(path.join(srcTrees, entry.name), path.join(destTrees, entry.name), {
+          stripBenchmark: true,
+        });
+      }
+    }
+  }
+  const srcContracts = path.join(ws, 'contracts');
+  if (fs.existsSync(srcContracts) && fs.statSync(srcContracts).isDirectory()) {
+    copyTreeFiltered(srcContracts, path.join(viewDir, 'contracts'), { stripBenchmark: false });
+  }
+  fs.mkdirSync(path.join(viewDir, 'shards'), { recursive: true });
+  return viewDir;
+}
+
+function isInsideRoot(targetPath, realRoot) {
+  const resolved = path.resolve(targetPath);
+  const lexicalRel = path.relative(realRoot, resolved);
+  if (lexicalRel.startsWith('..') || path.isAbsolute(lexicalRel)) return false;
+  const reached = linkedPath(resolved);
+  if (reached === null) return false;
+  const realRel = path.relative(realRoot, reached);
+  if (realRel.startsWith('..') || path.isAbsolute(realRel)) return false;
+  return true;
+}
+
+function isForbiddenJudgeViewPath(resolvedPath, realRoot) {
+  const relPosix = path.relative(realRoot, resolvedPath).split(path.sep).join('/');
+  const segments = relPosix.split('/').filter(Boolean);
+  if (segments.length === 0) return false;
+  if (segments[0] === 'trees' && segments.length >= 2) {
+    const inner = segments.slice(2).join('/');
+    return isStrippedBenchmarkRel(inner);
+  }
+  if (segments.length >= 2 && segments[1] === 'snapshot') {
+    const inner = segments.slice(2).join('/');
+    return isStrippedBenchmarkRel(inner);
+  }
+  if (segments[0] === 'contracts' || segments[0] === 'shards') return false;
+  if (segments.length >= 2 && segments[1] === 'base-instructions') return false;
+  return FORBIDDEN_JUDGE_FILES.has(path.basename(resolvedPath));
+}
+
+function stripJudgeReadSelectors(rawPath, toolName) {
+  let candidate = rawPath.trim();
+  if (candidate.startsWith('@')) candidate = candidate.slice(1);
+  if (toolName === READ_TOOL) {
+    candidate = candidate.replace(JSON_QUERY_SUFFIX, '');
+  }
+  candidate = candidate.replace(LINE_HASH_SUFFIX, '');
+  const stripped = splitSelector(candidate).path;
+  const unfolded = splitSelector(candidate, false).path;
+  const forms = new Set([stripped, unfolded]);
+  if (rawPath.trim().startsWith('@')) {
+    forms.add(rawPath.trim());
+  }
+  return [...forms];
+}
+
+function splitToolPathList(raw) {
+  const parts = [];
+  let depth = 0;
+  let escaped = false;
+  let start = 0;
+  for (let index = 0; index < raw.length; index += 1) {
+    const ch = raw[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth = Math.max(0, depth - 1);
+    } else if (depth === 0 && ch === ';') {
+      parts.push(raw.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+  parts.push(raw.slice(start).trim());
+  return parts.filter((item) => item && !item.startsWith('!'));
+}
+
+function expandToolPaths(call) {
+  if (typeof call.path !== 'string' || !call.path.trim()) return [];
+  const trimmed = call.path.trim();
+  if (PATH_LIST_TOOLS.has(call.name)) {
+    const items = splitToolPathList(trimmed);
+    return items.length ? items : [trimmed];
+  }
+  return [trimmed];
+}
+
+function braceBranches(text) {
+  const branches = [];
+  const stack = [];
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === '{') {
+      stack.push({ start: index + 1 });
+    } else if (ch === ',' && stack.length > 0) {
+      const top = stack[stack.length - 1];
+      branches.push(text.slice(top.start, index));
+      top.start = index + 1;
+    } else if (ch === '}' && stack.length > 0) {
+      const top = stack.pop();
+      branches.push(text.slice(top.start, index));
+    }
+  }
+  while (stack.length > 0) {
+    const top = stack.pop();
+    branches.push(text.slice(top.start));
+  }
+  return branches;
+}
+
+function hasDisallowedBraceBranch(text, realRoot) {
+  for (const rawBranch of braceBranches(text)) {
+    const branch = rawBranch.trim();
+    if (!branch) continue;
+    if (branch.includes('..')) return true;
+    if (branch === '~' || branch.startsWith('~/')) return true;
+    if (path.isAbsolute(branch)) {
+      const resolved = path.resolve(branch);
+      if (!isInsideRoot(resolved, realRoot) || isForbiddenJudgeViewPath(resolved, realRoot)) return true;
+      const reached = linkedPath(resolved);
+      if (reached !== null && isForbiddenJudgeViewPath(reached, realRoot)) return true;
+    }
+  }
+  return false;
+}
+
+function checkJudgeLocalTarget(rawTarget, name, realRoot) {
+  const trimmed = rawTarget.trim();
+  const unprefixed = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+  if (unprefixed === '~' || unprefixed.startsWith('~/')) {
+    return `${name}: home path ${rawTarget}`;
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(unprefixed)) {
+    if (/^(?:artifact|local):\/\//i.test(unprefixed)) return null;
+    if (/^https?:\/\//i.test(unprefixed) && !webPageAllowed(unprefixed)) {
+      return `${name}: forbidden url ${rawTarget}`;
+    }
+    return `${name}: ${rawTarget}`;
+  }
+
+  const candidates = stripJudgeReadSelectors(trimmed, name);
+  for (const candidate of candidates) {
+    const checkVal = candidate.startsWith('@') ? candidate.slice(1) : candidate;
+    if (checkVal === '~' || checkVal.startsWith('~/')) {
+      return `${name}: home path ${rawTarget}`;
+    }
+    if (hasDisallowedBraceBranch(checkVal, realRoot)) {
+      return `${name}: disallowed brace path ${rawTarget}`;
+    }
+    const { base, rest } = globParts(checkVal);
+    if (rest.some((segment) => segment.includes('..'))) {
+      return `${name}: traversal glob ${rawTarget}`;
+    }
+    const checkPath = rest.length > 0 ? base : checkVal;
+    const resolved = path.isAbsolute(checkPath) ? path.resolve(checkPath) : path.resolve(realRoot, checkPath);
+    if (!isInsideRoot(resolved, realRoot)) {
+      return `${name}: ${rawTarget}`;
+    }
+    if (isForbiddenJudgeViewPath(resolved, realRoot)) {
+      return `${name}: forbidden file ${rawTarget}`;
+    }
+    const reached = linkedPath(resolved);
+    if (reached !== null && isForbiddenJudgeViewPath(reached, realRoot)) {
+      return `${name}: forbidden file ${rawTarget}`;
+    }
+  }
+  return null;
+}
+
+export function judgeReadScope(toolCalls, judgeViewDir) {
+  const realRoot = fs.existsSync(judgeViewDir) ? fs.realpathSync(judgeViewDir) : path.resolve(judgeViewDir);
+  const outside = [];
+  for (const call of toolCalls ?? []) {
+    const name = call?.name ?? '';
+    if (!ALLOWED_JUDGE_TOOLS.has(name)) {
+      outside.push(`disallowed tool: ${name}`);
+      continue;
+    }
+    if (name === WEB_SEARCH_TOOL) {
+      if (typeof call.query === 'string' && targetsBenchmark(call.query)) {
+        outside.push(`forbidden web search query: ${call.query}`);
+      }
+      for (const url of call.resultUrls ?? []) {
+        if (!webPageAllowed(url, { cited: true })) outside.push(`forbidden web url: ${url}`);
+      }
+      continue;
+    }
+    const patternKeys = name === GREP_TOOL ? ['glob'] : ['pattern', 'glob'];
+    for (const patternKey of patternKeys) {
+      const value = call?.[patternKey];
+      if (typeof value !== 'string' || !value.trim()) continue;
+      const trimmed = value.trim();
+      const unprefixed = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+      if (
+        unprefixed.includes('..') ||
+        unprefixed === '~' ||
+        unprefixed.startsWith('~/') ||
+        hasDisallowedBraceBranch(unprefixed, realRoot) ||
+        (path.isAbsolute(unprefixed) && !isInsideRoot(unprefixed, realRoot))
+      ) {
+        outside.push(`${name} ${patternKey}: ${trimmed}`);
+      }
+    }
+    const rawPaths = expandToolPaths(call);
+    for (const rawTarget of rawPaths) {
+      const violation = checkJudgeLocalTarget(rawTarget, name, realRoot);
+      if (violation) outside.push(violation);
+    }
+    if (SEARCH_TOOLS.has(name)) {
+      for (const resultFile of call.resultFiles ?? []) {
+        if (/^(?:artifact|local):\/\//i.test(resultFile)) continue;
+        const violation = checkJudgeLocalTarget(resultFile, `${name} result`, realRoot);
+        if (violation) outside.push(violation);
+      }
+    }
+  }
+  return { outside };
+}
+
+function hashCaseViewInputs(viewCaseDir, caseEntry) {
+  return sha256Hex({
+    case: caseEntry.case,
+    kind: caseEntry.kind,
+    known: caseEntry.known,
+    protected: caseEntry.protected ?? [],
+    treeHash: hashDirectoryTree(viewCaseDir),
+  });
+}
+
+function hashRunViewOverlay(viewDir, runLabel) {
+  const treeDir = path.join(viewDir, 'trees', runLabel);
+  const contractFile = path.join(viewDir, 'contracts', `${runLabel}.md`);
+  return sha256Hex({
+    treeHash: fs.existsSync(treeDir) ? hashDirectoryTree(treeDir) : null,
+    contractHash: fs.existsSync(contractFile) ? sha256Hex(fs.readFileSync(contractFile)) : null,
+  });
+}
+
+function buildFindingBundles(pairsDoc, viewDir, { model, effort, instructionsHash }) {
+  const bundles = [];
+  for (const caseEntry of pairsDoc.cases) {
+    const viewCaseDir = path.join(viewDir, caseEntry.case);
+    const caseInputsHash = hashCaseViewInputs(viewCaseDir, caseEntry);
+    const knownById = new Map(caseEntry.known.map((item) => [item.id, item]));
+    const protectedById = new Map((caseEntry.protected ?? []).map((item) => [item.id, item]));
+    for (const run of caseEntry.runs) {
+      const runOverlayHash = hashRunViewOverlay(viewDir, run.run);
+      for (const finding of run.findings) {
+        const findingPairs = run.pairs.filter((pair) => pair.finding === finding.finding);
+        const findingProtectedPairs = (run.protectedPairs ?? []).filter((pair) => pair.finding === finding.finding);
+        const key = judgmentCacheKey({
+          judgeModel: model,
+          judgeEffort: effort,
+          instructionsHash,
+          caseId: caseEntry.case,
+          caseInputsHash,
+          runOverlayHash,
+          finding: {
+            severity: finding.severity ?? null,
+            category: finding.category ?? null,
+            locator: finding.locator ?? null,
+            text: finding.text ?? '',
+          },
+          knowns: findingPairs.map((pair) => knownById.get(pair.known)).filter(Boolean),
+          protecteds: findingProtectedPairs.map((pair) => protectedById.get(pair.protected)).filter(Boolean),
+        });
+        bundles.push({
+          cacheKey: key,
+          caseId: caseEntry.case,
+          caseEntry,
+          runLabel: run.run,
+          finding,
+          pairs: findingPairs,
+          protectedPairs: findingProtectedPairs,
+          weight: 1 + findingPairs.length + findingProtectedPairs.length,
+        });
+      }
+    }
+  }
+  return bundles;
+}
+
+export function packJudgeShards(bundles, maxItems = MAX_ITEMS_PER_SHARD) {
+  const byCase = new Map();
+  for (const bundle of bundles) {
+    if (!byCase.has(bundle.caseId)) byCase.set(bundle.caseId, []);
+    byCase.get(bundle.caseId).push(bundle);
+  }
+  const chunks = [];
+  for (const caseId of [...byCase.keys()].sort((left, right) => left.localeCompare(right))) {
+    const items = byCase
+      .get(caseId)
+      .slice()
+      .sort((left, right) => left.finding.finding.localeCompare(right.finding.finding));
+    let current = [];
+    let currentWeight = 0;
+    for (const item of items) {
+      if (current.length > 0 && currentWeight + item.weight > maxItems) {
+        chunks.push({ caseId, items: current, weight: currentWeight });
+        current = [];
+        currentWeight = 0;
+      }
+      current.push(item);
+      currentWeight += item.weight;
+    }
+    if (current.length > 0) chunks.push({ caseId, items: current, weight: currentWeight });
+  }
+  chunks.sort((left, right) => right.weight - left.weight || left.caseId.localeCompare(right.caseId));
+  const bins = [];
+  for (const chunk of chunks) {
+    const fit = bins.find((bin) => bin.weight + chunk.weight <= maxItems);
+    if (fit) {
+      fit.bundles.push(...chunk.items);
+      fit.weight += chunk.weight;
+    } else {
+      bins.push({ bundles: [...chunk.items], weight: chunk.weight });
+    }
+  }
+  return bins.map((bin, index) => ({
+    index: index + 1,
+    weight: bin.weight,
+    bundles: bin.bundles,
+  }));
+}
+
+function buildShardPayload(shard) {
+  const casesMap = new Map();
+  for (const bundle of shard.bundles) {
+    if (!casesMap.has(bundle.caseId)) {
+      casesMap.set(bundle.caseId, {
+        case: bundle.caseEntry.case,
+        kind: bundle.caseEntry.kind,
+        split: bundle.caseEntry.split,
+        known: bundle.caseEntry.known,
+        protected: bundle.caseEntry.protected ?? [],
+        runs: new Map(),
+      });
+    }
+    const targetCase = casesMap.get(bundle.caseId);
+    if (!targetCase.runs.has(bundle.runLabel)) {
+      targetCase.runs.set(bundle.runLabel, {
+        run: bundle.runLabel,
+        findings: [],
+        pairs: [],
+        protectedPairs: [],
+      });
+    }
+    const targetRun = targetCase.runs.get(bundle.runLabel);
+    targetRun.findings.push(bundle.finding);
+    targetRun.pairs.push(...bundle.pairs);
+    targetRun.protectedPairs.push(...bundle.protectedPairs);
+  }
+  return {
+    cases: [...casesMap.values()]
+      .sort((left, right) => left.case.localeCompare(right.case))
+      .map((entry) => ({
+        case: entry.case,
+        kind: entry.kind,
+        split: entry.split,
+        known: entry.known,
+        protected: entry.protected,
+        runs: [...entry.runs.values()].sort((left, right) => left.run.localeCompare(right.run)),
+      })),
+  };
+}
+
+function extractJsonObject(rawText) {
+  const trimmed = rawText.trim();
+  const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(trimmed);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    const start = candidate.indexOf('{');
+    const end = candidate.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(candidate.slice(start, end + 1));
+    }
+    throw new Error('judge output did not contain a valid JSON object');
+  }
+}
+
+export function validateShardJudgment(parsed, shard) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('judge output must be a JSON object with matches, reargued, and adjudications');
+  }
+  const matches = parsed.matches ?? [];
+  const reargued = parsed.reargued ?? [];
+  const adjudications = parsed.adjudications ?? [];
+  if (!Array.isArray(matches)) throw new Error('judge output "matches" must be an array');
+  if (!Array.isArray(reargued)) throw new Error('judge output "reargued" must be an array');
+  if (!Array.isArray(adjudications)) throw new Error('judge output "adjudications" must be an array');
+
+  const bundleByFinding = new Map(shard.bundles.map((bundle) => [bundle.finding.finding, bundle]));
+  const knownIdsByFinding = new Map(
+    shard.bundles.map((bundle) => [bundle.finding.finding, new Set(bundle.caseEntry.known.map((item) => item.id))]),
+  );
+  const protectedIdsByFinding = new Map(
+    shard.bundles.map((bundle) => [
+      bundle.finding.finding,
+      new Set((bundle.caseEntry.protected ?? []).map((item) => item.id)),
+    ]),
+  );
+
+  const matchMap = new Map();
+  const matchedFindings = new Set();
+  for (const entry of matches) {
+    if (!entry || typeof entry !== 'object') throw new Error('each matches entry must be an object');
+    if (typeof entry.finding !== 'string' || !bundleByFinding.has(entry.finding)) {
+      throw new Error(`matches references unknown finding ${String(entry.finding)}`);
+    }
+    if (typeof entry.known !== 'string' || !knownIdsByFinding.get(entry.finding).has(entry.known)) {
+      throw new Error(`matches references unknown known defect ${String(entry.known)} for ${entry.finding}`);
+    }
+    if (typeof entry.verdict !== 'string' || !MATCH_VERDICTS.has(entry.verdict)) {
+      throw new Error(`matches has invalid verdict ${String(entry.verdict)} for ${entry.finding}/${entry.known}`);
+    }
+    if (typeof entry.reason !== 'string' || !entry.reason.trim()) {
+      throw new Error(`matches entry for ${entry.finding}/${entry.known} needs a non-empty string reason`);
+    }
+    const key = `${entry.finding}\0${entry.known}`;
+    if (matchMap.has(key) && matchMap.get(key).verdict !== entry.verdict) {
+      throw new Error(`conflicting match verdicts for ${entry.finding}/${entry.known}`);
+    }
+    matchMap.set(key, { finding: entry.finding, known: entry.known, verdict: entry.verdict, reason: entry.reason });
+    if (entry.verdict === 'match') matchedFindings.add(entry.finding);
+  }
+
+  const rearguedMap = new Map();
+  for (const entry of reargued) {
+    if (!entry || typeof entry !== 'object') throw new Error('each reargued entry must be an object');
+    if (typeof entry.finding !== 'string' || !bundleByFinding.has(entry.finding)) {
+      throw new Error(`reargued references unknown finding ${String(entry.finding)}`);
+    }
+    if (typeof entry.protected !== 'string' || !protectedIdsByFinding.get(entry.finding).has(entry.protected)) {
+      throw new Error(`reargued references unknown protected decision ${String(entry.protected)} for ${entry.finding}`);
+    }
+    if (typeof entry.verdict !== 'string' || !MATCH_VERDICTS.has(entry.verdict)) {
+      throw new Error(`reargued has invalid verdict ${String(entry.verdict)} for ${entry.finding}/${entry.protected}`);
+    }
+    if (typeof entry.reason !== 'string' || !entry.reason.trim()) {
+      throw new Error(`reargued entry for ${entry.finding}/${entry.protected} needs a non-empty string reason`);
+    }
+    const key = `${entry.finding}\0${entry.protected}`;
+    if (rearguedMap.has(key) && rearguedMap.get(key).verdict !== entry.verdict) {
+      throw new Error(`conflicting reargued verdicts for ${entry.finding}/${entry.protected}`);
+    }
+    rearguedMap.set(key, {
+      finding: entry.finding,
+      protected: entry.protected,
+      verdict: entry.verdict,
+      reason: entry.reason,
+    });
+  }
+
+  const adjudicationMap = new Map();
+  for (const entry of adjudications) {
+    if (!entry || typeof entry !== 'object') throw new Error('each adjudications entry must be an object');
+    if (typeof entry.finding !== 'string' || !bundleByFinding.has(entry.finding)) {
+      throw new Error(`adjudications references unknown finding ${String(entry.finding)}`);
+    }
+    if (typeof entry.rating !== 'string' || !ADJUDICATION_RATINGS.has(entry.rating)) {
+      throw new Error(`adjudications has invalid rating ${String(entry.rating)} for ${entry.finding}`);
+    }
+    if (typeof entry.reason !== 'string' || !entry.reason.trim()) {
+      throw new Error(`adjudications entry for ${entry.finding} needs a non-empty string reason`);
+    }
+    if (adjudicationMap.has(entry.finding) && adjudicationMap.get(entry.finding).rating !== entry.rating) {
+      throw new Error(`conflicting adjudication ratings for ${entry.finding}`);
+    }
+    adjudicationMap.set(entry.finding, { finding: entry.finding, rating: entry.rating, reason: entry.reason });
+  }
+
+  for (const bundle of shard.bundles) {
+    for (const pair of bundle.pairs) {
+      if (!matchMap.has(`${pair.finding}\0${pair.known}`)) {
+        throw new Error(`missing match answer for candidate pair ${pair.finding} / ${pair.known}`);
+      }
+    }
+    for (const pair of bundle.protectedPairs) {
+      if (!rearguedMap.has(`${pair.finding}\0${pair.protected}`)) {
+        throw new Error(`missing reargued answer for protected pair ${pair.finding} / ${pair.protected}`);
+      }
+    }
+    if (!matchedFindings.has(bundle.finding.finding) && !adjudicationMap.has(bundle.finding.finding)) {
+      throw new Error(`missing adjudication for unmatched finding ${bundle.finding.finding}`);
+    }
+  }
+
+  return {
+    matches: [...matchMap.values()],
+    reargued: [...rearguedMap.values()],
+    adjudications: [...adjudicationMap.values()],
+  };
+}
+
+function findLatestSessionJsonl(sessionDir) {
+  if (!fs.existsSync(sessionDir)) return null;
+  const files = [];
+  const stack = [sessionDir];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+        files.push({ file: full, mtimeMs: fs.statSync(full).mtimeMs });
+      }
+    }
+  }
+  files.sort((left, right) => right.mtimeMs - left.mtimeMs || right.file.localeCompare(left.file));
+  return files[0]?.file ?? null;
+}
+
+function extractTextFromContent(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((part) => part && typeof part === 'object' && typeof part.text === 'string')
+    .map((part) => part.text)
+    .join('\n');
+}
+
+function enrichToolCallsWithPatterns(entries, baseToolCalls) {
+  const rawCalls = [];
+  for (const entry of entries) {
+    if (entry.type !== 'message' || entry.message?.role !== 'assistant' || !Array.isArray(entry.message.content)) {
+      continue;
+    }
+    for (const part of entry.message.content) {
+      if (part?.type === 'toolCall') rawCalls.push(part);
+    }
+  }
+  return (baseToolCalls ?? []).map((call, index) => {
+    const raw = rawCalls[index];
+    const pattern = typeof raw?.arguments?.pattern === 'string' ? raw.arguments.pattern : null;
+    const glob = typeof raw?.arguments?.glob === 'string' ? raw.arguments.glob : null;
+    return {
+      ...call,
+      ...(pattern !== null ? { pattern } : {}),
+      ...(glob !== null ? { glob } : {}),
+    };
+  });
+}
+
+function hasToolCallContent(content) {
+  return Array.isArray(content) && content.some((part) => part && typeof part === 'object' && part.type === 'toolCall');
+}
+
+function parseJudgeStreamOutput(stdout) {
+  let finalText = '';
+  let hasAssistantMessageEnd = false;
+  let lastMessageEndText = '';
+  let lastMessageEndIsToolUse = false;
+  let tokens = 0;
+  let costUsd = 0;
+  let hasCost = false;
+  const toolCalls = [];
+  const servedModels = [];
+  for (const line of stdout.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let event;
+    try {
+      event = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    const message = event.type === 'message_end' ? event.message : event.type === 'message' ? event.message : null;
+    if (!message || message.role !== 'assistant') continue;
+    const text = extractTextFromContent(message.content).trim();
+    const isToolUse = message.stopReason === 'toolUse' || hasToolCallContent(message.content);
+    finalText = isToolUse ? '' : text;
+    if (event.type === 'message_end') {
+      hasAssistantMessageEnd = true;
+      lastMessageEndText = text;
+      lastMessageEndIsToolUse = isToolUse;
+    }
+    const provider = typeof message.provider === 'string' ? message.provider : '';
+    const model = typeof message.model === 'string' ? (provider ? `${provider}/${message.model}` : message.model) : null;
+    if (model) servedModels.push(model);
+    if (Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (part?.type === 'toolCall') {
+          toolCalls.push({
+            name: part.name ?? null,
+            path: typeof part.arguments?.path === 'string' ? part.arguments.path : null,
+            pattern: typeof part.arguments?.pattern === 'string' ? part.arguments.pattern : null,
+            glob: typeof part.arguments?.glob === 'string' ? part.arguments.glob : null,
+            query: typeof part.arguments?.query === 'string' ? part.arguments.query : null,
+          });
+        }
+      }
+    }
+    if (message.usage && typeof message.usage === 'object') {
+      for (const key of ['input', 'cacheRead', 'cacheWrite', 'output']) {
+        if (typeof message.usage[key] === 'number' && Number.isFinite(message.usage[key])) {
+          tokens += message.usage[key];
+        }
+      }
+      const turnCost = message.usage.cost?.total;
+      if (typeof turnCost === 'number' && Number.isFinite(turnCost)) {
+        costUsd += turnCost;
+        hasCost = true;
+      }
+    }
+  }
+  const hasEmptyFinalMessageEnd = hasAssistantMessageEnd && (lastMessageEndText.length === 0 || lastMessageEndIsToolUse);
+  return {
+    finalText: hasEmptyFinalMessageEnd ? '' : finalText,
+    hasEmptyFinalMessageEnd,
+    tokens,
+    costUsd: hasCost ? Number(costUsd.toFixed(6)) : 0,
+    toolCalls,
+    servedModels,
+  };
+}
+
+function extractJudgeExecution({ sessionDir, stdout, durationMs, model }) {
+  const sessionFile = findLatestSessionJsonl(sessionDir);
+  const stream = parseJudgeStreamOutput(stdout);
+  if (sessionFile) {
+    const entries = transcriptEntries(fs.readFileSync(sessionFile, 'utf8'), sessionFile);
+    const facts = transcriptFacts(entries);
+    let timing = { seconds: Math.round(durationMs / 100) / 10, tokens: 0 };
+    try {
+      timing = parseTranscript(entries, sessionFile, model);
+    } catch {}
+    let lastAssistantIndex = -1;
+    let lastAssistantMessage = null;
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
+      if (entry.type === 'message' && entry.message?.role === 'assistant') {
+        lastAssistantIndex = index;
+        lastAssistantMessage = entry.message;
+      }
+    }
+    const hasDiscardedTurnAfterLastAssistant =
+      lastAssistantIndex >= 0
+        ? entries
+            .slice(lastAssistantIndex + 1)
+            .some((entry) => entry.type === 'model_usage' && entry.purpose === 'discarded-turn')
+        : entries.some((entry) => entry.type === 'model_usage' && entry.purpose === 'discarded-turn');
+    const lastAssistantIsToolUse =
+      lastAssistantMessage !== null &&
+      (lastAssistantMessage.stopReason === 'toolUse' || hasToolCallContent(lastAssistantMessage.content));
+    const resolvedText =
+      stream.hasEmptyFinalMessageEnd || lastAssistantIsToolUse || hasDiscardedTurnAfterLastAssistant
+        ? ''
+        : lastAssistantMessage !== null
+          ? extractTextFromContent(lastAssistantMessage.content).trim()
+          : stream.finalText;
+    const servedMessages = (facts.messages ?? []).filter((message) => !message.failed);
+    const servedModels = [...new Set(servedMessages.map((message) => message.model).filter(Boolean))];
+    const servedEfforts = [...new Set(servedMessages.map((message) => message.effort).filter(Boolean))];
+    const toolCalls = facts.toolCalls ? enrichToolCallsWithPatterns(entries, facts.toolCalls) : stream.toolCalls;
+    return {
+      sessionFile,
+      text: resolvedText,
+      toolCalls,
+      servedModels,
+      servedEfforts,
+      tokens: timing.tokens || stream.tokens,
+      seconds: timing.seconds ?? Math.round(durationMs / 100) / 10,
+      costUsd: typeof facts.costUsd === 'number' ? facts.costUsd : stream.costUsd,
+    };
+  }
+  return {
+    sessionFile: null,
+    text: stream.finalText,
+    toolCalls: stream.toolCalls,
+    servedModels: [...new Set(stream.servedModels)],
+    servedEfforts: [],
+    tokens: stream.tokens,
+    seconds: Math.round(durationMs / 100) / 10,
+    costUsd: stream.costUsd,
+  };
+}
+
+function buildShardPrompt(judgeInstructions, shardRelPath, shardPayload, retryError) {
+  const retryBlock =
+    typeof retryError === 'string' && retryError
+      ? `\n\nYour previous JSON response failed validation: ${retryError}\nReturn ONLY a corrected raw JSON object matching the required schema with every candidate pair, protected pair, and unmatched finding answered.`
+      : '';
+  return [
+    judgeInstructions.trim(),
+    '',
+    '## Headless shard dispatch rules',
+    '- Your current working directory is the blinded judge view root.',
+    '- Read case snapshots, plans, diffs, base-instructions, trees, and contracts strictly inside the current working directory.',
+    '- Do not write any file. Return ONLY one raw JSON object in your final message with keys "matches", "reargued", and "adjudications", with no surrounding prose.',
+    `- Shard input file: ${shardRelPath}`,
+    '',
+    '```json',
+    JSON.stringify(shardPayload, null, 2),
+    '```',
+    retryBlock,
+  ]
+    .filter((line) => line !== undefined)
+    .join('\n');
+}
+
+function splitValidatedByBundle(validated, shard) {
+  const perBundle = new Map();
+  for (const bundle of shard.bundles) {
+    perBundle.set(bundle.finding.finding, { matches: [], reargued: [], adjudications: [] });
+  }
+  for (const item of validated.matches) {
+    perBundle.get(item.finding)?.matches.push(item);
+  }
+  for (const item of validated.reargued) {
+    perBundle.get(item.finding)?.reargued.push(item);
+  }
+  for (const item of validated.adjudications) {
+    perBundle.get(item.finding)?.adjudications.push(item);
+  }
+  return perBundle;
+}
+
+export async function runHeadlessJudge(options, deps = {}) {
+  const ompBin = resolveOmpBin(deps.ompBin);
+  const {
+    ws,
+    model,
+    effort,
+    concurrency,
+    keys,
+    keysRaw,
+    casesDir,
+    noCache,
+    timeoutSeconds,
+    maxCostUsd = null,
+    configs,
+    reference,
+    outReport,
+  } = options;
+  const redactPaths = [keysRaw, keys].filter(Boolean);
+
+  const judgeController = new AbortController();
+  const onSigint = () => judgeController.abort(new Error('Interrupted by SIGINT'));
+  const onSigterm = () => judgeController.abort(new Error('Interrupted by SIGTERM'));
+  process.on('SIGINT', onSigint);
+  process.on('SIGTERM', onSigterm);
+
+  try {
+    findingsCommand(ws);
+    const pairsDoc = pairsCommand(ws, casesDir, { keys: keys ?? undefined });
+
+    const reviewerModels = collectReviewerModels(ws);
+    assertCrossFamilyJudge(model, reviewerModels);
+
+    const caseIds = pairsDoc.cases.map((entry) => entry.case);
+    const viewDir = buildJudgeView(ws, caseIds);
+
+    const judgeInstructions = fs.readFileSync(JUDGE_INSTRUCTIONS_FILE, 'utf8');
+    const instructionsHash = sha256Hex(judgeInstructions);
+    const bundles = buildFindingBundles(pairsDoc, viewDir, { model, effort, instructionsHash });
+
+    const allMatches = [];
+    const allReargued = [];
+    const allAdjudications = [];
+    const uncached = [];
+    let cachedBundles = 0;
+    const allServedModels = new Set();
+    const allServedEfforts = new Set();
+
+    for (const bundle of bundles) {
+      if (!noCache) {
+        const cached = readCacheEntry(ws, 'judgments', bundle.cacheKey);
+        const cachedServedModels = Array.isArray(cached?.servedModels)
+          ? cached.servedModels.filter((item) => typeof item === 'string' && item.trim().length > 0)
+          : [];
+        const cachedServedEfforts = Array.isArray(cached?.servedEfforts)
+          ? cached.servedEfforts.filter((item) => typeof item === 'string' && item.trim().length > 0)
+          : [];
+        const servedModelsValid =
+          cachedServedModels.length > 0 &&
+          cachedServedModels.every((servedModel) =>
+            reviewerModels.every((reviewerModel) => !sameModelFamily(servedModel, reviewerModel)),
+          );
+        if (
+          cached &&
+          servedModelsValid &&
+          Array.isArray(cached.matches) &&
+          Array.isArray(cached.reargued) &&
+          Array.isArray(cached.adjudications)
+        ) {
+          for (const servedModel of cachedServedModels) allServedModels.add(servedModel);
+          for (const servedEffort of cachedServedEfforts) allServedEfforts.add(servedEffort);
+          for (const item of cached.matches) allMatches.push({ ...item, finding: bundle.finding.finding });
+          for (const item of cached.reargued) allReargued.push({ ...item, finding: bundle.finding.finding });
+          for (const item of cached.adjudications) allAdjudications.push({ ...item, finding: bundle.finding.finding });
+          cachedBundles += 1;
+          continue;
+        }
+      }
+      uncached.push(bundle);
+    }
+
+    const shards = packJudgeShards(uncached, MAX_ITEMS_PER_SHARD);
+    let totalTokens = 0;
+    let totalSeconds = 0;
+    let totalCostUsd = 0;
+    let retries = 0;
+
+    await runPool(
+      shards,
+      concurrency,
+      async (shard, _index, signal) => {
+        if (signal.aborted) throw signal.reason ?? new Error('Aborted');
+        const shardPayload = buildShardPayload(shard);
+        const shardRelPath = path.join('shards', `shard-${shard.index}.json`);
+        const shardFile = path.join(viewDir, shardRelPath);
+        fs.writeFileSync(shardFile, `${JSON.stringify(shardPayload, null, 2)}\n`);
+
+        let lastError = null;
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+          if (signal.aborted) throw signal.reason ?? new Error('Aborted');
+          const suffix = attempt === 1 ? `shard-${shard.index}` : `shard-${shard.index}-retry`;
+          const sessionDir = path.join(ws, 'runtime', 'judge-sessions', suffix);
+          fs.rmSync(sessionDir, { recursive: true, force: true });
+          fs.mkdirSync(sessionDir, { recursive: true });
+          const prompt = buildShardPrompt(judgeInstructions, shardRelPath, shardPayload, lastError);
+          const args = [
+            '--cwd',
+            viewDir,
+            '--model',
+            model,
+            '--thinking',
+            effort,
+            '--tools',
+            JUDGE_TOOLS,
+            '--no-extensions',
+            '--no-skills',
+            '--no-rules',
+            '--no-context-files',
+            '--no-lsp',
+            '--no-title',
+            '--approval-mode',
+            'yolo',
+            '--max-time',
+            `${timeoutSeconds}s`,
+            ...(maxCostUsd !== null ? ['--max-cost', String(maxCostUsd)] : []),
+            '--session-dir',
+            sessionDir,
+            '--mode',
+            'json',
+            '-p',
+            prompt,
+          ];
+
+          const proc = await spawnProcessGroup(ompBin, args, {
+            cwd: viewDir,
+            timeoutMs: Math.round(timeoutSeconds * 1000),
+            signal,
+          });
+          if (proc.aborted && signal.aborted) {
+            throw signal.reason ?? new Error('Aborted');
+          }
+          if (proc.timedOut || proc.exitCode !== 0) {
+            const reason = proc.timedOut ? `timed out after ${timeoutSeconds}s` : `exit ${proc.exitCode}`;
+            fail(`judge shard ${shard.index} failed (${reason}): ${(proc.stderr || proc.stdout).trim().slice(0, 400)}`);
+          }
+
+          const execution = extractJudgeExecution({
+            sessionDir,
+            stdout: proc.stdout,
+            durationMs: proc.durationMs,
+            model,
+          });
+          totalTokens += execution.tokens;
+          totalSeconds += execution.seconds;
+          totalCostUsd += execution.costUsd;
+
+          if (!execution.sessionFile || execution.servedModels.length === 0) {
+            fail(
+              `judge shard ${shard.index} produced no session transcript with served model evidence; cannot verify cross-family execution`,
+            );
+          }
+          for (const servedModel of execution.servedModels) {
+            assertCrossFamilyJudge(servedModel, reviewerModels);
+            allServedModels.add(servedModel);
+          }
+          for (const servedEffort of execution.servedEfforts) {
+            allServedEfforts.add(servedEffort);
+          }
+
+          const scope = judgeReadScope(execution.toolCalls, viewDir);
+          if (scope.outside.length > 0) {
+            fail(`judge shard ${shard.index} violated read scope: ${scope.outside.join('; ')}`);
+          }
+
+          try {
+            if (!execution.text.trim()) {
+              throw new Error('judge returned an empty assistant reply');
+            }
+            const parsed = extractJsonObject(execution.text);
+            const validated = validateShardJudgment(parsed, shard);
+            const perBundle = splitValidatedByBundle(validated, shard);
+            const sortedServedModels = [...new Set(execution.servedModels)].sort((left, right) =>
+              left.localeCompare(right),
+            );
+            const sortedServedEfforts = [...new Set(execution.servedEfforts)].sort((left, right) =>
+              left.localeCompare(right),
+            );
+            for (const bundle of shard.bundles) {
+              const item = perBundle.get(bundle.finding.finding);
+              writeCacheEntry(ws, 'judgments', bundle.cacheKey, {
+                cacheKey: bundle.cacheKey,
+                servedModels: sortedServedModels,
+                servedEfforts: sortedServedEfforts,
+                matches: item.matches.map(({ known, verdict, reason }) => ({ known, verdict, reason })),
+                reargued: item.reargued.map(({ protected: protectedId, verdict, reason }) => ({
+                  protected: protectedId,
+                  verdict,
+                  reason,
+                })),
+                adjudications: item.adjudications.map(({ rating, reason }) => ({ rating, reason })),
+              });
+            }
+            allMatches.push(...validated.matches);
+            allReargued.push(...validated.reargued);
+            allAdjudications.push(...validated.adjudications);
+            logStderr(
+              `[judge shard ${shard.index}/${shards.length}] ${shard.bundles.length} findings (${execution.seconds}s, ${execution.tokens} tok, $${execution.costUsd.toFixed(4)})`,
+            );
+            return;
+          } catch (error) {
+            lastError = error instanceof Error ? error.message : String(error);
+            if (attempt === 2) {
+              fail(`judge shard ${shard.index} returned invalid JSON after retry: ${lastError}`);
+            }
+            retries += 1;
+            logStderr(`[judge shard ${shard.index}] malformed response, retrying once: ${lastError}`);
+          }
+        }
+      },
+      { signal: judgeController.signal },
+    );
+
+    const sortByKeys = (items, keysFn) =>
+      items.slice().sort((left, right) => {
+        const a = keysFn(left);
+        const b = keysFn(right);
+        for (let index = 0; index < a.length; index += 1) {
+          if (a[index] !== b[index]) return a[index] < b[index] ? -1 : 1;
+        }
+        return 0;
+      });
+
+    const mergedJudgments = {
+      matches: sortByKeys(allMatches, (entry) => [entry.finding, entry.known]),
+      ...(allReargued.length > 0
+        ? { reargued: sortByKeys(allReargued, (entry) => [entry.finding, entry.protected]) }
+        : {}),
+      adjudications: sortByKeys(allAdjudications, (entry) => [entry.finding]),
+    };
+
+    fs.writeFileSync(path.join(ws, 'judgments.json'), `${JSON.stringify(mergedJudgments, null, 2)}\n`);
+
+    const judgeMeta = {
+      model,
+      family: modelFamily(model),
+      effort,
+      servedModels: [...allServedModels].sort((left, right) => left.localeCompare(right)),
+      servedEfforts: [...allServedEfforts].sort((left, right) => left.localeCompare(right)),
+      reviewerModels,
+      shards: shards.length,
+      totalBundles: bundles.length,
+      cachedBundles,
+      freshBundles: uncached.length,
+      retries,
+      tokens: totalTokens,
+      seconds: Number(totalSeconds.toFixed(1)),
+      costUsd: Number(totalCostUsd.toFixed(6)),
+      completedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(path.join(ws, 'judge-meta.json'), `${JSON.stringify(judgeMeta, null, 2)}\n`);
+
+    const manifest = readManifest(ws);
+    const reportConfigs =
+      configs ?? (Array.isArray(manifest?.configs) ? manifest.configs.map((item) => item.name) : undefined);
+    const reportReference = reference ?? reportConfigs?.[0];
+
+    reportCommand(ws, {
+      keys: keys ?? undefined,
+      configs: reportConfigs,
+      reference: reportReference,
+    });
+    if (outReport && path.resolve(outReport) !== path.resolve(path.join(ws, 'report.md'))) {
+      reportCommand(ws, {
+        keys: keys ?? undefined,
+        configs: reportConfigs,
+        reference: reportReference,
+        out: outReport,
+      });
+    }
+
+    return judgeMeta;
+  } catch (error) {
+    const safeMessage = redactSensitiveText(error instanceof Error ? error.message : String(error), redactPaths);
+    if (error instanceof Error && error.message !== safeMessage) {
+      fail(safeMessage);
+    }
+    throw error;
+  } finally {
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
+  }
+}
+
+function invokedDirectly() {
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) {
+  try {
+    const options = parseJudgeArgs(process.argv.slice(2));
+    const meta = await runHeadlessJudge(options);
+    process.stdout.write(`${JSON.stringify(meta)}\n`);
+  } catch (error) {
+    process.stderr.write(`judge.mjs: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  }
+}

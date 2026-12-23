@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseYaml } from './lib/yaml.mjs';
 
 // The omp command. The scripts find it on PATH, so a test can put a fake `omp` first.
 export const OMP_COMMAND = 'omp';
@@ -141,7 +142,7 @@ function quoteAmbiguousPlainScalars(metadata) {
 
 // The YAML document `metadata` as one mapping, each tab read as two spaces; another value gives an empty record.
 function yamlRecord(metadata) {
-  const loaded = Bun.YAML.parse(metadata.replaceAll('\t', '  '));
+  const loaded = parseYaml(metadata.replaceAll('\t', '  '));
   return loaded !== null && typeof loaded === 'object' && !Array.isArray(loaded) ? loaded : {};
 }
 
@@ -156,7 +157,7 @@ function lineRecord(metadata) {
     let value = raw;
     if (raw.length > 0) {
       try {
-        const parsed = Bun.YAML.parse(raw);
+        const parsed = parseYaml(raw);
         if ((parsed !== null && typeof parsed !== 'object') || Array.isArray(parsed)) value = parsed;
       } catch {
         // omp keeps the raw text of a value that is not YAML.
