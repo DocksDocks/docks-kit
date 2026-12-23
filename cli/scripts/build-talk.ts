@@ -21,8 +21,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, posix, resolve, win32 } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import {
+  packageOfInput,
+  readPackageLicense,
+  type ContributingPackage,
+  type LicenseSection,
+} from "./bundleLicenses";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..");
 
@@ -46,15 +52,6 @@ const PORTED_LICENSE_SUFFIX = ".txt";
 /** The package whose license comes right after the ported licenses. */
 const FIRST_PACKAGE = "effect";
 
-/** The license file names of a package, in lookup order. */
-const LICENSE_FILES: ReadonlyArray<string> = ["LICENSE", "LICENSE.md", "LICENSE.txt"];
-
-/** The path component that holds packages. */
-const NODE_MODULES = "node_modules";
-const SCOPE_PREFIX = "@";
-/** A Windows drive component, such as `C:`. */
-const WINDOWS_DRIVE = /^[A-Za-z]:$/;
-
 const COMMENT_END = "*/";
 
 const BUILD_ID_NAME = "__TALK_BUILD_ID__";
@@ -74,20 +71,6 @@ const METHOD_BODY = /\s*\{/y;
 // The spaces before the quote that starts a call argument.
 const QUOTED_ARGUMENT = /\s*(?=["'`])/y;
 const SNIPPET_LENGTH = 60;
-
-/** A package that adds code to the bundle has no license file. */
-export class MissingLicenseError extends Error {
-  override readonly name = "MissingLicenseError";
-  constructor(
-    readonly packageName: string,
-    readonly packageDir: string,
-    readonly output: string,
-  ) {
-    super(
-      `package ${packageName} adds code to ${output} but has none of ${LICENSE_FILES.join(", ")} in ${packageDir}`,
-    );
-  }
-}
 
 /** The emitted code loads a host module in a form other than a literal dynamic import. */
 export class HostImportError extends Error {
@@ -113,18 +96,6 @@ export class LicenseTextError extends Error {
 /** Bun could not bundle the entry. */
 export class BundleError extends Error {
   override readonly name = "BundleError";
-}
-
-/** One banner section: whose license, and its complete text. */
-export interface LicenseSection {
-  readonly source: string;
-  readonly text: string;
-}
-
-/** A package that adds code to the bundle. */
-export interface ContributingPackage {
-  readonly name: string;
-  readonly dir: string;
 }
 
 function snippet(code: string, at: number): string {
@@ -421,37 +392,6 @@ export function lexCode(code: string): LexedCode {
   return { text: parts.join(""), importCalls, requireCalls };
 }
 
-/** The package that holds a metafile input path, or undefined for source outside node_modules.
- * It is the package after the last `node_modules` component that has a package root
- * (`<name>` or `@scope/<name>`) and a file path below that root. */
-export function packageOfInput(
-  input: string,
-  cwd: string,
-  platform: NodeJS.Platform = process.platform,
-): ContributingPackage | undefined {
-  const all = input.replaceAll("\\", "/").split("/");
-  // On Windows, Bun can write an input on another drive with the drive inside
-  // the path, such as `../../C:/Users/...`; the path then starts at that drive.
-  // On POSIX, `C:` is an ordinary folder name.
-  let driveAt = platform === "win32" ? all.length - 1 : -1;
-  while (driveAt >= 0 && !WINDOWS_DRIVE.test(all[driveAt] ?? "")) driveAt -= 1;
-  const parts = driveAt < 0 ? all : all.slice(driveAt);
-  for (let at = parts.length - 1; at >= 0; at -= 1) {
-    if (parts[at] !== NODE_MODULES) continue;
-    const first = parts[at + 1] ?? "";
-    const rootEnd = at + (first.startsWith(SCOPE_PREFIX) ? 3 : 2);
-    const nameParts = parts.slice(at + 1, rootEnd);
-    // A package root needs its full name and a file below it.
-    if (rootEnd >= parts.length || nameParts.some((part) => part.length === 0)) continue;
-    return {
-      name: nameParts.join("/"),
-      // The path rules of `platform`, so a test can check each system on any system.
-      dir: (platform === "win32" ? win32 : posix).resolve(cwd, parts.slice(0, rootEnd).join("/")),
-    };
-  }
-  return undefined;
-}
-
 /** The packages of the inputs that add bytes to the output: Effect first, then by name. */
 export function contributingPackages(
   inputs: Readonly<Record<string, { readonly bytesInOutput: number }>>,
@@ -470,23 +410,6 @@ export function contributingPackages(
       a.name.localeCompare(b.name, "en") ||
       a.dir.localeCompare(b.dir, "en"),
   );
-}
-
-export function readPackageLicense({ name, dir }: ContributingPackage, output: string): string {
-  for (const file of LICENSE_FILES) {
-    try {
-      return readFileSync(join(dir, file), "utf8");
-    } catch (error) {
-      if (
-        typeof error !== "object" ||
-        error === null ||
-        !("code" in error) ||
-        error.code !== "ENOENT"
-      )
-        throw error;
-    }
-  }
-  throw new MissingLicenseError(name, dir, output);
 }
 
 function portedLicenses(): ReadonlyArray<LicenseSection> {

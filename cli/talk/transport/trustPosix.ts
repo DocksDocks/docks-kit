@@ -23,8 +23,9 @@ import {
   writeSync,
 } from "node:fs";
 import { posix } from "node:path";
-import { Clock, Context, Effect, Layer, Option, Predicate, Schema } from "effect";
+import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
 
+import { causeText, errorCode } from "../shared";
 import { DARWIN_CHMOD, DARWIN_LS, runTool } from "./folder";
 
 /** The most symbolic links that the walk follows on one path; Linux path lookup has the same limit. */
@@ -294,18 +295,10 @@ const entryStat = (stats: BigIntStats): EntryStat => ({
   ino: stats.ino,
 });
 
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
-const errorCode = (error: unknown): string | undefined => {
-  const code = Predicate.hasProperty(error, "code") ? error.code : undefined;
-  return Predicate.isString(code) ? code : undefined;
-};
-
 const fileError = (path: string, operation: string, error: unknown): TalkFileError =>
   new TalkFileError({
     path,
-    reason: `${operation} failed: ${errorMessage(error)}`,
+    reason: `${operation} failed: ${causeText(error)}`,
     code: errorCode(error),
   });
 
@@ -324,14 +317,14 @@ export const liveView: PathView = {
       const stats = lstatSync(path, { bigint: true, throwIfNoEntry: false });
       return stats === undefined ? { _tag: "Missing" } : { _tag: "Found", stat: entryStat(stats) };
     } catch (error) {
-      return { _tag: "Failed", reason: errorMessage(error) };
+      return { _tag: "Failed", reason: causeText(error) };
     }
   },
   readlink: (path) => {
     try {
       return { _tag: "Target", target: readlinkSync(path, "utf8") };
     } catch (error) {
-      return { _tag: "Failed", reason: errorMessage(error) };
+      return { _tag: "Failed", reason: causeText(error) };
     }
   },
 };

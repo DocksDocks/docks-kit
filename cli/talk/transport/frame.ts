@@ -5,6 +5,8 @@
  */
 import { Effect, Schema } from "effect";
 
+import { strictUtf8, utf8Bytes } from "../shared";
+
 /** The largest body length that a frame can declare: 1 MiB. */
 export const MAX_FRAME_BYTES = 1_048_576;
 
@@ -23,7 +25,6 @@ export class FrameError extends Schema.TaggedError<FrameError, { readonly brand:
 const JsonText = Schema.fromJsonString(Schema.Unknown);
 const encodeJson = Schema.encodeUnknownEffect(JsonText);
 const decodeJson = Schema.decodeUnknownEffect(JsonText);
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 const oversize = (length: number): FrameError =>
   new FrameError({
@@ -39,7 +40,7 @@ export const encodeFrame = Effect.fnUntraced(function* (value: Schema.Json) {
         new FrameError({ reason: "json", message: `Value is not valid JSON: ${issue.message}` }),
     ),
   );
-  const length = Buffer.byteLength(text, "utf8");
+  const length = utf8Bytes(text);
   if (length > MAX_FRAME_BYTES) return yield* oversize(length);
   const frame = Buffer.allocUnsafe(FRAME_HEADER_BYTES + length);
   frame.writeUInt32BE(length, 0);
@@ -49,7 +50,7 @@ export const encodeFrame = Effect.fnUntraced(function* (value: Schema.Json) {
 
 const decodeBody = Effect.fnUntraced(function* (body: Uint8Array) {
   const text = yield* Effect.try({
-    try: () => utf8Decoder.decode(body),
+    try: () => strictUtf8.decode(body),
     catch: () => new FrameError({ reason: "utf8", message: "Frame body is not valid UTF-8." }),
   });
   return yield* decodeJson(text).pipe(

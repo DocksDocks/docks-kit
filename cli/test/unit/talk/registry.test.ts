@@ -736,6 +736,28 @@ describe.skipIf(!POSIX)("POSIX registry (real)", () => {
     expect(Option.isNone(read)).toBe(true);
   });
 
+  it("strips a leading UTF-8 BOM when decoding a POSIX registry entry", async () => {
+    const entry = entryFor(folder);
+    const fileName = entryFileName(INSTANCE, SESSION);
+    const bomPrefixed = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(encodeEntry(entry), "utf8"),
+    ]);
+    writeFileSync(join(folder, fileName), bomPrefixed, { mode: 0o600 });
+    chmodSync(join(folder, fileName), 0o600);
+    const listing = await runIn(
+      layer,
+      TalkRegistry.use((registry) => registry.list),
+    );
+    expect(listing.entries).toEqual([{ fileName, entry }]);
+    expect(listing.rejected).toEqual([]);
+    const read = await runIn(
+      layer,
+      TalkRegistry.use((registry) => registry.read(fileName)),
+    );
+    expect(Option.getOrUndefined(read)).toEqual(entry);
+  });
+
   /** The live POSIX system with one call changed. */
   const posixWith = (
     change: (live: TalkPosixSystem["Service"]) => TalkPosixSystem["Service"],
@@ -1076,6 +1098,30 @@ const windowsCases = (label: string, dpapi: Layer.Layer<TalkDpapi>) =>
       );
       expect(error).toMatchObject({ code: "ENOSPC" });
       expect(readdirSync(folder)).toEqual(["keep.txt"]);
+    });
+
+    it("strips a leading UTF-8 BOM when decoding a sealed Windows registry entry", async () => {
+      const entry = tcpEntry();
+      const fileName = entryFileName(INSTANCE, SESSION);
+      const bomPrefixed = Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from(encodeEntry(entry), "utf8"),
+      ]);
+      const [sealed] = await Effect.runPromise(
+        TalkDpapi.use((service) => service.protect([bomPrefixed])).pipe(Effect.provide(dpapi)),
+      );
+      writeFileSync(join(folder, fileName), sealed);
+      const listing = await runIn(
+        layer,
+        TalkRegistry.use((registry) => registry.list),
+      );
+      expect(listing.entries).toEqual([{ fileName, entry }]);
+      expect(listing.rejected).toEqual([]);
+      const read = await runIn(
+        layer,
+        TalkRegistry.use((registry) => registry.read(fileName)),
+      );
+      expect(Option.getOrUndefined(read)).toEqual(entry);
     });
   });
 

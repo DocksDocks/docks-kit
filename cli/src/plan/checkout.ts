@@ -3,8 +3,9 @@ import path from "node:path";
 import { Effect } from "effect";
 
 import { argumentBytes, asBytes, utf8Text, workingFolderBytes } from "./bytes";
-import { GIT_ENV, NO_PROGRAMS } from "./gateGit";
+import { CHECKOUT_GIT_ENV, gitSpawn, parseCatFileBatchBlobs } from "./git";
 import { OBJECT_ID } from "./objectId";
+import { printErrorLine, printLine, writeError, writeOut } from "./output";
 import { PlanFiles, PlanProcess, type ProcessOptions, type ProcessResult } from "./services";
 import type { FileError } from "../fileOperation";
 import type { SpawnError } from "./types";
@@ -20,27 +21,18 @@ export const BLOB_FAILED = 2 as const;
 
 const substituted = (result: ProcessResult): string => result.stdout.replace(/\n+$/, "");
 
-const printError = (line: string): Effect.Effect<void> =>
-  Effect.sync(() => {
-    process.stderr.write(`${line}\n`);
-  });
-
-const CHECKOUT_GIT_ENV: NodeJS.ProcessEnv = Object.fromEntries(
-  Object.entries(GIT_ENV).filter(([name]) => name !== "GIT_NO_LAZY_FETCH"),
-);
-
 const runGit = Effect.fn("plan.runGit")(function* (
   args: ReadonlyArray<string>,
   options: ProcessOptions = {},
 ) {
-  const processes = yield* PlanProcess;
-  const result = yield* processes.run("git", [...NO_PROGRAMS, ...args], {
+  const result = yield* gitSpawn(args, {
     ...options,
+    noPrograms: true,
     env: options.env === undefined ? CHECKOUT_GIT_ENV : { ...CHECKOUT_GIT_ENV, ...options.env },
     encoding: "latin1",
     inheritStderr: true,
   });
-  if (result.error) yield* printError(`git: ${result.error.message}`);
+  if (result.error) yield* printErrorLine(`git: ${result.error.message}`);
   return { result, ok: result.error === undefined && result.status === 0 };
 });
 
@@ -55,9 +47,7 @@ const rootTree = Effect.fn("plan.rootTree")(function* (commit: string, cwd: stri
   const line = substituted(resolved.result);
   if (OBJECT_ID.test(line)) return line;
 
-  yield* Effect.sync(() => {
-    process.stderr.write(Buffer.from(`base-blob: ${line}\n`, "latin1"));
-  });
+  yield* writeError(Buffer.from(`base-blob: ${line}\n`, "latin1"));
   return undefined;
 });
 
@@ -77,22 +67,6 @@ function parseTreeListing(stdout: string): Map<string, TreeEntry> {
     entries.set(record.slice(tab + 1), { mode, oid });
   }
   return entries;
-}
-
-function parseBatchBlobs(output: string, target: Map<string, string>): void {
-  let offset = 0;
-  while (offset < output.length) {
-    const newline = output.indexOf("\n", offset);
-    if (newline < 0) break;
-    const header = output.slice(offset, newline);
-    offset = newline + 1;
-    const parts = header.split(" ");
-    if (parts.length !== 3 || parts[1] !== "blob") continue;
-    const size = Number(parts[2]);
-    if (!Number.isSafeInteger(size) || size < 0 || offset + size > output.length) break;
-    target.set(parts[0], output.slice(offset, offset + size));
-    offset += size + 1;
-  }
 }
 
 export interface CommitTreeResolver {
@@ -132,7 +106,8 @@ export function createCommitTreeResolver(commit: string, cwd?: string): CommitTr
         input: Buffer.from(`${unique.join("\n")}\n`, "utf8"),
       });
       if (batch.ok) {
-        parseBatchBlobs(batch.result.stdout, linkCache);
+        for (const [blobOid, content] of parseCatFileBatchBlobs(batch.result.stdout))
+          linkCache.set(blobOid, content);
         const found = linkCache.get(oid);
         if (found !== undefined) return found;
       }
@@ -224,20 +199,18 @@ const resolveBaseBlob = Effect.fn("plan.resolveBaseBlob")(function* (
 
 export const baseBlob = Effect.fn("plan.baseBlob")(function* (args: ReadonlyArray<string>) {
   if (args.length !== 2 || !args[0]) {
-    yield* printError(BASE_BLOB_USAGE);
+    yield* printErrorLine(BASE_BLOB_USAGE);
     return 2;
   }
   const bytes = yield* argumentBytes(args);
   if (!bytes.ok) {
-    yield* printError(`base-blob: ${bytes.cause}`);
+    yield* printErrorLine(`base-blob: ${bytes.cause}`);
     return 2;
   }
   const [commit = "", target = ""] = bytes.value;
   const blob: BlobLookup = yield* resolveBaseBlob(commit, target);
   if (blob === 1 || blob === 2) return blob;
-  yield* Effect.sync(() => {
-    process.stdout.write(`${blob}\n`);
-  });
+  yield* printLine(blob);
   return 0;
 });
 
@@ -245,7 +218,7 @@ export const baseBlobSync = (cwd: string, commit: string, target: string): BlobL
   Effect.runSync(
     resolveBaseBlob(asBytes(commit), asBytes(target), cwd).pipe(
       Effect.catchTag("SpawnError", (error) =>
-        printError(error.message).pipe(Effect.as(2 as const)),
+        printErrorLine(error.message).pipe(Effect.as(2 as const)),
       ),
       Effect.provide(PlanProcess.layer),
     ),
@@ -291,7 +264,7 @@ const checkoutListing: (
   );
   if (!listed.ok) return 2;
   if (/[\t\n]/.test(listed.result.stdout)) {
-    yield* printError("checkout-state: a path holds a tab or a newline");
+    yield* printErrorLine("checkout-state: a path holds a tab or a newline");
     return 1;
   }
 
@@ -307,7 +280,7 @@ const checkoutListing: (
     switch (entry.kind) {
       case "link":
         if (entry.target.includes("\n")) {
-          yield* printError("checkout-state: a link target holds a newline");
+          yield* printErrorLine("checkout-state: a link target holds a newline");
           return 1;
         }
         lines.push(`${name}\tlink\t${entry.target}`);
@@ -361,7 +334,7 @@ const checkoutListing: (
 const listCheckout = Effect.fn("plan.listCheckout")(function* (checkout: string) {
   const bytes = yield* argumentBytes([checkout]);
   if (!bytes.ok) {
-    yield* printError(`checkout-state: ${bytes.cause}`);
+    yield* printErrorLine(`checkout-state: ${bytes.cause}`);
     return 1 as const;
   }
   let folderBytes = bytes.value[0] ?? "";
@@ -369,7 +342,7 @@ const listCheckout = Effect.fn("plan.listCheckout")(function* (checkout: string)
   if (utf8Text(folderBytes) === undefined && !path.isAbsolute(folderBytes)) {
     const working = yield* workingFolderBytes();
     if (!working.ok) {
-      yield* printError(`checkout-state: ${working.cause}`);
+      yield* printErrorLine(`checkout-state: ${working.cause}`);
       return 1 as const;
     }
     folderBytes = `${working.value}/${folderBytes}`;
@@ -389,19 +362,17 @@ export const checkoutState = Effect.fn("plan.checkoutState")(function* (
   args: ReadonlyArray<string>,
 ) {
   if (args.length !== 1 || !args[0]) {
-    yield* printError(CHECKOUT_STATE_USAGE);
+    yield* printErrorLine(CHECKOUT_STATE_USAGE);
     return 2;
   }
   const listing = yield* listCheckout(args[0]).pipe(
     Effect.catchTags({
-      FileError: (error) => printError(error.message).pipe(Effect.as(2 as const)),
-      SpawnError: (error) => printError(error.message).pipe(Effect.as(2 as const)),
+      FileError: (error) => printErrorLine(error.message).pipe(Effect.as(2 as const)),
+      SpawnError: (error) => printErrorLine(error.message).pipe(Effect.as(2 as const)),
     }),
   );
   if (listing === 1 || listing === 2) return listing;
   const output = Buffer.from(listing.map((line) => `${line}\n`).join(""), "latin1");
-  yield* Effect.sync(() => {
-    process.stdout.write(output);
-  });
+  yield* writeOut(output);
   return 0;
 });

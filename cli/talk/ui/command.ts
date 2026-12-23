@@ -21,13 +21,12 @@
  * each flow the listing, the resolver, the pair send, and the side turn as
  * promises.
  */
-import { Predicate } from "effect";
-
 import type { JSXNode } from "@oh-my-pi/pi-tui";
 
+import { causeText, hasProperty, isFunction } from "../shared";
 import { oneLine } from "../tool/attachments";
+import { type DispatchRecord, type FlowEnd, newDispatchRecord } from "../tool/contracts";
 import type { DeliverKind } from "../tool/protocol";
-import { type DispatchRecord, type FlowEnd, newDispatchRecord } from "../tool/tool";
 import type { Target } from "../transport/request";
 import {
   HANDOVER_NO_SIDE_TURN,
@@ -292,7 +291,7 @@ const TALK_PREFIX = "talk: ";
 
 /** The text of a flow error with exactly one `talk:` prefix, whether its cause has one or not. */
 export const talkErrorText = (cause: unknown): string => {
-  const text = Predicate.isError(cause) ? cause.message : String(cause);
+  const text = causeText(cause);
   return text.startsWith(TALK_PREFIX) ? text : `${TALK_PREFIX}${text}`;
 };
 
@@ -359,8 +358,7 @@ const OPERATOR_HANDOVER: HandoverStart = {
 };
 
 /** The `_tag` of a view choice. */
-const tagOf = (value: unknown): unknown =>
-  Predicate.hasProperty(value, "_tag") ? value._tag : undefined;
+const tagOf = (value: unknown): unknown => (hasProperty(value, "_tag") ? value._tag : undefined);
 
 /**
  * The host UI of one view (round 8, round 9): each node with `onKey`,
@@ -379,29 +377,25 @@ const settledInput = (ui: HostUi, isOpen: () => boolean, end: () => void): HostU
     const onEdit = props["onEdit"];
     const onPaste = props["onPaste"];
     // A node without input handlers keeps its props object, so this wrapper adds no props copy.
-    if (
-      !Predicate.isFunction(onKey) &&
-      !Predicate.isFunction(onEdit) &&
-      !Predicate.isFunction(onPaste)
-    )
+    if (!isFunction(onKey) && !isFunction(onEdit) && !isFunction(onPaste))
       return ui.jsx(kind, props, key);
     const guarded: Record<string, unknown> = { ...props };
-    if (Predicate.isFunction(onKey))
+    if (isFunction(onKey))
       guarded["onKey"] = (event: ViewKey): boolean => {
         if (isOpen()) return Reflect.apply(onKey, undefined, [event]) === true;
         if (event.kind !== "release" && (event.id === CLOSE_KEY || event.id === TALK_SHORTCUT))
           end();
         return true;
       };
-    if (Predicate.isFunction(onEdit))
+    if (isFunction(onEdit))
       guarded["onEdit"] = (edit: unknown): void => {
         if (isOpen()) Reflect.apply(onEdit, undefined, [edit]);
       };
     // A text field gets a paste handler, so a held field takes no paste; an open one gives it to its widget.
-    if (Predicate.isFunction(onEdit) || Predicate.isFunction(onPaste))
+    if (isFunction(onEdit) || isFunction(onPaste))
       guarded["onPaste"] = (paste: unknown): boolean => {
         if (!isOpen()) return true;
-        return Predicate.isFunction(onPaste) && Reflect.apply(onPaste, undefined, [paste]) === true;
+        return isFunction(onPaste) && Reflect.apply(onPaste, undefined, [paste]) === true;
       };
     return ui.jsx(kind, guarded, key);
   },
@@ -895,7 +889,7 @@ export const makeFlowSlot = (ui: HostUi, options: FlowSlotOptions = {}): FlowSlo
       if (observed === undefined) return;
       const { handle } = observed;
       // omp closed the overlay without `done` (C2).
-      if (!Predicate.hasProperty(handle, "closed") || handle.closed !== true) return;
+      if (!hasProperty(handle, "closed") || handle.closed !== true) return;
       const { phase } = observed;
       switch (phase._tag) {
         case "Pending":

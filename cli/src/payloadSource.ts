@@ -12,7 +12,8 @@ const FIXED_PAYLOAD_PATHS = [
   "SoT/.omp/models.yml",
 ] as const;
 
-export const PLUGIN_PAYLOAD_DIR = "SoT/.omp/plugin";
+const PLUGIN_PAYLOAD_DIR = "SoT/.omp/plugin";
+export const PLUGIN_SOURCE_PREFIX = `${PLUGIN_PAYLOAD_DIR}/`;
 
 export type PayloadPath =
   | (typeof FIXED_PAYLOAD_PATHS)[number]

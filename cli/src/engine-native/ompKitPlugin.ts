@@ -4,6 +4,7 @@ import type { PlatformError } from "effect/PlatformError";
 
 import { KIT_VERSION } from "../kitVersion";
 import { payloadBytes, payloadDisplayPath, payloadPaths } from "../payload";
+import { PLUGIN_SOURCE_PREFIX } from "../payloadSource";
 import {
   isLiveTemporaryFile,
   replaceFileTarget,
@@ -19,8 +20,7 @@ import { mutationRegion } from "./signalGuard";
 
 export const KIT_PLUGIN_NAME = "docks-kit-omp";
 
-const SOURCE_PREFIX = "SoT/.omp/plugin/";
-const MANIFEST_SOURCE = `${SOURCE_PREFIX}package.json`;
+const MANIFEST_SOURCE = `${PLUGIN_SOURCE_PREFIX}package.json`;
 const PLUGIN_CONCURRENCY = 16;
 
 export class PluginFolderRemoveFailed extends Schema.TaggedError<
@@ -212,13 +212,13 @@ export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {
   const pluginDir = kitPluginDir(ctx.home);
 
   if (ctx.dryRun) {
-    yield* echo(`[dry-run] sync ${payloadDisplayPath(SOURCE_PREFIX)} -> ${pluginDir}`);
+    yield* echo(`[dry-run] sync ${payloadDisplayPath(PLUGIN_SOURCE_PREFIX)} -> ${pluginDir}`);
     return;
   }
 
-  const files = payloadPaths(SOURCE_PREFIX).map((source) => ({
+  const files = payloadPaths(PLUGIN_SOURCE_PREFIX).map((source) => ({
     source,
-    target: p(pluginDir, source.slice(SOURCE_PREFIX.length)),
+    target: p(pluginDir, source.slice(PLUGIN_SOURCE_PREFIX.length)),
   }));
 
   const before = yield* deployedVersion(p(pluginDir, "package.json"));

@@ -1,6 +1,7 @@
 import { Clock, Effect } from "effect";
 
 import { BLOCKED_GRAMMAR, readBlocked, type BlockedLine } from "./blockedLine";
+import { DAY_MS } from "./core";
 import { readLabelEventTimes, stalePlanFields } from "./github";
 import { printLine } from "./output";
 import {
@@ -17,7 +18,6 @@ import {
 } from "./timelineTrust";
 import { attempt, fail, type IssueSummary } from "./types";
 
-const DAY_MS = 86_400_000;
 const BLOCKED_LABEL = "plan:blocked";
 const OWNER_LINE = /^Owner:[ \t]*(\S[^\n]*?)[ \t]*$/im;
 const STALE_DAYS = /^\d{1,6}$/;

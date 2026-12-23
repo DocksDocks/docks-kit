@@ -4,7 +4,8 @@ import path from "node:path";
 import { Effect } from "effect";
 
 import { workingFolderBytes } from "./bytes";
-import { PlanFiles, PlanProcess } from "./services";
+import { gitCommand } from "./git";
+import { PlanFiles } from "./services";
 import { GitError, PlanRefusal } from "./types";
 
 type ReviewPath =
@@ -30,18 +31,7 @@ export const reviewPath = Effect.fn("plan.reviewPath")(function* (printed: strin
 });
 
 const gitFolder = Effect.fn("plan.gitFolder")(function* (args: ReadonlyArray<string>) {
-  const processes = yield* PlanProcess;
-  const result = yield* processes.run("git", ["rev-parse", ...args], { encoding: "latin1" });
-  if (result.error?.code === "ENOENT")
-    return yield* new GitError({ message: "git is not installed or not on PATH" });
-  if (result.error)
-    return yield* new GitError({ message: `git rev-parse failed: ${result.error.message}` });
-  if (result.status !== 0) {
-    const detail = Buffer.from(result.stderr, "latin1").toString("utf8").trim();
-    return yield* new GitError({
-      message: `git rev-parse failed: ${detail || `exit ${result.status}`}`,
-    });
-  }
+  const result = yield* gitCommand(["rev-parse", ...args], "rev-parse", { encoding: "latin1" });
   const resolved = yield* reviewPath(result.stdout);
   if (resolved.kind === "empty")
     return yield* new GitError({ message: "git rev-parse failed: empty git path" });
