@@ -61,6 +61,7 @@ import {
   ROOT_SCOPE,
   type ScopedSegment,
   scopedSegments,
+  ShellNestingLimitError,
 } from "./hygiene-shell-core.ts";
 import { claimSweep, mtimeMs, STAMP_FILE, sweepDue } from "./hygiene-sweep-core.ts";
 
@@ -338,35 +339,42 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
   });
 
   pi.on("tool_call", async (event, ctx) => {
-    const isSubagent = ctx.agent?.kind === "sub";
-    if (event.toolName === "bash") {
-      const command = event.input?.["command"];
-      if (typeof command === "string") {
-        const segments = scopedSegments(command, ROOT_SCOPE);
-        const blocked = guardBashSegments(segments, ctx.cwd, homedir(), process.env, isSubagent);
-        if (blocked !== undefined) return blocked;
-        if (event.toolCallId !== undefined) {
-          setBounded(parsedSegmentsCache, event.toolCallId, segments, MAX_PARSED_SEGMENTS);
+    try {
+      const isSubagent = ctx.agent?.kind === "sub";
+      if (event.toolName === "bash") {
+        const command = event.input?.["command"];
+        if (typeof command === "string") {
+          const segments = scopedSegments(command, ROOT_SCOPE);
+          const blocked = guardBashSegments(segments, ctx.cwd, homedir(), process.env, isSubagent);
+          if (blocked !== undefined) return blocked;
+          if (event.toolCallId !== undefined) {
+            setBounded(parsedSegmentsCache, event.toolCallId, segments, MAX_PARSED_SEGMENTS);
+          }
+          // omp blocks the call when a tool_call handler throws, so a failed stash
+          // read must end here. The call then records no stash.
+          try {
+            await stashesBefore(event, ctx, segments);
+          } catch {
+            // Nothing to do: createdStashes finds no snapshot.
+          }
         }
-        // omp blocks the call when a tool_call handler throws, so a failed stash
-        // read must end here. The call then records no stash.
-        try {
-          await stashesBefore(event, ctx, segments);
-        } catch {
-          // Nothing to do: createdStashes finds no snapshot.
+        return undefined;
+      }
+      if (event.toolName === "eval") {
+        const code = event.input?.["code"];
+        if (typeof code === "string") {
+          const blocked = guardEvalCode(code, ctx.cwd, homedir(), process.env, isSubagent);
+          if (blocked !== undefined) return blocked;
         }
+        return undefined;
       }
       return undefined;
-    }
-    if (event.toolName === "eval") {
-      const code = event.input?.["code"];
-      if (typeof code === "string") {
-        const blocked = guardEvalCode(code, ctx.cwd, homedir(), process.env, isSubagent);
-        if (blocked !== undefined) return blocked;
+    } catch (error) {
+      if (error instanceof ShellNestingLimitError || error instanceof RangeError) {
+        return { block: true, reason: "Command nesting exceeds guard parser limit." };
       }
-      return undefined;
+      return { block: true, reason: "Command guard failed to parse tool call." };
     }
-    return undefined;
   });
 
   pi.on("tool_result", async (event, ctx) => {

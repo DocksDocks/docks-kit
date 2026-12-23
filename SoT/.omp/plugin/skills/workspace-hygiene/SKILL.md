@@ -8,7 +8,7 @@ metadata:
 # Workspace hygiene
 
 <constraint>
-Remove only what this task created. Never delete user data, Docker resources that this task did not create, or anything outside the classes in this skill. In the main session, ask the user first; in a subagent, list the item in your final report. Every local workstation resource is a development resource. Stop or delete a production resource only after an `ask` in the main session; see Production resources.
+Remove only what this task created. Routine cleanup of task-created local resources needs no extra ask; every local workstation resource is a development resource. Before removing user data, resources not created by this task (including Docker resources), anything outside the classes in this skill, or any production resource, ask the user first in the main session; in a subagent, never remove them and list them in your final report. See Production resources.
 </constraint>
 
 ## Track what you create

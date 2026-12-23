@@ -194,4 +194,31 @@ describe("omp bash.patterns sync merge", () => {
 
     expect(bashPatterns(merge(SOT_TEXT, deployed))).toEqual(KIT_RULES);
   });
+
+  it("drops retired kit denies on upgrade while keeping user-authored rules intact", () => {
+    const deployed = [
+      "bash:",
+      "  patterns:",
+      '    - { match: "rm *-*f* /*", approval: deny }',
+      '    - { match: "rm *-*F* /*", approval: deny }',
+      '    - { match: "* rm *-*f* /*", approval: deny }',
+      '    - { match: "* rm *-*F* /*", approval: deny }',
+      '    - { match: "*/rm *-*f* /*", approval: deny }',
+      '    - { match: "*/rm *-*F* /*", approval: deny }',
+      '    - { match: "*git push *$*", approval: deny }',
+      '    - { match: "*git push *`*", approval: deny }',
+      '    - { match: "rm *-*f* /*", approval: prompt }',
+      '    - { match: "custom-deny *", approval: deny }',
+      '    - { match: "custom-allow *", approval: allow }',
+      "",
+    ].join("\n");
+
+    expect(bashPatterns(merge(SOT_TEXT, deployed))).toEqual([
+      ...byApproval("deny"),
+      { match: "custom-deny *", approval: "deny" },
+      { match: "rm *-*f* /*", approval: "prompt" },
+      { match: "custom-allow *", approval: "allow" },
+      ...byApproval("allow"),
+    ]);
+  });
 });

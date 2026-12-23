@@ -30,9 +30,11 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, FileSystem, Layer, Result } from "effect";
 import { EngineContext } from "../../src/engine/engineCtx";
 import {
+  OMP_RETIRED_BASH_PATTERNS,
   OMP_RETIRED_VALUES,
   RETIREMENT_MINORS,
   pruneOmpConfig,
+  type OmpRetiredBashPattern,
   type OmpRetiredValue,
 } from "../../src/omp/ompRemovals";
 import { ompSync, ompWriteFolders } from "../../src/omp/ompSync";
@@ -208,55 +210,7 @@ describe("retired omp config keys", () => {
     );
     const upgraded = Result.getOrThrow(prepareConfig(sot, release));
     expect(upgraded.pruned).toEqual(["display.showTokenUsage"]);
-    const toPatterns = (raw: unknown): Array<{ match: string; approval: string }> => {
-      if (typeof raw !== "object" || raw === null || !("bash" in raw)) {
-        throw new Error("Expected bash config");
-      }
-      const { bash } = raw;
-      if (typeof bash !== "object" || bash === null || !("patterns" in bash)) {
-        throw new Error("Expected bash.patterns");
-      }
-      const { patterns } = bash;
-      if (!Array.isArray(patterns)) throw new Error("Expected array bash.patterns");
-      return patterns.map((entry: unknown) => {
-        if (
-          typeof entry !== "object" ||
-          entry === null ||
-          !("match" in entry) ||
-          !("approval" in entry) ||
-          typeof entry.match !== "string" ||
-          typeof entry.approval !== "string"
-        ) {
-          throw new Error("Malformed bash pattern entry");
-        }
-        return { match: entry.match, approval: entry.approval };
-      });
-    };
-    const parsedUpgraded: unknown = parse(upgraded.text);
-    const parsedSot: unknown = parse(sot);
-    if (
-      typeof parsedUpgraded !== "object" ||
-      parsedUpgraded === null ||
-      typeof parsedSot !== "object" ||
-      parsedSot === null
-    ) {
-      throw new Error("Expected config mappings");
-    }
-    const sotPatterns = toPatterns(parsedSot);
-    const preservedFromRelease = toPatterns(parse(release)).filter(
-      (rule) =>
-        !sotPatterns.some((kit) => kit.match === rule.match && kit.approval === rule.approval),
-    );
-    expect(parsedUpgraded).toEqual({
-      ...parsedSot,
-      bash: {
-        patterns: [
-          ...sotPatterns.filter((rule) => rule.approval === "deny"),
-          ...preservedFromRelease,
-          ...sotPatterns.filter((rule) => rule.approval === "allow"),
-        ],
-      },
-    });
+    expect(parse(upgraded.text)).toEqual(parse(sot));
 
     const chosen = Result.getOrThrow(prepareConfig(sot, "display:\n  showTokenUsage: false\n"));
     expect(chosen.pruned).toEqual([]);
@@ -809,11 +763,21 @@ function endedRetirements(
     );
 }
 
+function endedBashRetirements(
+  entries: ReadonlyArray<OmpRetiredBashPattern>,
+  kitVersion: string,
+): Array<string> {
+  return entries
+    .filter((entry) => minorOrdinal(kitVersion) - minorOrdinal(entry.retiredIn) > RETIREMENT_MINORS)
+    .map((entry) => `${entry.approval} ${entry.match} (retired in ${entry.retiredIn})`);
+}
+
 describe("retirement end rule", () => {
   it(`keeps each retirement for ${RETIREMENT_MINORS} minor releases after its own release`, () => {
     expect(
       endedRetirements(OMP_RETIRED_VALUES, KIT_VERSION),
       `delete this entry from OMP_RETIRED_VALUES in cli/src/omp/ompRemovals.ts, and its key from cli/test/fixtures/omp-config-shipped-keys.json unless SoT/.omp/config.yml ships it: docks-kit ${KIT_VERSION} is more than ${RETIREMENT_MINORS} minor releases past its release`,
     ).toEqual([]);
+    expect(endedBashRetirements(OMP_RETIRED_BASH_PATTERNS, KIT_VERSION)).toEqual([]);
   });
 });

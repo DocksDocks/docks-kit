@@ -1,5 +1,5 @@
 import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -90,6 +90,36 @@ describe("guardBashCommand catastrophic blocks", () => {
     "xargs rm",
     "find . -name x | xargs -0 rm",
     'bash -c "rm -rf /tmp/x"',
+    "bash -euo pipefail -c 'git restore .'",
+    "bash -c -- 'git restore .'",
+    "bash --rcfile /tmp/rc -c 'git restore .'",
+    "eval 'git restore .'",
+    "sudo --user root rm notes.txt",
+    "sudo -Eu root rm notes.txt",
+    "env -S 'git restore .'",
+    "echo $'\\'' && git restore . && echo ''",
+    "cat <(git restore .)",
+    "echo hi > >(git restore .)",
+    "git reset --hard>/tmp/log",
+    "sh <<< 'git restore .'",
+    "bash <<'EOF'\ngit restore .\nEOF",
+    "echo 'git restore .' | sh",
+    "printf '%s\\n' 'git restore .' | bash",
+    "stdbuf -oL git restore .",
+    "ionice -c 3 git restore .",
+    "flock /tmp/lock git restore .",
+    "flock /tmp/lock -c 'git restore .'",
+    "builtin eval 'git restore .'",
+    "taskset -c 0 git restore .",
+    "chrt -f 10 git restore .",
+    "find . -exec git restore . ;",
+    "find . -execdir docker system prune ;",
+    "rm -f /home/docks/*",
+    "rm -f /tmp/../home/docks/*",
+    "rm -f /../*",
+    "rm -f /etc/*",
+    "rm -f /tmp/*",
+    "rm -f /var/tmp/*",
     "rm ~/notes.txt",
     'rm "$HOME/notes.txt"',
     "unlink ~",
@@ -110,6 +140,9 @@ describe("guardBashCommand catastrophic blocks", () => {
     "git worktree add /agent-worktrees/repo/wt",
     "git -C /repo worktree add -b feat /tmp/wt main",
     "git worktree add /home/tester/.local/share/agent-worktrees/repo/../../evil",
+    "git worktree add /tmp/agent-worktrees/repo/name",
+    "git worktree add /home/tester/.local/share/agent-worktrees/repo/name/extra",
+    "git -C /workspace/repo worktree add -b feat-2 /var/data/agent-worktrees/repo/wt main",
   ])("blocks invalid worktree path: %s", (command) => {
     expect(checkBash(command)?.block).toBe(true);
   });
@@ -145,7 +178,30 @@ describe("guardBashCommand catastrophic blocks", () => {
     "git push --fo origin feat/x",
     "git push origin +feat/x",
     "git push origin --delete main",
+    "git push --del origin main",
+    "git push --de origin main",
+    "git push --d origin main",
+    "git push --dele origin master",
     "git push origin :master",
+    "git push origin :heads/main",
+    "git push origin :heads/master",
+    "git push origin :refs/heads/main",
+    "git push origin :refs/heads/master",
+    "git push -f origin HEAD:heads/main",
+    "git push --force-with-lease --force origin feat/x",
+    "git push --force-with-lease -f origin feat/x",
+    "git push --force-with-lease origin +feat/x",
+    "git push --force-with-lease origin HEAD",
+    "git push --force-with-lease origin",
+    "git push --force-with-lease",
+    "git push --force-with-lease --all origin",
+    "git push --force-with-lease origin refs/heads/*:refs/heads/*",
+    "git push --prune origin refs/heads/*",
+    "git push --prune --all origin",
+    "F=--force; git push $F origin main",
+    "b=+main; git push origin $b",
+    "git push $F origin feat/x",
+    "git push origin $X main",
     "git branch -D main",
     "git branch -D master",
     "git branch -df main",
@@ -176,6 +232,9 @@ describe("guardBashCommand catastrophic blocks", () => {
     "git clean -fdx",
     "git clean",
     "git clean -fd -- -n",
+    "git clean -fd -enode_modules",
+    "git clean -fd -e -n",
+    "git clean -fd --exclude -n",
     "git reset --hard",
     "git reset --hard HEAD~1",
     "git checkout -- .",
@@ -198,6 +257,8 @@ describe("guardBashCommand catastrophic blocks", () => {
 
   it.each([
     "docker system prune",
+    "docker container prune",
+    "docker image prune",
     "docker volume prune",
     "docker network prune",
     "docker builder prune",
@@ -205,12 +266,18 @@ describe("guardBashCommand catastrophic blocks", () => {
     "docker image prune -a",
     "docker image prune --all",
     "podman system prune",
+    "podman container prune",
+    "podman image prune",
     "podman volume prune",
     "podman network prune",
     "podman image prune -a",
     "DOCKER_HOST=ssh://prod docker rm c",
     "DOCKER_HOST=tcp://10.0.0.5:2376 docker compose down",
     "docker -H ssh://prod stop c",
+    "docker -Hssh://prod rm c",
+    "docker --host ssh://dev@prod.example.com rm c",
+    "docker-compose -H ssh://prod down",
+    "podman-compose --host ssh://prod down",
     "docker --context prod volume rm v",
     "docker -c production rmi img",
     "DOCKER_CONTEXT=prod docker container rm c",
@@ -223,26 +290,40 @@ describe("guardBashCommand catastrophic blocks", () => {
 
   it.each([
     "kubectl delete pod web-1",
+    "kubectl --context prod delete -n test ns x",
     "helm uninstall app",
     "wrangler delete",
     "terraform destroy",
+    "terraform apply -destroy",
+    "railway down",
     "pulumi destroy",
     "aws s3 rb s3://prod-bucket",
+    "aws ec2 stop-instances --instance-ids i-123",
+    "aws ec2 terminate-instances --instance-ids i-123",
     "gcloud compute instances delete vm-1",
     "az group delete --name prod",
     "fly apps destroy my-app",
     "rclone purge prod:bucket",
     "rclone sync ./dist prod:bucket",
+    "rclone sync staging:a prod:a",
     "gh repo delete org/repo",
     "gh release delete v1.0.0",
     "gh api -X DELETE repos/org/repo",
     "gh api --method=DELETE repos/org/repo",
     'psql -h prod.db.internal -c "DROP TABLE users"',
+    'psql -hprod.db -c "DROP TABLE users"',
+    "PGHOST=prod.db dropdb app",
+    'MYSQL_HOST=prod.db mysql -e "DROP DATABASE app"',
+    'psql "$DATABASE_URL" -c "DROP TABLE users"',
+    'psql "host=prod.db dbname=x" -c "DROP TABLE users"',
+    'psql postgres://dev@prod.db/app -c "DROP TABLE users"',
     'mysql --host=prod.db -e "DROP DATABASE app"',
     'psql postgres://user:pw@prod.db/app -c "TRUNCATE TABLE sessions"',
     'mongosh "mongodb+srv://prod.cluster/app" --eval "db.dropDatabase()"',
     "redis-cli -h prod.redis FLUSHALL",
     "ssh prod rm -rf /srv/app",
+    "ssh prod 'rm -rf /app'",
+    "ssh prod 'docker rm c'",
     "rsync -a --delete src/ prod:/srv/",
   ])("blocks destructive remote production command: %s", (command) => {
     expect(checkBash(command)?.block).toBe(true);
@@ -254,27 +335,38 @@ describe("guardBashCommand autonomy unlocks", () => {
   it.each([
     "rm file.txt",
     "rm -f /tmp/x.json",
+    "rm *.log",
+    "rm -f /tmp/sub/*.log",
+    "rm -f /var/tmp/sub/*.log",
     "rm /workspace/repo/temp.log",
     "rm -f /dev/null",
     "shred --random-source /dev/urandom /tmp/artifact.bin",
     "rm x < /dev/sda",
     "git worktree add /home/tester/.local/share/agent-worktrees/docks-kit/feat-1 -b feat-1",
-    "git -C /workspace/repo worktree add -b feat-2 /var/data/agent-worktrees/repo/wt main",
+    "git -C /workspace/repo worktree add -b feat-2 /home/tester/.local/share/agent-worktrees/repo/wt main",
     "git push",
     "git push -u origin HEAD",
     'git commit -m "feat: add guard" && git push',
     "git push && gh pr create --draft",
     'git push -u origin "$branch"',
+    'B=$(git branch --show-current) && git push -u origin "$B"',
+    "git push -oflag origin feat/x",
+    "git push --dry-run origin main",
     "git push origin HEAD && echo $?",
     "git push --force-with-lease origin feat/autonomy",
+    "git push --force-with-lease origin HEAD:feat/autonomy",
     "git push --follow-tags origin main",
     "git push -v origin main",
     "git push origin --delete feat/old",
     "git branch -D feat/old",
     "git branch -df feat/old",
     "git config --get core.hooksPath",
+    "git config --get core.hooksPath ^foo",
     "git config get core.hooksPath",
     "git config core.hooksPath",
+    "git commit -uno -m x",
+    'git commit -m "--no-verify"',
+    'git commit --author "--no-verify" -m x',
     "git commit -m 'fix -n flag and --no-verify docs'",
     "git commit -mnotes",
     "git commit -m x -- --no-verify",
@@ -317,6 +409,7 @@ describe("guardBashCommand autonomy unlocks", () => {
     "docker --context orbstack rm c1",
     "docker --context dev rm c1",
     "docker --context my-app-staging compose down -v",
+    "docker --host ssh://staging rm c",
     "podman rm c1",
     "podman volume rm v1",
     "podman compose down --volumes",
@@ -324,6 +417,8 @@ describe("guardBashCommand autonomy unlocks", () => {
     'sqlite3 app.db "DROP TABLE users"',
     'psql -c "DROP TABLE users"',
     'psql -h localhost -c "DROP TABLE users"',
+    'PGHOST=prod.db psql -h localhost -c "DROP TABLE tmp"',
+    'psql postgres://[::1]/app -c "DROP TABLE users"',
     'psql -h 127.0.0.1 -c "DROP TABLE users"',
     'psql -h /var/run/postgresql -c "DROP TABLE users"',
     'psql -h staging-db.internal -c "DROP TABLE users"',
@@ -336,6 +431,10 @@ describe("guardBashCommand autonomy unlocks", () => {
     "gh pr create --draft",
     "gh api repos/org/repo",
     "gh api repos/org/repo -- -X DELETE",
+    "kubectl get pod cleanup",
+    "kubectl --context minikube delete pod web-1",
+    "kubectl --context kind-dev delete pod web-1",
+    "kubectl --context docker-desktop delete pod web-1",
     "kubectl -n staging delete pod web-1",
     "kubectl --context my-app-dev delete deployment api",
     "helm uninstall app --namespace preview-pr-4",
@@ -345,12 +444,15 @@ describe("guardBashCommand autonomy unlocks", () => {
     "neonctl branches delete preview-1",
     "pscale branch delete mydb test",
     "aws s3 rb s3://my-app-staging-bucket",
+    "AWS_PROFILE=dev aws s3 rm s3://bucket/key",
     "gcloud compute instances delete vm-1 --project my-dev-proj",
     "terraform destroy -var env=staging",
     "pulumi destroy --stack dev",
     "rclone purge staging:bucket",
+    "rclone sync prod:a staging:a",
     "rclone sync a b",
     "ssh staging rm -rf /tmp/cache",
+    "ssh prod 'grep rm x'",
     "ssh prod uptime",
     "rsync -a --delete src/ dst/",
     "rsync -a --delete src/ staging:/srv/",
@@ -366,13 +468,19 @@ describe("guardBashCommand autonomy unlocks", () => {
     expect(NON_PRODUCTION_TARGETS.has("production")).toBe(false);
   });
 
-  it("respects inherited DOCKER_HOST env when checking docker commands", () => {
+  it("respects inherited DOCKER_HOST env and XDG_DATA_HOME worktree root", () => {
     expect(checkBash("docker rm c1", { DOCKER_HOST: "ssh://prod" })?.block).toBe(true);
     expect(
       checkBash("docker rm c1", { DOCKER_HOST: "unix:///var/run/docker.sock" }),
     ).toBeUndefined();
     expect(
       checkBash("env -u DOCKER_HOST docker rm c1", { DOCKER_HOST: "ssh://prod" }),
+    ).toBeUndefined();
+    expect(
+      checkBash("git worktree add /var/data/agent-worktrees/repo/wt", {
+        ...BASE_ENV,
+        XDG_DATA_HOME: "/var/data",
+      }),
     ).toBeUndefined();
   });
 });
@@ -383,9 +491,22 @@ describe("guardEvalCode", () => {
     "sh('git push -f origin main')",
     "await sh`git reset --hard`",
     'sh("git worktree add ../bad")',
+    'subprocess.run(["git", "reset", "--hard"])',
+    'subprocess.Popen("rm -rf /tmp/x", shell=True)',
+    'os.system("git push -f origin main")',
+    'os.popen("git clean -fdx")',
+    'execSync("rm -rf build")',
+    'Bun.spawn(["rm", "-rf", "/tmp/x"])',
+    'Bun.spawnSync({ cmd: ["git", "reset", "--hard"] })',
+    "await $`git reset --hard`",
+    'await tool.bash({ command: "git push -f origin main" })',
     "shutil.rmtree('/tmp/dir')",
     "os.removedirs('/tmp/a/b')",
     'fs.rmSync("/tmp/dir", { recursive: true })',
+    'fs.rmSync("d", {"recursive":true})',
+    'fs.rmSync("d", { recursive })',
+    'fs.rmSync("d", opts)',
+    'fs.rmSync("d", { ...opts })',
     'await fs.promises.rm("/tmp/dir", { force: true, recursive: true })',
     'fs.rmdirSync("/tmp/dir", { recursive: true })',
     'rimraf("/tmp/dir")',
@@ -406,9 +527,40 @@ describe("guardEvalCode", () => {
     'await fs.promises.unlink("/tmp/out.json")',
     'await Bun.file("/tmp/out.json").delete()',
     'fs.rmSync("/tmp/out.json")',
+    'fs.rmSync("/tmp/out.json", { force: true })',
     'push("git reset --hard")',
+    'print("shutil.rmtree")',
+    '// shutil.rmtree("/tmp/x")\nconsole.log("ok")',
+    '# shutil.rmtree("/tmp/x")\nprint("ok")',
+    '/* fs.rmSync("d", { recursive: true }) */\nconsole.log("ok")',
   ])("allows safe single-file and routine eval code: %s", (code) => {
     expect(checkEval(code)).toBeUndefined();
+  });
+
+  it("handles deeply nested eval and shell inputs in linear time without stack overflow", async () => {
+    const repeatedUnclosed = "fs.rm(".repeat(5_000);
+    const start = performance.now();
+    expect(checkEval(repeatedUnclosed)).toBeUndefined();
+    expect(performance.now() - start).toBeLessThan(500);
+
+    const deeplyNestedBash = "$(".repeat(22_000) + "ls" + ")".repeat(22_000);
+    expect(deeplyNestedBash.length).toBeGreaterThan(65_000);
+    const guardRes = checkBash(deeplyNestedBash);
+    expect(guardRes).toEqual({
+      block: true,
+      reason: "Command nesting exceeds guard parser limit.",
+    });
+
+    const { handlers } = await extensionRegistrations(join(EXTENSIONS_DIR, "hygiene.ts"));
+    const toolCall = handlers.get("tool_call");
+    const hookRes = await toolCall?.(
+      { toolName: "bash", toolCallId: "nest1", input: { command: deeplyNestedBash } },
+      { cwd: CWD },
+    );
+    expect(hookRes).toEqual({
+      block: true,
+      reason: "Command nesting exceeds guard parser limit.",
+    });
   });
 });
 
@@ -424,11 +576,12 @@ describe("hygiene.ts tool_call integration, caching, and Docker stop batching", 
     );
     expect(blockedBash).toMatchObject({ block: true });
 
+    const dataDir = process.env["XDG_DATA_HOME"]?.trim() || join(homedir(), ".local", "share");
     const allowedBash = await toolCall?.(
       {
         toolName: "bash",
         toolCallId: "b2",
-        input: { command: "git worktree add /home/tester/.local/share/agent-worktrees/repo/wt" },
+        input: { command: `git worktree add ${join(dataDir, "agent-worktrees", "repo", "wt")}` },
       },
       { cwd: CWD },
     );

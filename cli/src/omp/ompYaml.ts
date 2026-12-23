@@ -16,7 +16,7 @@ import {
 } from "yaml";
 
 import { failureText } from "../runtime/errorText";
-import { OMP_RETIRED_VALUES, pruneOmpConfig } from "./ompRemovals";
+import { OMP_RETIRED_BASH_PATTERNS, OMP_RETIRED_VALUES, pruneOmpConfig } from "./ompRemovals";
 
 export class OmpYamlInvalid extends Schema.TaggedError<
   OmpYamlInvalid,
@@ -102,6 +102,14 @@ const keepEveryKey: DropDeployedKey = () => false;
 
 const keepSotSequence: MergeSequence = () => {};
 
+function bashPatternKey(approval: string, match: string): string {
+  return `${approval.trim().toLowerCase()}\u0000${match.trim().replace(/\s+/gu, " ")}`;
+}
+
+const RETIRED_BASH_PATTERN_KEYS: ReadonlySet<string> = new Set(
+  OMP_RETIRED_BASH_PATTERNS.map((rule) => bashPatternKey(rule.approval, rule.match)),
+);
+
 function bashPatternInfo(
   node: unknown,
 ): { readonly key: string; readonly approval: string } | undefined {
@@ -111,7 +119,7 @@ function bashPatternInfo(
   if (typeof match !== "string" || typeof approval !== "string") return undefined;
   const normalizedApproval = approval.trim().toLowerCase();
   return {
-    key: `${normalizedApproval}\u0000${match.trim().replace(/\s+/gu, " ")}`,
+    key: bashPatternKey(normalizedApproval, match),
     approval: normalizedApproval,
   };
 }
@@ -137,7 +145,9 @@ const mergeBashPatterns: MergeSequence = (path, sotSeq, deployedSeq) => {
   }
   for (const item of deployedSeq.items) {
     const info = bashPatternInfo(item);
-    if (info !== undefined && kitKeys.has(info.key)) continue;
+    if (info !== undefined && (kitKeys.has(info.key) || RETIRED_BASH_PATTERN_KEYS.has(info.key))) {
+      continue;
+    }
     const approval = info?.approval;
     user[approval === "deny" || approval === "prompt" ? approval : "other"].push(item);
   }

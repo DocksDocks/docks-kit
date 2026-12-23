@@ -330,7 +330,7 @@ const DENSE_UNITS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "git -- x ",
     "git -C ",
   ],
-  "git-safety.md#3": ["core.hooksPath", "core.hookspath "],
+  "git-safety.md#3": ["core.hooksPath", "core.hookspath ", "config core.hooksPath "],
   "git-safety.md#4": [
     "git push ",
     "git push origin x ",
@@ -339,7 +339,15 @@ const DENSE_UNITS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "git -C ",
   ],
   "literal-paths.md#0": ["~", " ~x", "$HOMEx ", "$HOME", " HOME", "HOMEx= "],
-  "remote-cleanup.md#0": ["kubectl x ", "kubectl get ", "aws s3 ls ", "kubectl -x ", "rclone ls "],
+  "remote-cleanup.md#0": [
+    "kubectl x ",
+    "kubectl get ",
+    "kubectl delete -n staging ",
+    "wrangler delete --env preview ",
+    "aws s3 ls ",
+    "kubectl -x ",
+    "rclone ls ",
+  ],
   "remote-cleanup.md#1": ["psql x ", "psql x; ", "redis-cli x ", "mysql -e drop "],
   "remote-cleanup.md#2": ["gh x ", "gh api ", "gh api -X ", "gh repo "],
   "remote-cleanup.md#3": [
@@ -385,6 +393,7 @@ const HEAD_RUNS_FOUND: Readonly<Record<string, ReadonlyArray<HeadRun>>> = {
     { head: "aws ", run: "x " },
     { head: "aws ", run: "x\\\\" },
     { head: "aws ", run: "\\tx" },
+    { head: "kubectl delete ", run: "x " },
   ],
   "remote-cleanup.md#1": [
     { head: "psql ", run: "x " },

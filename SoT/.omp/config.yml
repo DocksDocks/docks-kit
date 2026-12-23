@@ -134,13 +134,15 @@ bash:
   # matches any text, spaces and slashes included; no escape spells a literal
   # `*`.
   # The kit ships no prompt rule, because a subagent rejects every prompt.
-  # A command that no deny rule matches runs under yolo, unless a prompt rule
-  # that the user added matches it: a plain rm, git rm, git worktree remove,
-  # gio trash, docks-kit scratch remove, git clean, git reset --hard, and
-  # every git push that the denies below do not stop.
+  # Layer 1 context-aware command guards live in hygiene.ts tool_call
+  # (hygiene-guards-core.ts), which blocks dangerous git push forms, bulk
+  # discards, hook skips, invalid worktree paths, dangerous rm globs, global
+  # container prunes, and destructive remote production cleanups while
+  # allowing routine local work.
   # omp checks deny, then prompt, then its critical-command patterns, then
-  # allow. A critical command that no deny or prompt rule matches runs under
-  # yolo, so every rm shape that the critical check can flag is a deny.
+  # allow. bash.patterns holds catastrophic deny backstops (home/root rm,
+  # recursive rm, --no-preserve-root, sudo rm, bulk find/xargs rm, HOME
+  # reassignment, force-push to main/master) and the macOS trash allow.
   patterns:
     # Deny: rm of the home directory or the filesystem root, sudo before rm,
     # recursive rm before an absolute path, recursive rm (bare, by path, or

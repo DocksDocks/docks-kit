@@ -17,6 +17,23 @@ export interface OmpRetiredValue {
   readonly whileRole?: ShippedRole;
 }
 
+export interface OmpRetiredBashPattern {
+  readonly match: string;
+  readonly approval: "allow" | "prompt" | "deny";
+  readonly retiredIn: string;
+}
+
+export const OMP_RETIRED_BASH_PATTERNS: ReadonlyArray<OmpRetiredBashPattern> = [
+  { match: "rm *-*f* /*", approval: "deny", retiredIn: "0.43.2" },
+  { match: "rm *-*F* /*", approval: "deny", retiredIn: "0.43.2" },
+  { match: "* rm *-*f* /*", approval: "deny", retiredIn: "0.43.2" },
+  { match: "* rm *-*F* /*", approval: "deny", retiredIn: "0.43.2" },
+  { match: "*/rm *-*f* /*", approval: "deny", retiredIn: "0.43.2" },
+  { match: "*/rm *-*F* /*", approval: "deny", retiredIn: "0.43.2" },
+  { match: "*git push *$*", approval: "deny", retiredIn: "0.43.2" },
+  { match: "*git push *`*", approval: "deny", retiredIn: "0.43.2" },
+];
+
 const SWITCH_FABLE_ROLE: ShippedRole = {
   path: "modelRoles.switch_fable",
   models: [

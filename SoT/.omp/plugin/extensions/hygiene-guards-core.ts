@@ -10,6 +10,7 @@ import {
   ROOT_SCOPE,
   type ScopedSegment,
   scopedSegments,
+  ShellNestingLimitError,
   WORKTREE_VALUE_OPTIONS,
 } from "./hygiene-shell-core.ts";
 
@@ -21,6 +22,7 @@ export interface GuardBlock {
 interface GuardScopeState {
   directory: string | undefined;
   env: Record<string, string | undefined>;
+  scriptVars: Record<string, string | undefined>;
 }
 
 interface UnwrappedCommand {
@@ -28,6 +30,7 @@ interface UnwrappedCommand {
   readonly words: ReadonlyArray<string>;
   readonly assignments: ReadonlyArray<string>;
   readonly unsetKeys: ReadonlySet<string>;
+  readonly clearEnv: boolean;
   readonly usedSudo: boolean;
   readonly blocked?: GuardBlock;
 }
@@ -49,6 +52,7 @@ const GUARD_RESERVED_WORDS: ReadonlySet<string> = new Set([
 ]);
 
 const ASSIGNMENT_ANY = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+const HAS_UNRESOLVED_SHELL = /[$`]/;
 const SHELL_INTERPRETERS: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const FILE_DELETE_COMMANDS: ReadonlySet<string> = new Set(["rm", "unlink", "shred"]);
 const SAFE_DEVICES: ReadonlySet<string> = new Set([
@@ -56,6 +60,24 @@ const SAFE_DEVICES: ReadonlySet<string> = new Set([
   "/dev/zero",
   "/dev/random",
   "/dev/urandom",
+]);
+const PROTECTED_SYSTEM_GLOB_DIRS: ReadonlySet<string> = new Set([
+  "/",
+  "/home",
+  "/Users",
+  "/root",
+  "/etc",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/lib64",
+  "/var",
+  "/opt",
+  "/boot",
+  "/sys",
+  "/proc",
+  "/dev",
 ]);
 const RM_LONG_FORBIDDEN =
   /^--(?:r(?:e(?:c(?:u(?:r(?:s(?:i(?:v(?:e)?)?)?)?)?)?)?)?|d(?:i(?:r)?)?|n(?:o(?:-(?:p(?:r(?:e(?:s(?:e(?:r(?:v(?:e(?:-(?:r(?:o(?:o(?:t)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)$/;
@@ -66,20 +88,21 @@ const SHRED_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--size",
   "--random-source",
 ]);
-const SUDO_VALUE_FLAGS: ReadonlySet<string> = new Set([
-  "-u",
-  "-g",
-  "-C",
-  "-D",
-  "-h",
-  "-p",
-  "-r",
-  "-t",
-  "-T",
-  "-U",
-  "-R",
+const SUDO_SHORT_VALUE_LETTERS = "ugCDhprtTUR";
+const SUDO_LONG_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "--user",
+  "--group",
+  "--host",
+  "--prompt",
+  "--chroot",
+  "--chdir",
+  "--role",
+  "--type",
+  "--other-user",
+  "--close-from",
+  "--command-timeout",
 ]);
-const DOAS_VALUE_FLAGS: ReadonlySet<string> = new Set(["-u", "-C"]);
+const DOAS_SHORT_VALUE_LETTERS = "uC";
 const ENV_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "-u",
   "--unset",
@@ -113,6 +136,29 @@ const XARGS_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--process-slot-var",
 ]);
 const TIMEOUT_VALUE_FLAGS: ReadonlySet<string> = new Set(["-k", "-s", "--kill-after", "--signal"]);
+const STDBUF_LONG_VALUE_FLAGS: ReadonlySet<string> = new Set(["--input", "--output", "--error"]);
+const STDBUF_SHORT_VALUE_LETTERS = "ioe";
+const IONICE_LONG_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "--class",
+  "--classdata",
+  "--pid",
+  "--pgid",
+  "--uid",
+]);
+const IONICE_SHORT_VALUE_LETTERS = "cnpPu";
+const FLOCK_LONG_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "--wait",
+  "--timeout",
+  "--conflict-exit-code",
+]);
+const FLOCK_SHORT_VALUE_LETTERS = "wE";
+const CHRT_LONG_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "--sched-runtime",
+  "--sched-period",
+  "--sched-deadline",
+]);
+const CHRT_SHORT_VALUE_LETTERS = "TPD";
+const SHELL_LONG_VALUE_FLAGS: ReadonlySet<string> = new Set(["--rcfile", "--init-file"]);
 const GIT_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "-C",
   "-c",
@@ -128,6 +174,40 @@ const GIT_PUSH_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--repo",
   "--receive-pack",
   "--exec",
+]);
+const GIT_COMMIT_LONG_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "--message",
+  "--file",
+  "--reuse-message",
+  "--reedit-message",
+  "--template",
+  "--author",
+  "--date",
+  "--cleanup",
+  "--fixup",
+  "--squash",
+  "--trailer",
+  "--pathspec-from-file",
+]);
+const GIT_AM_LONG_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "--directory",
+  "--exclude",
+  "--include",
+  "--whitespace",
+  "--patch-format",
+  "--quoted-cr",
+]);
+const GIT_GENERIC_LONG_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "--message",
+  "--file",
+  "--author",
+  "--date",
+  "--strategy",
+  "--strategy-option",
+  "--exec",
+  "--push-option",
+  "--repo",
+  "--receive-pack",
 ]);
 const GIT_BRANCH_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "-u",
@@ -163,6 +243,18 @@ const LOCAL_DOCKER_CONTEXTS: ReadonlySet<string> = new Set([
   "orbstack",
   "rootless",
   "podman-machine-default",
+]);
+const LOCAL_KUBE_CONTEXTS: ReadonlySet<string> = new Set([
+  "minikube",
+  "docker-desktop",
+  "rancher-desktop",
+  "colima",
+  "orbstack",
+  "kind",
+  "k3d",
+  "microk8s",
+  "k3s",
+  "localhost",
 ]);
 const DOCKER_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "-H",
@@ -249,6 +341,46 @@ const REMOTE_DESTRUCTIVE_VERBS: ReadonlySet<string> = new Set([
   "cleanup",
   "deletefile",
 ]);
+const KUBECTL_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "-n",
+  "--namespace",
+  "--context",
+  "--kube-context",
+  "--kubeconfig",
+  "--cluster",
+  "--user",
+  "--server",
+  "-s",
+  "--token",
+  "--as",
+  "--as-group",
+  "--as-uid",
+  "--certificate-authority",
+  "--client-certificate",
+  "--client-key",
+  "--request-timeout",
+  "-v",
+  "--v",
+]);
+const KUBECTL_READONLY_VERBS: ReadonlySet<string> = new Set([
+  "get",
+  "describe",
+  "logs",
+  "top",
+  "explain",
+  "api-resources",
+  "api-versions",
+  "config",
+  "version",
+  "cluster-info",
+  "port-forward",
+  "diff",
+  "wait",
+  "auth",
+  "events",
+  "proxy",
+  "cp",
+]);
 const REMOTE_TARGET_FLAGS: ReadonlySet<string> = new Set([
   "-n",
   "--namespace",
@@ -275,16 +407,83 @@ const REMOTE_TARGET_FLAGS: ReadonlySet<string> = new Set([
   "--db",
   "--database",
 ]);
+const PRODUCTION_TOKENS: ReadonlySet<string> = new Set(["prod", "production", "prd", "live"]);
 const SSH_VALUE_OPTIONS = "BbcDEeFIiJLlmOoPpQRSWw";
-const REMOTE_SSH_DESTRUCTIVE =
-  /(?:^|[\s;&|(`'"])(?:sudo\s+)?(?:(?:[\w.~/-]*\/)?(?:rm|shred|unlink|truncate)|find\b[^;&|]*\s-delete\b|(?:docker|podman)(?:-compose)?\b[^;&|]*\s(?:rm|rmi|stop|kill|down|prune)\b|systemctl\b[^;&|]*\s(?:stop|disable|mask)\b|kill(?:all)?\b|pkill\b)(?=[\s;&|)`'"]|$)/;
 const SQL_DESTRUCTIVE = /\b(?:drop\s+(?:table|database|schema)|truncate\s+table)\b/i;
 const MONGO_DESTRUCTIVE = /(?:\.drop(?:database)?\s*\(|\bdrop\s+(?:database|collection)\b)/i;
 const REDIS_DESTRUCTIVE = /\bflush(?:all|db)\b/i;
 const LOCAL_HOST_URL =
   /^(?:unix|npipe):\/\/|^(?:tcp|http|https|ssh|postgres|postgresql|mysql|mongodb(?:\+srv)?|rediss?):\/\/(?:[^/@]*@)?(?:localhost|127\.0\.0\.1|\[::1\]|::1)(?:[:/?]|$)/i;
 const URL_WITH_HOST =
-  /^(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|rediss?):\/\/(?:[^/@]*@)?([^/:?]+)/i;
+  /^(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|rediss?|ssh|tcp|http|https):\/\/(?:[^/@]*@)?(\[[^\]]+\]|[^/:?]+)/i;
+const LIBPQ_HOST_RE = /(?:^|\s)host(?:addr)?=([^\s]+)/i;
+const PSQL_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "-c",
+  "--command",
+  "-f",
+  "--file",
+  "-U",
+  "--username",
+  "-p",
+  "--port",
+  "-v",
+  "--set",
+  "--variable",
+  "-o",
+  "--output",
+  "-L",
+  "--log-file",
+  "-F",
+  "--field-separator",
+  "-R",
+  "--record-separator",
+  "-P",
+  "--pset",
+  "-T",
+  "--table-attr",
+]);
+const MYSQL_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "-e",
+  "--execute",
+  "-u",
+  "--user",
+  "-p",
+  "--password",
+  "-P",
+  "--port",
+  "-S",
+  "--socket",
+  "-D",
+  "--database",
+  "--defaults-file",
+  "--defaults-extra-file",
+]);
+const MONGOSH_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "--eval",
+  "-u",
+  "--username",
+  "-p",
+  "--password",
+  "--port",
+  "--authenticationDatabase",
+  "--authenticationMechanism",
+  "-f",
+  "--file",
+]);
+const REDIS_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "-p",
+  "-a",
+  "--user",
+  "--pass",
+  "-n",
+  "-s",
+  "-r",
+  "-i",
+  "-d",
+  "--cacert",
+  "--cert",
+  "--key",
+]);
 
 function block(reason: string): GuardBlock {
   return { block: true, reason };
@@ -293,6 +492,23 @@ function block(reason: string): GuardBlock {
 function isNonProductionValue(value: string): boolean {
   const parts = value.toLowerCase().split(/[^a-z0-9]+/);
   return parts.some((part) => part !== "" && NON_PRODUCTION_TARGETS.has(part));
+}
+
+function isExplicitProductionValue(value: string): boolean {
+  const parts = value.toLowerCase().split(/[^a-z0-9]+/);
+  return parts.some((part) => part !== "" && PRODUCTION_TOKENS.has(part));
+}
+
+function isLocalKubeContext(context: string): boolean {
+  const lowered = context.trim().toLowerCase();
+  return (
+    LOCAL_KUBE_CONTEXTS.has(lowered) || lowered.startsWith("kind-") || lowered.startsWith("k3d-")
+  );
+}
+
+function extractUrlHost(value: string): string | undefined {
+  const match = URL_WITH_HOST.exec(value.trim());
+  return match?.[1];
 }
 
 function isLocalHost(host: string): boolean {
@@ -308,6 +524,12 @@ function isLocalHost(host: string): boolean {
     return true;
   }
   return LOCAL_HOST_URL.test(trimmed);
+}
+
+function isNonProductionHost(host: string): boolean {
+  const extracted = extractUrlHost(host);
+  const effective = extracted ?? host.trim();
+  return isNonProductionValue(effective);
 }
 
 function checkAssignment(assignment: string): GuardBlock | undefined {
@@ -336,6 +558,88 @@ function applyAssignment(env: Record<string, string | undefined>, assignment: st
   env[name] = assignment.slice(eq + 1);
 }
 
+function applyScriptVar(scriptVars: Record<string, string | undefined>, assignment: string): void {
+  const eq = assignment.indexOf("=");
+  if (eq <= 0) return;
+  const rawName = assignment.slice(0, eq);
+  const append = rawName.endsWith("+");
+  const name = append ? rawName.slice(0, -1) : rawName;
+  const rawVal = assignment.slice(eq + 1);
+  if (HAS_UNRESOLVED_SHELL.test(rawVal)) {
+    scriptVars[name] = undefined;
+    return;
+  }
+  if (append) {
+    const prev = scriptVars[name];
+    scriptVars[name] = prev === undefined ? undefined : prev + rawVal;
+  } else {
+    scriptVars[name] = rawVal;
+  }
+}
+
+function expandScriptVarsInWords(
+  words: ReadonlyArray<string>,
+  scriptVars: Readonly<Record<string, string | undefined>>,
+): Array<string> {
+  if (Object.keys(scriptVars).length === 0) return [...words];
+  const expanded: Array<string> = [];
+  for (const word of words) {
+    if (!word.includes("$")) {
+      expanded.push(word);
+      continue;
+    }
+    const soleMatch = /^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})$/.exec(word);
+    if (soleMatch !== null) {
+      const varName = soleMatch[1] ?? soleMatch[2] ?? "";
+      if (Object.hasOwn(scriptVars, varName)) {
+        const val = scriptVars[varName];
+        if (val !== undefined) {
+          const parts = val
+            .trim()
+            .split(/\s+/)
+            .filter((p) => p !== "");
+          if (parts.length > 0) expanded.push(...parts);
+          else expanded.push("");
+          continue;
+        }
+      }
+      expanded.push(word);
+      continue;
+    }
+    const replaced = word.replace(
+      /\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})/g,
+      (full, plain: string | undefined, braced: string | undefined) => {
+        const varName = plain ?? braced ?? "";
+        if (Object.hasOwn(scriptVars, varName)) {
+          const val = scriptVars[varName];
+          if (val !== undefined) return val;
+        }
+        return full;
+      },
+    );
+    expanded.push(replaced);
+  }
+  return expanded;
+}
+
+function extractHereStrings(segmentWords: ReadonlyArray<string>): Array<string> {
+  const result: Array<string> = [];
+  for (let index = 0; index < segmentWords.length; index++) {
+    const word = segmentWords[index] ?? "";
+    if (/^\d*<<<$/.test(word)) {
+      const next = segmentWords[index + 1];
+      if (next !== undefined) result.push(next);
+      index++;
+      continue;
+    }
+    const attached = /^\d*<<<([\s\S]+)$/.exec(word);
+    if (attached !== null && attached[1] !== undefined) {
+      result.push(attached[1]);
+    }
+  }
+  return result;
+}
+
 function stripRedirections(segmentWords: ReadonlyArray<string>): Array<string> {
   const result: Array<string> = [];
   for (let index = 0; index < segmentWords.length; index++) {
@@ -348,6 +652,16 @@ function stripRedirections(segmentWords: ReadonlyArray<string>): Array<string> {
     result.push(word);
   }
   return result;
+}
+
+function consumeShortCluster(arg: string, valueLetters: string, index: number): number {
+  for (let pos = 1; pos < arg.length; pos++) {
+    const letter = arg[pos] ?? "";
+    if (valueLetters.includes(letter)) {
+      return pos === arg.length - 1 ? index + 2 : index + 1;
+    }
+  }
+  return index + 1;
 }
 
 function unwrapSegment(
@@ -364,17 +678,18 @@ function unwrapSegment(
 
   const assignments: Array<string> = [];
   const unsetKeys = new Set<string>();
+  let clearEnv = false;
   while (index < tokens.length && ASSIGNMENT_ANY.test(tokens[index] ?? "")) {
     const entry = tokens[index++] ?? "";
     const blocked = checkAssignment(entry);
     if (blocked !== undefined) {
-      return { name: "", words: [], assignments, unsetKeys, usedSudo: false, blocked };
+      return { name: "", words: [], assignments, unsetKeys, clearEnv, usedSudo: false, blocked };
     }
     assignments.push(entry);
   }
 
   if (index >= tokens.length) {
-    return { name: "", words: [], assignments, unsetKeys, usedSudo: false };
+    return { name: "", words: [], assignments, unsetKeys, clearEnv, usedSudo: false };
   }
 
   let usedSudo = false;
@@ -385,21 +700,27 @@ function unwrapSegment(
     if (base === "sudo" || base === "doas") {
       usedSudo = true;
       index++;
-      const valueFlags = base === "sudo" ? SUDO_VALUE_FLAGS : DOAS_VALUE_FLAGS;
+      const shortLetters = base === "sudo" ? SUDO_SHORT_VALUE_LETTERS : DOAS_SHORT_VALUE_LETTERS;
       while (index < tokens.length) {
         const arg = tokens[index] ?? "";
         if (arg === "--") {
           index++;
           break;
         }
-        if (arg.startsWith("-")) {
-          index += valueFlags.has(arg) ? 2 : 1;
+        if (arg.startsWith("--")) {
+          const eq = arg.indexOf("=");
+          const flag = eq > 0 ? arg.slice(0, eq) : arg;
+          index += base === "sudo" && eq < 0 && SUDO_LONG_VALUE_FLAGS.has(flag) ? 2 : 1;
+          continue;
+        }
+        if (arg.startsWith("-") && arg !== "-") {
+          index = consumeShortCluster(arg, shortLetters, index);
           continue;
         }
         if (ASSIGNMENT_ANY.test(arg)) {
           const blocked = checkAssignment(arg);
           if (blocked !== undefined) {
-            return { name: "", words: [], assignments, unsetKeys, usedSudo, blocked };
+            return { name: "", words: [], assignments, unsetKeys, clearEnv, usedSudo, blocked };
           }
           assignments.push(arg);
           index++;
@@ -418,8 +739,24 @@ function unwrapSegment(
           index++;
           break;
         }
+        if (arg === "-" || arg === "-i" || arg === "--ignore-environment") {
+          clearEnv = true;
+          index++;
+          continue;
+        }
+        let splitArg: string | undefined;
+        let splitAdvance = 0;
         if (arg === "-S" || arg === "--split-string") {
-          const splitArg = tokens[index + 1];
+          splitArg = tokens[index + 1];
+          splitAdvance = 2;
+        } else if (arg.startsWith("--split-string=")) {
+          splitArg = arg.slice("--split-string=".length);
+          splitAdvance = 1;
+        } else if (arg.startsWith("-S") && arg.length > 2) {
+          splitArg = arg.slice(2);
+          splitAdvance = 1;
+        }
+        if (splitAdvance > 0) {
           if (splitArg !== undefined && depth < MAX_SHELL_DEPTH) {
             const innerBlocked = guardBashCommandInternal(
               splitArg,
@@ -435,12 +772,18 @@ function unwrapSegment(
                 words: [],
                 assignments,
                 unsetKeys,
+                clearEnv,
                 usedSudo,
                 blocked: innerBlocked,
               };
             }
+            const splitSegs = scopedSegments(splitArg, ROOT_SCOPE);
+            if (splitSegs.length === 1 && splitSegs[0] !== undefined) {
+              tokens.splice(index, splitAdvance, ...splitSegs[0].words);
+              continue;
+            }
           }
-          index += 2;
+          index += splitAdvance;
           continue;
         }
         if (arg.startsWith("-")) {
@@ -458,7 +801,7 @@ function unwrapSegment(
         if (ASSIGNMENT_ANY.test(arg)) {
           const blocked = checkAssignment(arg);
           if (blocked !== undefined) {
-            return { name: "", words: [], assignments, unsetKeys, usedSudo, blocked };
+            return { name: "", words: [], assignments, unsetKeys, clearEnv, usedSudo, blocked };
           }
           assignments.push(arg);
           index++;
@@ -478,6 +821,12 @@ function unwrapSegment(
         if (arg === "-v" || arg === "-V") lookupOnly = true;
       }
       if (lookupOnly) return undefined;
+      continue;
+    }
+
+    if (base === "builtin") {
+      index++;
+      if (tokens[index] === "--") index++;
       continue;
     }
 
@@ -502,7 +851,14 @@ function unwrapSegment(
           index++;
           break;
         }
-        index += base === "time" && (arg === "-f" || arg === "-o") ? 2 : 1;
+        const eq = arg.indexOf("=");
+        const flag = eq > 0 ? arg.slice(0, eq) : arg;
+        index +=
+          base === "time" &&
+          eq < 0 &&
+          (flag === "-f" || flag === "-o" || flag === "--format" || flag === "--output")
+            ? 2
+            : 1;
       }
       continue;
     }
@@ -515,7 +871,9 @@ function unwrapSegment(
           index++;
           break;
         }
-        index += arg === "-n" || arg === "--adjustment" ? 2 : 1;
+        const eq = arg.indexOf("=");
+        const flag = eq > 0 ? arg.slice(0, eq) : arg;
+        index += eq < 0 && (flag === "-n" || flag === "--adjustment") ? 2 : 1;
       }
       continue;
     }
@@ -532,6 +890,160 @@ function unwrapSegment(
         const flag = eq > 0 ? arg.slice(0, eq) : arg;
         index += eq < 0 && TIMEOUT_VALUE_FLAGS.has(flag) ? 2 : 1;
       }
+      if (index < tokens.length) index++;
+      continue;
+    }
+
+    if (base === "stdbuf") {
+      index++;
+      while (index < tokens.length && (tokens[index] ?? "").startsWith("-")) {
+        const arg = tokens[index] ?? "";
+        if (arg === "--") {
+          index++;
+          break;
+        }
+        if (arg.startsWith("--")) {
+          const eq = arg.indexOf("=");
+          const flag = eq > 0 ? arg.slice(0, eq) : arg;
+          index += eq < 0 && STDBUF_LONG_VALUE_FLAGS.has(flag) ? 2 : 1;
+        } else {
+          index = consumeShortCluster(arg, STDBUF_SHORT_VALUE_LETTERS, index);
+        }
+      }
+      continue;
+    }
+
+    if (base === "ionice") {
+      index++;
+      while (index < tokens.length && (tokens[index] ?? "").startsWith("-")) {
+        const arg = tokens[index] ?? "";
+        if (arg === "--") {
+          index++;
+          break;
+        }
+        if (arg.startsWith("--")) {
+          const eq = arg.indexOf("=");
+          const flag = eq > 0 ? arg.slice(0, eq) : arg;
+          index += eq < 0 && IONICE_LONG_VALUE_FLAGS.has(flag) ? 2 : 1;
+        } else {
+          index = consumeShortCluster(arg, IONICE_SHORT_VALUE_LETTERS, index);
+        }
+      }
+      continue;
+    }
+
+    if (base === "flock") {
+      index++;
+      let flockCmd: string | undefined;
+      while (index < tokens.length && (tokens[index] ?? "").startsWith("-")) {
+        const arg = tokens[index] ?? "";
+        if (arg === "--") {
+          index++;
+          break;
+        }
+        if (arg === "-c" || arg === "--command") {
+          flockCmd = tokens[index + 1];
+          index += 2;
+          continue;
+        }
+        if (arg.startsWith("--command=")) {
+          flockCmd = arg.slice("--command=".length);
+          index++;
+          continue;
+        }
+        if (arg.startsWith("--")) {
+          const eq = arg.indexOf("=");
+          const flag = eq > 0 ? arg.slice(0, eq) : arg;
+          index += eq < 0 && FLOCK_LONG_VALUE_FLAGS.has(flag) ? 2 : 1;
+        } else {
+          index = consumeShortCluster(arg, FLOCK_SHORT_VALUE_LETTERS, index);
+        }
+      }
+      if (index < tokens.length) index++;
+      if (
+        tokens[index] === "-c" ||
+        tokens[index] === "--command" ||
+        (tokens[index] ?? "").startsWith("--command=")
+      ) {
+        const cArg = tokens[index] ?? "";
+        flockCmd = cArg.startsWith("--command=")
+          ? cArg.slice("--command=".length)
+          : tokens[index + 1];
+        index += cArg.startsWith("--command=") ? 1 : 2;
+      }
+      if (flockCmd !== undefined && depth < MAX_SHELL_DEPTH) {
+        const innerBlocked = guardBashCommandInternal(
+          flockCmd,
+          cwd,
+          home,
+          env,
+          isSubagent,
+          depth + 1,
+        );
+        if (innerBlocked !== undefined) {
+          return {
+            name: "",
+            words: [],
+            assignments,
+            unsetKeys,
+            clearEnv,
+            usedSudo,
+            blocked: innerBlocked,
+          };
+        }
+      }
+      continue;
+    }
+
+    if (base === "taskset") {
+      index++;
+      let hasCpuList = false;
+      let hasPid = false;
+      while (index < tokens.length && (tokens[index] ?? "").startsWith("-")) {
+        const arg = tokens[index] ?? "";
+        if (arg === "--") {
+          index++;
+          break;
+        }
+        if (arg === "-c" || arg === "--cpu-list") {
+          hasCpuList = true;
+          index += 2;
+        } else if (arg.startsWith("--cpu-list=") || (arg.startsWith("-c") && arg.length > 2)) {
+          hasCpuList = true;
+          index++;
+        } else if (arg === "-p" || arg === "--pid" || arg.startsWith("--pid=")) {
+          hasPid = true;
+          index += arg.includes("=") ? 1 : 2;
+        } else {
+          index++;
+        }
+      }
+      if (hasPid) return undefined;
+      if (!hasCpuList && index < tokens.length) index++;
+      continue;
+    }
+
+    if (base === "chrt") {
+      index++;
+      let hasPid = false;
+      while (index < tokens.length && (tokens[index] ?? "").startsWith("-")) {
+        const arg = tokens[index] ?? "";
+        if (arg === "--") {
+          index++;
+          break;
+        }
+        if (arg === "-p" || arg === "--pid" || arg.startsWith("--pid=")) {
+          hasPid = true;
+          index++;
+        } else if (arg.startsWith("--")) {
+          const eq = arg.indexOf("=");
+          const flag = eq > 0 ? arg.slice(0, eq) : arg;
+          index += eq < 0 && CHRT_LONG_VALUE_FLAGS.has(flag) ? 2 : 1;
+        } else {
+          index = consumeShortCluster(arg, CHRT_SHORT_VALUE_LETTERS, index);
+        }
+      }
+      if (hasPid) return undefined;
       if (index < tokens.length) index++;
       continue;
     }
@@ -558,6 +1070,7 @@ function unwrapSegment(
           words: [],
           assignments,
           unsetKeys,
+          clearEnv,
           usedSudo,
           blocked: block("Do not run bulk file deletion through xargs."),
         };
@@ -568,7 +1081,7 @@ function unwrapSegment(
     if (ASSIGNMENT_ANY.test(raw)) {
       const blocked = checkAssignment(raw);
       if (blocked !== undefined) {
-        return { name: "", words: [], assignments, unsetKeys, usedSudo, blocked };
+        return { name: "", words: [], assignments, unsetKeys, clearEnv, usedSudo, blocked };
       }
       assignments.push(raw);
       index++;
@@ -580,11 +1093,12 @@ function unwrapSegment(
       words: tokens.slice(index),
       assignments,
       unsetKeys,
+      clearEnv,
       usedSudo,
     };
   }
 
-  return { name: "", words: [], assignments, unsetKeys, usedSudo };
+  return { name: "", words: [], assignments, unsetKeys, clearEnv, usedSudo };
 }
 
 function hasHomeExpansion(operand: string): boolean {
@@ -594,6 +1108,56 @@ function hasHomeExpansion(operand: string): boolean {
     /(?:^|[^\\])\$HOME(?![A-Za-z0-9_])/.test(operand) ||
     /(?:^|[^\\])\$\{HOME(?:[}:-]|$)/.test(operand)
   );
+}
+
+function isProtectedGlobDir(normalizedParent: string, normalizedHome: string): boolean {
+  const clean = normalizedParent === "/" ? "/" : normalizedParent.replace(/\/+$/, "");
+  if (clean === normalizedHome) return true;
+  if (PROTECTED_SYSTEM_GLOB_DIRS.has(clean)) return true;
+  if (/^\/(?:home|Users)\/[^/]+$/.test(clean)) return true;
+  return false;
+}
+
+function checkGlobOperand(
+  name: string,
+  word: string,
+  directory: string | undefined,
+  normalizedHome: string,
+): GuardBlock | undefined {
+  const globIndex = word.search(/[*?[]/);
+  if (globIndex < 0) return undefined;
+  const beforeGlob = word.slice(0, globIndex);
+
+  if (word.startsWith("/")) {
+    const normalizedPrefix = posix.normalize(beforeGlob);
+    const parentRaw = beforeGlob.endsWith("/") ? normalizedPrefix : posix.dirname(normalizedPrefix);
+    const parent = parentRaw === "/" ? "/" : parentRaw.replace(/\/+$/, "");
+    if (/^\/tmp\/[^/]+(?:\/|$)/.test(parent) || /^\/var\/tmp\/[^/]+(?:\/|$)/.test(parent)) {
+      return undefined;
+    }
+    const depth = parent === "/" ? 0 : parent.split("/").filter((part) => part !== "").length;
+    if (depth <= 2 || isProtectedGlobDir(parent, normalizedHome)) {
+      return block(`Do not run ${name} with glob ${word} targeting ${parent}.`);
+    }
+    return undefined;
+  }
+
+  const trimmedPrefix = beforeGlob.replace(/\/+$/, "");
+  if (trimmedPrefix === "home" || hasHomeExpansion(trimmedPrefix)) {
+    return block(`Do not run ${name} with glob ${word}.`);
+  }
+  if (directory !== undefined) {
+    const joined =
+      beforeGlob === "" ? directory : posix.join(directory.replaceAll("\\", "/"), beforeGlob);
+    const normalized = posix.normalize(joined);
+    const parentRaw =
+      beforeGlob === "" || beforeGlob.endsWith("/") ? normalized : posix.dirname(normalized);
+    const parent = parentRaw === "/" ? "/" : parentRaw.replace(/\/+$/, "");
+    if (isProtectedGlobDir(parent, normalizedHome)) {
+      return block(`Do not run ${name} with glob ${word} resolving to ${parent}.`);
+    }
+  }
+  return undefined;
 }
 
 function guardFileDeletion(
@@ -606,7 +1170,7 @@ function guardFileDeletion(
   if (usedSudo) {
     return block(`Do not run sudo before ${name}.`);
   }
-  const normalizedHome = resolve(home);
+  const normalizedHome = resolve(home).replaceAll("\\", "/").replace(/\/+$/, "");
   let optionsEnded = false;
   for (let index = 0; index < args.length; index++) {
     const word = args[index] ?? "";
@@ -662,24 +1226,44 @@ function guardFileDeletion(
         return block(`Do not target device path ${word} with ${name}.`);
       }
     }
+    const globBlocked = checkGlobOperand(name, word, directory, normalizedHome);
+    if (globBlocked !== undefined) return globBlocked;
+
     const resolved = resolvePath(word, directory, home);
-    if (resolved !== undefined && (resolved === "/" || resolved === normalizedHome)) {
+    if (
+      resolved !== undefined &&
+      (resolved === "/" || resolved.replaceAll("\\", "/").replace(/\/+$/, "") === normalizedHome)
+    ) {
       return block(`Do not target ${word} with ${name}.`);
     }
   }
   return undefined;
 }
 
-function guardFind(args: ReadonlyArray<string>): GuardBlock | undefined {
+function guardFind(
+  args: ReadonlyArray<string>,
+  cwd: string,
+  home: string,
+  effectiveEnv: Readonly<Record<string, string | undefined>>,
+  isSubagent: boolean,
+  depth: number,
+): GuardBlock | undefined {
   for (let index = 0; index < args.length; index++) {
     const word = args[index] ?? "";
     if (word === "-delete") {
       return block("Do not run bulk deletion with find -delete.");
     }
     if (word === "-exec" || word === "-execdir" || word === "-ok" || word === "-okdir") {
-      let targetIndex = index + 1;
-      while (targetIndex < args.length) {
-        const candidate = args[targetIndex] ?? "";
+      let endIndex = index + 1;
+      while (endIndex < args.length) {
+        const token = args[endIndex] ?? "";
+        if (token === ";" || token === "+") break;
+        endIndex++;
+      }
+      const execWords = args.slice(index + 1, endIndex);
+      let targetIndex = 0;
+      while (targetIndex < execWords.length) {
+        const candidate = execWords[targetIndex] ?? "";
         const base = commandBaseName(candidate).toLowerCase();
         if (base === "sudo" || base === "doas" || base === "env") {
           targetIndex++;
@@ -694,19 +1278,39 @@ function guardFind(args: ReadonlyArray<string>): GuardBlock | undefined {
         }
         break;
       }
+      if (execWords.length > 0 && depth < MAX_SHELL_DEPTH) {
+        const synthetic: ScopedSegment = {
+          words: execWords,
+          background: false,
+          scope: ROOT_SCOPE,
+          setupKnown: true,
+        };
+        const innerBlocked = guardBashSegmentsInternal(
+          [synthetic],
+          cwd,
+          home,
+          effectiveEnv,
+          isSubagent,
+          depth + 1,
+        );
+        if (innerBlocked !== undefined) return innerBlocked;
+      }
+      index = endIndex;
     }
   }
   return undefined;
 }
 
-function isDefaultBranchRef(ref: string): boolean {
+function normalizeBranchRef(ref: string): string {
   const cleaned = ref.trim();
-  return (
-    cleaned === "main" ||
-    cleaned === "master" ||
-    cleaned === "refs/heads/main" ||
-    cleaned === "refs/heads/master"
-  );
+  if (cleaned.startsWith("refs/heads/")) return cleaned.slice("refs/heads/".length);
+  if (cleaned.startsWith("heads/")) return cleaned.slice("heads/".length);
+  return cleaned;
+}
+
+function isDefaultBranchRef(ref: string): boolean {
+  const normalized = normalizeBranchRef(ref);
+  return normalized === "main" || normalized === "master";
 }
 
 function refspecDestination(refspec: string): string {
@@ -715,20 +1319,46 @@ function refspecDestination(refspec: string): string {
   return colon >= 0 ? body.slice(colon + 1) : body;
 }
 
-function isValidWorktreePath(rawPath: string): boolean {
+function isEmptySourceDelete(refspec: string): boolean {
+  const body = refspec.startsWith("+") ? refspec.slice(1) : refspec;
+  return body.startsWith(":");
+}
+
+function isValidWorktreePath(
+  rawPath: string,
+  home: string,
+  effectiveEnv: Readonly<Record<string, string | undefined>>,
+): boolean {
   if (rawPath === "" || rawPath.startsWith("~") || rawPath.includes("$") || rawPath.includes("`")) {
     return false;
   }
   if (!rawPath.startsWith("/") && !isAbsolute(rawPath)) {
     return false;
   }
-  const normalized = rawPath.startsWith("/") ? posix.normalize(rawPath) : resolve(rawPath);
-  const segments = normalized.split(/[\\/]+/).filter((part) => part !== "");
-  const markerIndex = segments.indexOf("agent-worktrees");
-  return markerIndex >= 1 && segments.length - markerIndex - 1 >= 2;
+  const rawXdg = effectiveEnv["XDG_DATA_HOME"]?.trim();
+  const baseData =
+    rawXdg !== undefined && rawXdg !== ""
+      ? rawXdg.replaceAll("\\", "/")
+      : posix.join(home.replaceAll("\\", "/"), ".local", "share");
+  const expectedRoot = posix.join(posix.normalize(baseData), "agent-worktrees").replace(/\/+$/, "");
+  const normalized = posix.normalize(rawPath.replaceAll("\\", "/")).replace(/\/+$/, "");
+  if (!normalized.startsWith(`${expectedRoot}/`)) return false;
+  const remainder = normalized.slice(expectedRoot.length + 1);
+  const parts = remainder.split("/").filter((part) => part !== "");
+  return (
+    parts.length === 2 &&
+    parts[0] !== "." &&
+    parts[0] !== ".." &&
+    parts[1] !== "." &&
+    parts[1] !== ".."
+  );
 }
 
-function guardGitWorktreeAdd(args: ReadonlyArray<string>): GuardBlock | undefined {
+function guardGitWorktreeAdd(
+  args: ReadonlyArray<string>,
+  home: string,
+  effectiveEnv: Readonly<Record<string, string | undefined>>,
+): GuardBlock | undefined {
   let optionsEnded = false;
   for (let index = 0; index < args.length; index++) {
     const word = args[index] ?? "";
@@ -744,7 +1374,7 @@ function guardGitWorktreeAdd(args: ReadonlyArray<string>): GuardBlock | undefine
       }
       continue;
     }
-    if (!isValidWorktreePath(word)) {
+    if (!isValidWorktreePath(word, home, effectiveEnv)) {
       return block(
         "Create git worktrees only at a literal absolute path <data>/agent-worktrees/<repo>/<name> without ~ or shell variables.",
       );
@@ -806,7 +1436,7 @@ function guardGitConfig(args: ReadonlyArray<string>): GuardBlock | undefined {
   if (hasMutatingFlag) {
     return block("Do not modify or unset core.hooksPath to skip repository hooks.");
   }
-  if (hasReadFlag && positionals.length <= 1) return undefined;
+  if (hasReadFlag) return undefined;
   if (positionals.length <= 1) return undefined;
   return block("Do not set core.hooksPath to skip repository hooks.");
 }
@@ -817,8 +1447,12 @@ function guardGitPush(args: ReadonlyArray<string>): GuardBlock | undefined {
   let hasForceIfIncludes = false;
   let hasMirror = false;
   let hasPrune = false;
+  let hasAll = false;
   let hasDeleteFlag = false;
+  let hasRepoFlag = false;
   let leaseTargetsDefault = false;
+  let hasUnresolvedBeforeRemote = false;
+  let hasAnyUnresolved = false;
   const positionals: Array<string> = [];
   let optionsEnded = false;
 
@@ -831,7 +1465,14 @@ function guardGitPush(args: ReadonlyArray<string>): GuardBlock | undefined {
     if (!optionsEnded && word.startsWith("-") && word !== "-") {
       const eq = word.indexOf("=");
       const flag = eq > 0 ? word.slice(0, eq) : word;
+      if (HAS_UNRESOLVED_SHELL.test(flag)) {
+        hasAnyUnresolved = true;
+        if (positionals.length === 0) hasUnresolvedBeforeRemote = true;
+      }
+      if (flag === "--repo") hasRepoFlag = true;
       if (eq < 0 && GIT_PUSH_VALUE_FLAGS.has(flag)) {
+        const nextVal = args[index + 1] ?? "";
+        if (HAS_UNRESOLVED_SHELL.test(nextVal)) hasAnyUnresolved = true;
         index++;
         continue;
       }
@@ -850,21 +1491,34 @@ function guardGitPush(args: ReadonlyArray<string>): GuardBlock | undefined {
           hasBareForce = true;
         } else if (/^--m(?:i(?:r(?:r(?:o(?:r)?)?)?)?)?$/.test(flag)) {
           hasMirror = true;
-        } else if (/^--pru(?:n(?:e)?)?$/.test(flag)) {
+        } else if (/^--pr(?:u(?:n(?:e)?)?)?$/.test(flag)) {
           hasPrune = true;
-        } else if (flag === "--delete") {
+        } else if (/^--d(?:e(?:l(?:e(?:t(?:e)?)?)?)?)?$/.test(flag)) {
           hasDeleteFlag = true;
+        } else if (/^--al(?:l)?$/.test(flag)) {
+          hasAll = true;
         }
       } else {
-        const letters = word.slice(1);
-        if (letters.includes("f")) hasBareForce = true;
-        if (letters.includes("d")) hasDeleteFlag = true;
+        for (let pos = 1; pos < word.length; pos++) {
+          const letter = word[pos] ?? "";
+          if (letter === "o") {
+            if (pos === word.length - 1) index++;
+            break;
+          }
+          if (letter === "f") hasBareForce = true;
+          if (letter === "d") hasDeleteFlag = true;
+        }
       }
       continue;
+    }
+    if (HAS_UNRESOLVED_SHELL.test(word)) {
+      hasAnyUnresolved = true;
+      if (!hasRepoFlag && positionals.length === 0) hasUnresolvedBeforeRemote = true;
     }
     positionals.push(word);
   }
 
+  const refspecs = hasRepoFlag ? positionals : positionals.slice(1);
   let hasPlusRefspec = false;
   let targetsDefault = leaseTargetsDefault;
   let deletesDefault = false;
@@ -873,7 +1527,7 @@ function guardGitPush(args: ReadonlyArray<string>): GuardBlock | undefined {
     const dest = refspecDestination(pos);
     if (isDefaultBranchRef(dest)) {
       targetsDefault = true;
-      if (hasDeleteFlag || pos.startsWith(":")) deletesDefault = true;
+      if (hasDeleteFlag || isEmptySourceDelete(pos)) deletesDefault = true;
     }
   }
 
@@ -889,20 +1543,95 @@ function guardGitPush(args: ReadonlyArray<string>): GuardBlock | undefined {
   ) {
     return block("Do not force-push, prune, or rewrite main or master.");
   }
-  if (hasPrune && positionals.length <= 1) {
-    return block("Do not run git push --prune without an explicit non-default refspec.");
+  if (hasUnresolvedBeforeRemote) {
+    return block("Do not pass an unresolved variable before the remote in git push.");
   }
-  if (hasBareForce && !hasForceWithLease) {
+  if (targetsDefault && hasAnyUnresolved) {
+    return block("Do not pass unresolved variables when pushing to main or master.");
+  }
+  if (hasBareForce) {
     return block(
-      "Do not use bare --force or -f with git push. Use --force-with-lease on a non-default branch.",
+      "Do not use bare --force or -f with git push. Use --force-with-lease on an explicit non-default branch.",
     );
   }
-  if (hasPlusRefspec && !hasForceWithLease) {
+  if (hasPlusRefspec) {
     return block(
-      "Do not use a + refspec force push without --force-with-lease on a non-default branch.",
+      "Do not use a + refspec force push. Use --force-with-lease on an explicit non-default branch.",
     );
+  }
+  if (hasForceWithLease) {
+    if (hasAll || refspecs.length === 0) {
+      return block("Pass an explicit non-default target refspec with git push --force-with-lease.");
+    }
+    for (const refspec of refspecs) {
+      const dest = normalizeBranchRef(refspecDestination(refspec));
+      if (
+        refspec.includes("*") ||
+        HAS_UNRESOLVED_SHELL.test(refspec) ||
+        dest === "" ||
+        dest === "HEAD" ||
+        dest === "@"
+      ) {
+        return block(
+          "Pass an explicit non-default target refspec with git push --force-with-lease (not HEAD, wildcards, or variables).",
+        );
+      }
+    }
+  }
+  if (hasPrune) {
+    if (hasAll || refspecs.length === 0 || refspecs.some((spec) => spec.includes("*"))) {
+      return block("Do not run git push --prune without an explicit non-default refspec.");
+    }
   }
   return undefined;
+}
+
+function hasNoVerifyFlag(subcommand: string, args: ReadonlyArray<string>): boolean {
+  const longValues =
+    subcommand === "commit"
+      ? GIT_COMMIT_LONG_VALUE_FLAGS
+      : subcommand === "am"
+        ? GIT_AM_LONG_VALUE_FLAGS
+        : GIT_GENERIC_LONG_VALUE_FLAGS;
+  const shortValues =
+    subcommand === "commit"
+      ? "mFCct"
+      : subcommand === "am"
+        ? "pC"
+        : subcommand === "push"
+          ? "o"
+          : "mFsoxX";
+  const optionalShortAttached = subcommand === "commit" ? "uS" : "";
+
+  for (let index = 0; index < args.length; index++) {
+    const word = args[index] ?? "";
+    if (word === "--") break;
+    if (!word.startsWith("-") || word === "-") continue;
+    if (word.startsWith("--")) {
+      if (
+        subcommand === "am"
+          ? /^--no-v(?:e(?:r(?:i(?:f(?:y)?)?)?)?)?$/.test(word)
+          : /^--no-veri(?:f(?:y)?)?$/.test(word)
+      ) {
+        return true;
+      }
+      const eq = word.indexOf("=");
+      const flag = eq > 0 ? word.slice(0, eq) : word;
+      if (eq < 0 && longValues.has(flag)) index++;
+      continue;
+    }
+    for (let pos = 1; pos < word.length; pos++) {
+      const letter = word[pos] ?? "";
+      if (shortValues.includes(letter)) {
+        if (pos === word.length - 1) index++;
+        break;
+      }
+      if (optionalShortAttached.includes(letter)) {
+        break;
+      }
+    }
+  }
+  return false;
 }
 
 function guardGitCommitOrAm(
@@ -910,6 +1639,9 @@ function guardGitCommitOrAm(
   args: ReadonlyArray<string>,
 ): GuardBlock | undefined {
   const valueShort = subcommand === "commit" ? "mFCct" : "pC";
+  const optionalShortAttached = subcommand === "commit" ? "uS" : "";
+  const longValues =
+    subcommand === "commit" ? GIT_COMMIT_LONG_VALUE_FLAGS : GIT_AM_LONG_VALUE_FLAGS;
   let optionsEnded = false;
   for (let index = 0; index < args.length; index++) {
     const word = args[index] ?? "";
@@ -919,16 +1651,9 @@ function guardGitCommitOrAm(
     }
     if (optionsEnded || !word.startsWith("-") || word === "-") continue;
     if (word.startsWith("--")) {
-      if (
-        subcommand === "commit" &&
-        (word === "--message" ||
-          word === "--file" ||
-          word === "--reuse-message" ||
-          word === "--reedit-message" ||
-          word === "--template")
-      ) {
-        index++;
-      }
+      const eq = word.indexOf("=");
+      const flag = eq > 0 ? word.slice(0, eq) : word;
+      if (eq < 0 && longValues.has(flag)) index++;
       continue;
     }
     for (let pos = 1; pos < word.length; pos++) {
@@ -938,6 +1663,9 @@ function guardGitCommitOrAm(
       }
       if (valueShort.includes(letter)) {
         if (pos === word.length - 1) index++;
+        break;
+      }
+      if (optionalShortAttached.includes(letter)) {
         break;
       }
     }
@@ -986,13 +1714,27 @@ function guardGitBranch(args: ReadonlyArray<string>): GuardBlock | undefined {
 }
 
 function guardGitClean(args: ReadonlyArray<string>): GuardBlock | undefined {
-  for (const word of args) {
+  for (let index = 0; index < args.length; index++) {
+    const word = args[index] ?? "";
     if (word === "--") break;
     if (!word.startsWith("-") || word === "-") continue;
     if (word.startsWith("--")) {
-      if (/^--d(?:r(?:y(?:-r(?:u(?:n)?)?)?)?)?$/.test(word)) return undefined;
-    } else if (word.slice(1).includes("n")) {
-      return undefined;
+      const eq = word.indexOf("=");
+      const flag = eq > 0 ? word.slice(0, eq) : word;
+      if (eq < 0 && flag === "--exclude") {
+        index++;
+        continue;
+      }
+      if (eq < 0 && /^--d(?:r(?:y(?:-r(?:u(?:n)?)?)?)?)?$/.test(flag)) return undefined;
+    } else {
+      for (let pos = 1; pos < word.length; pos++) {
+        const letter = word[pos] ?? "";
+        if (letter === "e") {
+          if (pos === word.length - 1) index++;
+          break;
+        }
+        if (letter === "n") return undefined;
+      }
     }
   }
   return block("Do not run git clean without -n or --dry-run.");
@@ -1091,7 +1833,11 @@ function guardGitRm(args: ReadonlyArray<string>): GuardBlock | undefined {
   return undefined;
 }
 
-function guardGit(words: ReadonlyArray<string>): GuardBlock | undefined {
+function guardGit(
+  words: ReadonlyArray<string>,
+  home: string,
+  effectiveEnv: Readonly<Record<string, string | undefined>>,
+): GuardBlock | undefined {
   let index = 1;
   while (index < words.length) {
     const word = words[index] ?? "";
@@ -1135,19 +1881,12 @@ function guardGit(words: ReadonlyArray<string>): GuardBlock | undefined {
   if (subcommand === undefined) return undefined;
   const args = words.slice(index + 1);
 
-  for (const word of args) {
-    if (word === "--") break;
-    if (
-      subcommand === "am"
-        ? /^--no-v(?:e(?:r(?:i(?:f(?:y)?)?)?)?)?$/.test(word)
-        : /^--no-veri(?:f(?:y)?)?$/.test(word)
-    ) {
-      return block("Do not pass --no-verify to skip repository hooks.");
-    }
+  if (hasNoVerifyFlag(subcommand, args)) {
+    return block("Do not pass --no-verify to skip repository hooks.");
   }
 
   if (subcommand === "worktree" && args[0] === "add") {
-    return guardGitWorktreeAdd(args.slice(1));
+    return guardGitWorktreeAdd(args.slice(1), home, effectiveEnv);
   }
   if (subcommand === "config") return guardGitConfig(args);
   if (subcommand === "push") return guardGitPush(args);
@@ -1173,6 +1912,32 @@ function composeSubcommand(args: ReadonlyArray<string>): string | undefined {
   return undefined;
 }
 
+function isDestructiveContainerArgs(args: ReadonlyArray<string>): boolean {
+  const sub0 = args[0];
+  const sub1 = args[1];
+  if (sub0 === undefined) return false;
+  return (
+    sub0 === "rm" ||
+    sub0 === "rmi" ||
+    sub0 === "stop" ||
+    sub0 === "kill" ||
+    ((sub0 === "image" ||
+      sub0 === "volume" ||
+      sub0 === "network" ||
+      sub0 === "container" ||
+      sub0 === "buildx" ||
+      sub0 === "system" ||
+      sub0 === "builder") &&
+      (sub1 === "rm" ||
+        sub1 === "remove" ||
+        sub1 === "prune" ||
+        sub1 === "stop" ||
+        sub1 === "kill")) ||
+    (sub0 === "compose" &&
+      ["down", "rm", "stop", "kill"].includes(composeSubcommand(args.slice(1)) ?? ""))
+  );
+}
+
 function guardContainerRuntime(
   name: string,
   words: ReadonlyArray<string>,
@@ -1192,82 +1957,90 @@ function guardContainerRuntime(
   let podmanRemoteFlag = false;
 
   let index = 1;
-  if (!isComposeAlias) {
-    while (index < words.length && (words[index] ?? "").startsWith("-")) {
-      const word = words[index] ?? "";
-      const eq = word.indexOf("=");
-      const flag = eq > 0 ? word.slice(0, eq) : word;
-      if (isPodman && (flag === "--remote" || flag === "-r")) {
-        podmanRemoteFlag = true;
-        index++;
-        continue;
-      }
-      if (valueFlags.has(flag)) {
-        const value = eq > 0 ? word.slice(eq + 1) : words[index + 1];
-        index += eq > 0 ? 1 : 2;
-        if (value === undefined) break;
-        if (flag === "-H" || flag === "--host" || flag === "--url") host = value;
-        else if (flag === "-c" || flag === "--context" || flag === "--connection") context = value;
-        continue;
-      }
+  while (index < words.length && (words[index] ?? "").startsWith("-")) {
+    const word = words[index] ?? "";
+    if (word === "--") {
       index++;
+      break;
     }
+    if (word.startsWith("-H") && word.length > 2) {
+      host = word.slice(2);
+      index++;
+      continue;
+    }
+    if (word.startsWith("-c") && word.length > 2) {
+      context = word.slice(2);
+      index++;
+      continue;
+    }
+    const eq = word.indexOf("=");
+    const flag = eq > 0 ? word.slice(0, eq) : word;
+    if (isPodman && (flag === "--remote" || flag === "-r")) {
+      podmanRemoteFlag = true;
+      index++;
+      continue;
+    }
+    if (
+      valueFlags.has(flag) ||
+      (isComposeAlias &&
+        (flag === "-H" ||
+          flag === "--host" ||
+          flag === "-c" ||
+          flag === "--context" ||
+          flag === "--connection" ||
+          flag === "--url"))
+    ) {
+      const value = eq > 0 ? word.slice(eq + 1) : words[index + 1];
+      index += eq > 0 ? 1 : 2;
+      if (value === undefined) break;
+      if (flag === "-H" || flag === "--host" || flag === "--url") host = value;
+      else if (flag === "-c" || flag === "--context" || flag === "--connection") context = value;
+      continue;
+    }
+    if (isComposeAlias && eq < 0 && Object.hasOwn(COMPOSE_VALUE_OPTIONS, flag)) {
+      index += 2;
+      continue;
+    }
+    index++;
   }
 
-  const args = isComposeAlias ? ["compose", ...words.slice(1)] : words.slice(index);
+  const args = isComposeAlias ? ["compose", ...words.slice(index)] : words.slice(index);
   const sub0 = args[0];
   const sub1 = args[1];
   if (sub0 === undefined) return undefined;
 
   const isGlobalPrune =
-    ((sub0 === "system" ||
+    (sub0 === "system" ||
+      sub0 === "container" ||
+      sub0 === "image" ||
       sub0 === "volume" ||
       sub0 === "network" ||
       sub0 === "builder" ||
       sub0 === "buildx") &&
-      sub1 === "prune") ||
-    (sub0 === "image" &&
-      sub1 === "prune" &&
-      args.slice(2).some((arg) => arg === "--all" || /^-[A-Za-z]*a[A-Za-z]*$/.test(arg)));
+    sub1 === "prune";
 
   if (isGlobalPrune) {
     return block(`Do not run global ${name} prune commands.`);
   }
 
-  const isRemoteHost = host !== undefined && host !== "" && !isLocalHost(host);
+  const isRemoteHost =
+    host !== undefined && host !== "" && !isLocalHost(host) && !isNonProductionHost(host);
   const isRemoteContext =
     context !== undefined &&
     context !== "" &&
     !LOCAL_DOCKER_CONTEXTS.has(context.toLowerCase()) &&
     !isNonProductionValue(context);
   const isPodmanRemoteProduction =
-    isPodman && podmanRemoteFlag && (context === undefined || !isNonProductionValue(context));
+    isPodman &&
+    podmanRemoteFlag &&
+    (context === undefined || !isNonProductionValue(context)) &&
+    (host === undefined || (!isLocalHost(host) && !isNonProductionHost(host)));
 
   if (!isRemoteHost && !isRemoteContext && !isPodmanRemoteProduction) {
     return undefined;
   }
 
-  const isDestructive =
-    sub0 === "rm" ||
-    sub0 === "rmi" ||
-    sub0 === "stop" ||
-    sub0 === "kill" ||
-    ((sub0 === "image" ||
-      sub0 === "volume" ||
-      sub0 === "network" ||
-      sub0 === "container" ||
-      sub0 === "buildx" ||
-      sub0 === "system" ||
-      sub0 === "builder") &&
-      (sub1 === "rm" ||
-        sub1 === "remove" ||
-        sub1 === "prune" ||
-        sub1 === "stop" ||
-        sub1 === "kill")) ||
-    (sub0 === "compose" &&
-      ["down", "rm", "stop", "kill"].includes(composeSubcommand(args.slice(1)) ?? ""));
-
-  if (isDestructive) {
+  if (isDestructiveContainerArgs(args)) {
     return block(
       isSubagent
         ? `In a subagent, do not run destructive ${name} commands on a remote production target. Report them in your final answer.`
@@ -1282,6 +2055,10 @@ function hasExplicitNonProdTarget(
   args: ReadonlyArray<string>,
   effectiveEnv: Readonly<Record<string, string | undefined>>,
 ): boolean {
+  let sawNonProd = false;
+  let sawProdConflict = false;
+  let explicitProfile: string | undefined;
+
   for (let index = 0; index < args.length; index++) {
     const word = args[index] ?? "";
     if (word === "--") break;
@@ -1290,37 +2067,59 @@ function hasExplicitNonProdTarget(
       const flag = eq > 0 ? word.slice(0, eq) : word;
       if (REMOTE_TARGET_FLAGS.has(flag)) {
         const value = eq > 0 ? word.slice(eq + 1) : args[index + 1];
-        if (value !== undefined && isNonProductionValue(value)) return true;
         if (eq < 0) index++;
+        if (value === undefined) continue;
+        if (flag === "--profile") explicitProfile = value;
+        if (
+          (name === "kubectl" || name === "oc" || name === "helm") &&
+          (flag === "--context" || flag === "--kube-context")
+        ) {
+          if (isLocalKubeContext(value) || isNonProductionValue(value)) {
+            sawNonProd = true;
+          } else {
+            sawProdConflict = true;
+          }
+          continue;
+        }
+        if (isExplicitProductionValue(value)) {
+          sawProdConflict = true;
+        } else if (isNonProductionValue(value)) {
+          sawNonProd = true;
+        }
       } else if (flag === "-var" || flag === "--var") {
         const value = eq > 0 ? word.slice(eq + 1) : args[index + 1];
-        if (value !== undefined && isNonProductionValue(value)) return true;
         if (eq < 0) index++;
+        if (value !== undefined) {
+          if (isExplicitProductionValue(value)) sawProdConflict = true;
+          else if (isNonProductionValue(value)) sawNonProd = true;
+        }
       }
       continue;
-    }
-    if (name === "rclone" && /^[A-Za-z0-9_.-]{2,}:/.test(word)) {
-      const remoteName = word.slice(0, word.indexOf(":"));
-      if (
-        isNonProductionValue(remoteName) ||
-        isNonProductionValue(word.slice(word.indexOf(":") + 1))
-      ) {
-        return true;
-      }
     }
     if (
       (name === "aws" || name === "gsutil" || name === "s3cmd") &&
       /^(?:s3|gs):\/\//i.test(word)
     ) {
-      if (isNonProductionValue(word)) return true;
+      if (isExplicitProductionValue(word)) sawProdConflict = true;
+      else if (isNonProductionValue(word)) sawNonProd = true;
     }
   }
+
+  if (sawProdConflict) return false;
+  if (sawNonProd) return true;
 
   if (
     (name === "supabase" || name === "neonctl" || name === "neon" || name === "pscale") &&
     args.some((arg) => !arg.startsWith("-") && isNonProductionValue(arg))
   ) {
     return true;
+  }
+
+  if (name === "aws" || name === "s3cmd") {
+    if (explicitProfile === undefined) {
+      const awsProfile = effectiveEnv["AWS_PROFILE"] ?? effectiveEnv["AWS_DEFAULT_PROFILE"];
+      if (awsProfile !== undefined && isNonProductionValue(awsProfile)) return true;
+    }
   }
 
   if (name === "terraform") {
@@ -1333,49 +2132,131 @@ function hasExplicitNonProdTarget(
 function guardDatabaseClient(
   name: string,
   args: ReadonlyArray<string>,
+  effectiveEnv: Readonly<Record<string, string | undefined>>,
   isSubagent: boolean,
 ): GuardBlock | undefined {
   let destructive = name === "dropdb";
-  let remoteHost: string | undefined;
-  let hasExplicitNonProd = false;
+  let host: string | undefined =
+    name === "psql" || name === "dropdb" || name === "createdb"
+      ? (effectiveEnv["PGHOST"] ?? effectiveEnv["PGHOSTADDR"])
+      : name === "mysql"
+        ? effectiveEnv["MYSQL_HOST"]
+        : undefined;
+  let unknownConnection = false;
 
+  const valueFlags =
+    name === "psql" || name === "dropdb" || name === "createdb"
+      ? PSQL_VALUE_FLAGS
+      : name === "mysql"
+        ? MYSQL_VALUE_FLAGS
+        : name === "mongosh"
+          ? MONGOSH_VALUE_FLAGS
+          : REDIS_VALUE_FLAGS;
+
+  const scanSqlOrCmd = (text: string): void => {
+    if ((name === "psql" || name === "mysql") && SQL_DESTRUCTIVE.test(text)) {
+      destructive = true;
+    } else if (name === "mongosh" && MONGO_DESTRUCTIVE.test(text)) {
+      destructive = true;
+    } else if (name === "redis-cli" && REDIS_DESTRUCTIVE.test(text)) {
+      destructive = true;
+    }
+  };
+
+  const inspectConnectionTarget = (candidate: string): void => {
+    if (HAS_UNRESOLVED_SHELL.test(candidate)) {
+      unknownConnection = true;
+      return;
+    }
+    const urlHost = extractUrlHost(candidate);
+    if (urlHost !== undefined) {
+      host = urlHost;
+      return;
+    }
+    const libpqMatch = LIBPQ_HOST_RE.exec(candidate);
+    if (libpqMatch?.[1] !== undefined) {
+      host = libpqMatch[1];
+    }
+  };
+
+  let optionsEnded = false;
   for (let index = 0; index < args.length; index++) {
     const word = args[index] ?? "";
-    if (word === "-h" || word === "--host") {
-      const host = args[index + 1];
-      if (host !== undefined) {
-        if (!isLocalHost(host)) remoteHost = host;
-        if (isNonProductionValue(host)) hasExplicitNonProd = true;
+    if (!optionsEnded && word === "--") {
+      optionsEnded = true;
+      continue;
+    }
+    if (!optionsEnded && word.startsWith("-") && word !== "-") {
+      if (word === "-h" || word === "--host") {
+        const nextHost = args[index + 1];
+        if (nextHost !== undefined) {
+          if (HAS_UNRESOLVED_SHELL.test(nextHost)) unknownConnection = true;
+          else host = nextHost;
+        }
+        index++;
+        continue;
       }
-      index++;
+      if (word.startsWith("--host=")) {
+        const val = word.slice("--host=".length);
+        if (HAS_UNRESOLVED_SHELL.test(val)) unknownConnection = true;
+        else host = val;
+        continue;
+      }
+      if (word.startsWith("-h") && word.length > 2) {
+        const val = word.slice(2);
+        if (HAS_UNRESOLVED_SHELL.test(val)) unknownConnection = true;
+        else host = val;
+        continue;
+      }
+      if (name === "redis-cli" && (word === "-u" || word.startsWith("-u"))) {
+        const val = word === "-u" ? args[++index] : word.slice(2);
+        if (val !== undefined) inspectConnectionTarget(val);
+        continue;
+      }
+      if (
+        (name === "psql" || name === "dropdb") &&
+        (word === "-d" || word === "--dbname" || word.startsWith("--dbname="))
+      ) {
+        const val = word.startsWith("--dbname=") ? word.slice("--dbname=".length) : args[++index];
+        if (val !== undefined) inspectConnectionTarget(val);
+        continue;
+      }
+      const eq = word.indexOf("=");
+      const flag = eq > 0 ? word.slice(0, eq) : word;
+      if (eq > 0) {
+        scanSqlOrCmd(word.slice(eq + 1));
+        continue;
+      }
+      if (valueFlags.has(flag)) {
+        const val = args[index + 1];
+        if (val !== undefined) scanSqlOrCmd(val);
+        index++;
+        continue;
+      }
       continue;
     }
-    if (word.startsWith("--host=")) {
-      const host = word.slice("--host=".length);
-      if (!isLocalHost(host)) remoteHost = host;
-      if (isNonProductionValue(host)) hasExplicitNonProd = true;
-      continue;
-    }
-    const urlMatch = URL_WITH_HOST.exec(word);
-    if (urlMatch !== null) {
-      const host = urlMatch[1] ?? "";
-      if (!isLocalHost(host)) remoteHost = host;
-      if (isNonProductionValue(word)) hasExplicitNonProd = true;
-    }
-    if ((name === "psql" || name === "mysql") && SQL_DESTRUCTIVE.test(word)) {
-      destructive = true;
-    } else if (name === "mongosh" && MONGO_DESTRUCTIVE.test(word)) {
-      destructive = true;
-    } else if (name === "redis-cli" && REDIS_DESTRUCTIVE.test(word)) {
-      destructive = true;
+
+    scanSqlOrCmd(word);
+    if (name !== "redis-cli") {
+      inspectConnectionTarget(word);
     }
   }
 
-  if (!destructive || remoteHost === undefined || hasExplicitNonProd) return undefined;
+  if (!destructive) return undefined;
+  if (unknownConnection) {
+    return block(
+      isSubagent
+        ? `In a subagent, do not run destructive ${name} operations with an unresolved connection string. Report them in your final answer.`
+        : `Do not run destructive ${name} operations with an unresolved connection string without asking first.`,
+    );
+  }
+  if (host === undefined || host === "" || isLocalHost(host) || isNonProductionHost(host)) {
+    return undefined;
+  }
   return block(
     isSubagent
-      ? `In a subagent, do not run destructive ${name} operations against remote production host ${remoteHost}. Report them in your final answer.`
-      : `Do not run destructive ${name} operations against remote production host ${remoteHost} without asking first.`,
+      ? `In a subagent, do not run destructive ${name} operations against remote production host ${host}. Report them in your final answer.`
+      : `Do not run destructive ${name} operations against remote production host ${host} without asking first.`,
   );
 }
 
@@ -1442,17 +2323,27 @@ function guardGh(args: ReadonlyArray<string>, isSubagent: boolean): GuardBlock |
   return undefined;
 }
 
-function guardRemoteProvider(
-  name: string,
-  args: ReadonlyArray<string>,
-  effectiveEnv: Readonly<Record<string, string | undefined>>,
-  isSubagent: boolean,
-): GuardBlock | undefined {
-  if (name === "rclone" && args[0] === "sync") {
-    const positionals = args.slice(1).filter((word) => !word.startsWith("-"));
+function isNonProdRcloneTarget(target: string): boolean {
+  const colon = target.indexOf(":");
+  if (colon < 0) return true;
+  const remoteName = target.slice(0, colon);
+  const remotePath = target.slice(colon + 1);
+  if (isExplicitProductionValue(remoteName) || isExplicitProductionValue(remotePath)) {
+    return false;
+  }
+  return isNonProductionValue(remoteName) || isNonProductionValue(remotePath);
+}
+
+function guardRclone(args: ReadonlyArray<string>, isSubagent: boolean): GuardBlock | undefined {
+  const verb = args.find((word) => !word.startsWith("-"))?.toLowerCase();
+  if (verb === undefined) return undefined;
+  const verbIndex = args.findIndex((word) => !word.startsWith("-"));
+  const positionals = args.slice(verbIndex + 1).filter((word) => !word.startsWith("-"));
+
+  if (verb === "sync") {
     const destination = positionals[1];
     if (destination !== undefined && /^[A-Za-z0-9_.-]{2,}:/.test(destination)) {
-      if (hasExplicitNonProdTarget(name, args, effectiveEnv)) return undefined;
+      if (isNonProdRcloneTarget(destination)) return undefined;
       return block(
         isSubagent
           ? "In a subagent, do not run rclone sync to a production remote. Report it in your final answer."
@@ -1462,26 +2353,98 @@ function guardRemoteProvider(
     return undefined;
   }
 
+  if (
+    verb === "delete" ||
+    verb === "deletefile" ||
+    verb === "purge" ||
+    verb === "rmdir" ||
+    verb === "rmdirs" ||
+    verb === "cleanup"
+  ) {
+    const target = positionals[0];
+    if (target !== undefined && /^[A-Za-z0-9_.-]{2,}:/.test(target)) {
+      if (isNonProdRcloneTarget(target)) return undefined;
+      return block(
+        isSubagent
+          ? `In a subagent, do not run rclone ${verb} on a production remote. Report it in your final answer.`
+          : `Do not run rclone ${verb} on a production remote without asking first.`,
+      );
+    }
+    if (target === undefined) {
+      return block(
+        isSubagent
+          ? `In a subagent, do not run rclone ${verb} against a production target. Report it in your final answer.`
+          : `Do not run rclone ${verb} against a production target without asking first.`,
+      );
+    }
+  }
+  return undefined;
+}
+
+function kubectlVerb(args: ReadonlyArray<string>): string | undefined {
+  for (let index = 0; index < args.length; index++) {
+    const word = args[index] ?? "";
+    if (word === "--") return args[index + 1];
+    if (!word.startsWith("-") || word === "-") return word;
+    const eq = word.indexOf("=");
+    const flag = eq > 0 ? word.slice(0, eq) : word;
+    if (eq < 0 && KUBECTL_GLOBAL_VALUE_FLAGS.has(flag)) index++;
+  }
+  return undefined;
+}
+
+function guardRemoteProvider(
+  name: string,
+  args: ReadonlyArray<string>,
+  effectiveEnv: Readonly<Record<string, string | undefined>>,
+  isSubagent: boolean,
+): GuardBlock | undefined {
+  if (name === "rclone") {
+    return guardRclone(args, isSubagent);
+  }
+
+  if (name === "kubectl" || name === "oc") {
+    const verb = kubectlVerb(args)?.toLowerCase();
+    if (verb === undefined || KUBECTL_READONLY_VERBS.has(verb)) return undefined;
+    const isDestructive =
+      verb === "delete" || ((verb === "apply" || verb === "replace") && args.includes("--prune"));
+    if (!isDestructive) return undefined;
+    if (hasExplicitNonProdTarget(name, args, effectiveEnv)) return undefined;
+    return block(
+      isSubagent
+        ? `In a subagent, do not run destructive ${name} commands against a production target. Report them in your final answer.`
+        : `Do not run destructive ${name} commands against a production target without asking first. Pass an explicit non-production target or ask the user.`,
+    );
+  }
+
   let hasDestructive = false;
-  for (const word of args) {
-    if (word === "--") break;
-    if (name === "kubectl" && word === "--prune") {
-      hasDestructive = true;
-      break;
-    }
-    if (word.startsWith("-")) continue;
-    const lowered = word.toLowerCase();
-    if (REMOTE_DESTRUCTIVE_VERBS.has(lowered)) {
-      hasDestructive = true;
-      break;
-    }
-    const subParts = lowered.split(/[-:]/);
-    if (
-      subParts.length > 1 &&
-      subParts.some((part) => part === "delete" || part === "destroy" || part === "terminate")
-    ) {
-      hasDestructive = true;
-      break;
+  if (name === "terraform") {
+    const hasApply = args.includes("apply");
+    const hasDestroyFlag = args.includes("-destroy") || args.includes("--destroy");
+    if (hasApply && hasDestroyFlag) hasDestructive = true;
+  }
+  if (name === "railway" && args.includes("down")) {
+    hasDestructive = true;
+  }
+
+  if (!hasDestructive) {
+    for (const word of args) {
+      if (word === "--") break;
+      if (word.startsWith("-")) continue;
+      const lowered = word.toLowerCase();
+      if (REMOTE_DESTRUCTIVE_VERBS.has(lowered)) {
+        hasDestructive = true;
+        break;
+      }
+      const subParts = lowered.split(/[-:]/);
+      if (
+        subParts.length > 1 &&
+        (subParts.some((part) => part === "delete" || part === "destroy" || part === "terminate") ||
+          (name === "aws" && subParts[0] === "stop"))
+      ) {
+        hasDestructive = true;
+        break;
+      }
     }
   }
 
@@ -1494,7 +2457,65 @@ function guardRemoteProvider(
   );
 }
 
-function guardSsh(args: ReadonlyArray<string>, isSubagent: boolean): GuardBlock | undefined {
+function isRemoteProductionHostDestructiveSegment(
+  segment: ScopedSegment,
+  depth: number,
+  isSubagent: boolean,
+): boolean {
+  const unwrapped = unwrapSegment(segment.words, depth, "/", "/", {}, isSubagent);
+  if (unwrapped === undefined) return false;
+  if (unwrapped.blocked !== undefined) return true;
+  const { name, words } = unwrapped;
+  if (name === "") return false;
+  const args = words.slice(1);
+  if (
+    name === "rm" ||
+    name === "unlink" ||
+    name === "shred" ||
+    name === "truncate" ||
+    name === "kill" ||
+    name === "pkill" ||
+    name === "killall"
+  ) {
+    return true;
+  }
+  if (name === "systemctl") {
+    const verb = args.find((w) => !w.startsWith("-"));
+    return verb === "stop" || verb === "disable" || verb === "mask";
+  }
+  if (
+    name === "docker" ||
+    name === "docker-compose" ||
+    name === "podman" ||
+    name === "podman-compose"
+  ) {
+    const isComposeAlias = name === "docker-compose" || name === "podman-compose";
+    const subArgs = isComposeAlias
+      ? ["compose", ...args]
+      : args.slice(
+          Math.max(
+            0,
+            args.findIndex((w) => !w.startsWith("-")),
+          ),
+        );
+    return isDestructiveContainerArgs(subArgs);
+  }
+  if (
+    name === "dropdb" ||
+    ((name === "psql" || name === "mysql") && args.some((w) => SQL_DESTRUCTIVE.test(w))) ||
+    (name === "mongosh" && args.some((w) => MONGO_DESTRUCTIVE.test(w))) ||
+    (name === "redis-cli" && args.some((w) => REDIS_DESTRUCTIVE.test(w)))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function guardSsh(
+  args: ReadonlyArray<string>,
+  isSubagent: boolean,
+  depth: number,
+): GuardBlock | undefined {
   let index = 0;
   while (index < args.length) {
     const word = args[index] ?? "";
@@ -1515,16 +2536,36 @@ function guardSsh(args: ReadonlyArray<string>, isSubagent: boolean): GuardBlock 
   }
 
   const host = args[index];
-  const remoteCommand = args.slice(index + 1).join(" ");
-  if (host === undefined || remoteCommand === "") return undefined;
+  const remoteArgs = args.slice(index + 1);
+  if (host === undefined || remoteArgs.length === 0) return undefined;
   const hostName = host.includes("@") ? host.slice(host.indexOf("@") + 1) : host;
   if (isLocalHost(hostName) || isNonProductionValue(hostName)) return undefined;
-  if (REMOTE_SSH_DESTRUCTIVE.test(remoteCommand)) {
-    return block(
-      isSubagent
-        ? "In a subagent, do not run destructive commands over ssh against a production host. Report them in your final answer."
-        : "Do not run destructive commands over ssh against a production host without asking first.",
+
+  const remoteCommand = remoteArgs.length === 1 ? (remoteArgs[0] ?? "") : remoteArgs.join(" ");
+  if (remoteCommand.trim() === "") return undefined;
+
+  if (depth < MAX_SHELL_DEPTH) {
+    const remoteSegments = scopedSegments(remoteCommand, ROOT_SCOPE);
+    const innerBlocked = guardBashSegmentsInternal(
+      remoteSegments,
+      "/",
+      "/",
+      {},
+      isSubagent,
+      depth + 1,
     );
+    if (
+      innerBlocked !== undefined ||
+      remoteSegments.some((seg) =>
+        isRemoteProductionHostDestructiveSegment(seg, depth + 1, isSubagent),
+      )
+    ) {
+      return block(
+        isSubagent
+          ? "In a subagent, do not run destructive commands over ssh against a production host. Report them in your final answer."
+          : "Do not run destructive commands over ssh against a production host without asking first.",
+      );
+    }
   }
   return undefined;
 }
@@ -1559,6 +2600,93 @@ function guardRsync(args: ReadonlyArray<string>, isSubagent: boolean): GuardBloc
   );
 }
 
+function shellInterpreterCommandArg(args: ReadonlyArray<string>): string | undefined {
+  let hasC = false;
+  let index = 0;
+  while (index < args.length) {
+    const arg = args[index] ?? "";
+    if (arg === "--") {
+      index++;
+      break;
+    }
+    if (!arg.startsWith("-") && !arg.startsWith("+")) break;
+    if (arg === "-" || arg === "+") {
+      index++;
+      break;
+    }
+    if (arg.startsWith("--")) {
+      const eq = arg.indexOf("=");
+      const flag = eq > 0 ? arg.slice(0, eq) : arg;
+      index += eq < 0 && SHELL_LONG_VALUE_FLAGS.has(flag) ? 2 : 1;
+      continue;
+    }
+    let tookNext = false;
+    for (let pos = 1; pos < arg.length; pos++) {
+      const letter = arg[pos] ?? "";
+      if (arg.startsWith("-") && letter === "c") hasC = true;
+      if (letter === "o") tookNext = true;
+    }
+    index += tookNext ? 2 : 1;
+  }
+  return hasC ? args[index] : undefined;
+}
+
+function unescapePrintf(raw: string): string {
+  let out = "";
+  for (let index = 0; index < raw.length; index++) {
+    const ch = raw[index] ?? "";
+    if (ch !== "\\" || index + 1 >= raw.length) {
+      out += ch;
+      continue;
+    }
+    const next = raw[++index] ?? "";
+    if (next === "n") out += "\n";
+    else if (next === "t") out += "\t";
+    else if (next === "r") out += "\r";
+    else out += next;
+  }
+  return out;
+}
+
+function literalPipeOutput(
+  name: string,
+  args: ReadonlyArray<string>,
+  heredocs: ReadonlyArray<string> | undefined,
+): string | undefined {
+  if (name === "echo") {
+    let index = 0;
+    let interpretEscapes = false;
+    while (index < args.length) {
+      const arg = args[index] ?? "";
+      if (!/^-[neE]+$/.test(arg)) break;
+      if (arg.includes("e")) interpretEscapes = true;
+      if (arg.includes("E")) interpretEscapes = false;
+      index++;
+    }
+    const joined = args.slice(index).join(" ");
+    return interpretEscapes ? unescapePrintf(joined) : joined;
+  }
+  if (name === "printf") {
+    let start = 0;
+    if (args[0] === "--") start = 1;
+    const format = args[start];
+    if (format === undefined) return undefined;
+    const rest = args.slice(start + 1);
+    let argIndex = 0;
+    const rendered = unescapePrintf(format).replace(/%([sb%])/g, (_m, spec: string) => {
+      if (spec === "%") return "%";
+      const val = rest[argIndex++] ?? "";
+      return spec === "b" ? unescapePrintf(val) : val;
+    });
+    return rendered;
+  }
+  if (name === "cat" && heredocs !== undefined && heredocs.length > 0) {
+    const hasFileArg = args.some((arg) => arg !== "-" && !arg.startsWith("-"));
+    if (!hasFileArg) return heredocs.join("\n");
+  }
+  return undefined;
+}
+
 function guardBashSegmentsInternal(
   segments: ReadonlyArray<ScopedSegment>,
   cwd: string,
@@ -1568,22 +2696,32 @@ function guardBashSegmentsInternal(
   depth: number,
 ): GuardBlock | undefined {
   const states = new Map<string, GuardScopeState>([
-    [ROOT_SCOPE, { directory: cwd, env: { ...env } }],
+    [ROOT_SCOPE, { directory: cwd, env: { ...env }, scriptVars: {} }],
   ]);
+  const pendingPipeByScope = new Map<string, string>();
 
   const stateOf = (scope: string): GuardScopeState => {
     const existing = states.get(scope);
     if (existing !== undefined) return existing;
     const parent = stateOf(scope.slice(0, scope.lastIndexOf("/")));
-    const copy: GuardScopeState = { directory: parent.directory, env: { ...parent.env } };
+    const copy: GuardScopeState = {
+      directory: parent.directory,
+      env: { ...parent.env },
+      scriptVars: { ...parent.scriptVars },
+    };
     states.set(scope, copy);
     return copy;
   };
 
   for (const segment of segments) {
     const state = stateOf(segment.scope);
+    const incomingPipe = pendingPipeByScope.get(segment.scope);
+    pendingPipeByScope.delete(segment.scope);
+
+    const hereStrings = extractHereStrings(segment.words);
+    const expandedSegmentWords = expandScriptVarsInWords(segment.words, state.scriptVars);
     const unwrapped = unwrapSegment(
-      segment.words,
+      expandedSegmentWords,
       depth,
       state.directory ?? cwd,
       home,
@@ -1593,13 +2731,21 @@ function guardBashSegmentsInternal(
     if (unwrapped === undefined) continue;
     if (unwrapped.blocked !== undefined) return unwrapped.blocked;
 
-    const { name, words, assignments, unsetKeys, usedSudo } = unwrapped;
+    const { name, words, assignments, unsetKeys, clearEnv, usedSudo } = unwrapped;
     if (name === "") {
-      for (const assignment of assignments) applyAssignment(state.env, assignment);
+      for (const assignment of assignments) {
+        applyAssignment(state.env, assignment);
+        applyScriptVar(state.scriptVars, assignment);
+      }
       continue;
     }
 
     const args = words.slice(1);
+    if (segment.pipeOut === true) {
+      const produced = literalPipeOutput(name, args, segment.heredocs);
+      if (produced !== undefined) pendingPipeByScope.set(segment.scope, produced);
+    }
+
     if (name === "cd" || name === "pushd") {
       state.directory = changeDirectory(args, state.directory, home);
       continue;
@@ -1611,44 +2757,87 @@ function guardBashSegmentsInternal(
           const blocked = checkAssignment(arg);
           if (blocked !== undefined) return blocked;
           applyAssignment(state.env, arg);
+          applyScriptVar(state.scriptVars, arg);
         }
       }
       continue;
     }
     if (name === "unset") {
       for (const arg of args) {
-        if (!arg.startsWith("-")) delete state.env[arg];
+        if (!arg.startsWith("-")) {
+          delete state.env[arg];
+          delete state.scriptVars[arg];
+        }
       }
       continue;
     }
 
-    const effectiveEnv: Record<string, string | undefined> = { ...state.env };
+    const effectiveEnv: Record<string, string | undefined> = clearEnv ? {} : { ...state.env };
     for (const key of unsetKeys) delete effectiveEnv[key];
     for (const assignment of assignments) applyAssignment(effectiveEnv, assignment);
 
+    if (name === "eval" && depth < MAX_SHELL_DEPTH) {
+      const evalArgs = args[0] === "--" ? args.slice(1) : args;
+      const evalCmd = evalArgs.join(" ").trim();
+      if (evalCmd !== "") {
+        const innerBlocked = guardBashCommandInternal(
+          evalCmd,
+          state.directory ?? cwd,
+          home,
+          effectiveEnv,
+          isSubagent,
+          depth + 1,
+        );
+        if (innerBlocked !== undefined) return innerBlocked;
+      }
+      continue;
+    }
+
     if (SHELL_INTERPRETERS.has(name) && depth < MAX_SHELL_DEPTH) {
-      for (let index = 0; index < args.length; index++) {
-        const arg = args[index] ?? "";
-        if (arg === "--") break;
-        if (!arg.startsWith("-")) break;
-        if (
-          arg === "-c" ||
-          (arg.startsWith("-") && !arg.startsWith("--") && arg.slice(1).includes("c"))
-        ) {
-          const script = args[index + 1];
-          if (script !== undefined) {
-            const innerBlocked = guardBashCommandInternal(
-              script,
-              state.directory ?? cwd,
-              home,
-              effectiveEnv,
-              isSubagent,
-              depth + 1,
-            );
-            if (innerBlocked !== undefined) return innerBlocked;
-          }
-          break;
-        }
+      const script = shellInterpreterCommandArg(args);
+      if (script !== undefined) {
+        const innerBlocked = guardBashCommandInternal(
+          script,
+          state.directory ?? cwd,
+          home,
+          effectiveEnv,
+          isSubagent,
+          depth + 1,
+        );
+        if (innerBlocked !== undefined) return innerBlocked;
+      }
+      for (const hereStr of hereStrings) {
+        const innerBlocked = guardBashCommandInternal(
+          hereStr,
+          state.directory ?? cwd,
+          home,
+          effectiveEnv,
+          isSubagent,
+          depth + 1,
+        );
+        if (innerBlocked !== undefined) return innerBlocked;
+      }
+      for (const body of segment.heredocs ?? []) {
+        const innerBlocked = guardBashCommandInternal(
+          body,
+          state.directory ?? cwd,
+          home,
+          effectiveEnv,
+          isSubagent,
+          depth + 1,
+        );
+        if (innerBlocked !== undefined) return innerBlocked;
+      }
+      if (incomingPipe !== undefined && incomingPipe.trim() !== "") {
+        const innerBlocked = guardBashCommandInternal(
+          incomingPipe,
+          state.directory ?? cwd,
+          home,
+          effectiveEnv,
+          isSubagent,
+          depth + 1,
+        );
+        if (innerBlocked !== undefined) return innerBlocked;
       }
     }
 
@@ -1659,13 +2848,20 @@ function guardBashSegmentsInternal(
     }
 
     if (name === "find") {
-      const blocked = guardFind(args);
+      const blocked = guardFind(
+        args,
+        state.directory ?? cwd,
+        home,
+        effectiveEnv,
+        isSubagent,
+        depth,
+      );
       if (blocked !== undefined) return blocked;
       continue;
     }
 
     if (name === "git") {
-      const blocked = guardGit(words);
+      const blocked = guardGit(words, home, effectiveEnv);
       if (blocked !== undefined) return blocked;
       continue;
     }
@@ -1688,9 +2884,10 @@ function guardBashSegmentsInternal(
       name === "mysql" ||
       name === "mongosh" ||
       name === "redis-cli" ||
-      name === "dropdb"
+      name === "dropdb" ||
+      name === "createdb"
     ) {
-      const blocked = guardDatabaseClient(name, args, isSubagent);
+      const blocked = guardDatabaseClient(name, args, effectiveEnv, isSubagent);
       if (blocked !== undefined) return blocked;
       continue;
     }
@@ -1708,7 +2905,7 @@ function guardBashSegmentsInternal(
     }
 
     if (name === "ssh") {
-      const blocked = guardSsh(args, isSubagent);
+      const blocked = guardSsh(args, isSubagent, depth);
       if (blocked !== undefined) return blocked;
       continue;
     }
@@ -1729,14 +2926,21 @@ function guardBashCommandInternal(
   isSubagent: boolean,
   depth: number,
 ): GuardBlock | undefined {
-  return guardBashSegmentsInternal(
-    scopedSegments(command, ROOT_SCOPE),
-    cwd,
-    home,
-    env,
-    isSubagent,
-    depth,
-  );
+  try {
+    return guardBashSegmentsInternal(
+      scopedSegments(command, ROOT_SCOPE),
+      cwd,
+      home,
+      env,
+      isSubagent,
+      depth,
+    );
+  } catch (error) {
+    if (error instanceof ShellNestingLimitError || error instanceof RangeError) {
+      return block("Command nesting exceeds guard parser limit.");
+    }
+    throw error;
+  }
 }
 
 export function guardBashSegments(
@@ -1759,6 +2963,29 @@ export function guardBashCommand(
   return guardBashCommandInternal(command, cwd, home, env, isSubagent, 0);
 }
 
+interface EvalToken {
+  readonly kind: "ident" | "string" | "template" | "punct" | "other";
+  readonly text: string;
+}
+
+const EVAL_SUBPROCESS_METHODS: ReadonlySet<string> = new Set([
+  "run",
+  "Popen",
+  "call",
+  "check_call",
+  "check_output",
+]);
+const EVAL_EXEC_STR_FUNCS: ReadonlySet<string> = new Set(["exec", "execSync"]);
+const EVAL_SPAWN_FUNCS: ReadonlySet<string> = new Set([
+  "spawn",
+  "spawnSync",
+  "execFile",
+  "execFileSync",
+]);
+const EVAL_FS_RM_NAMES: ReadonlySet<string> = new Set(["rm", "rmSync", "rmdir", "rmdirSync"]);
+const EVAL_SINGLE_DELETE_NAMES: ReadonlySet<string> = new Set(["remove", "unlink", "unlinkSync"]);
+const EVAL_DANGEROUS_PATH_RE = /^(?:~(?:\/.*)?|\/)$|\$HOME(?![A-Za-z0-9_])|\$\{HOME(?:[}:-]|$)/;
+
 function unescapeStringLiteral(raw: string): string {
   let out = "";
   for (let index = 0; index < raw.length; index++) {
@@ -1776,61 +3003,301 @@ function unescapeStringLiteral(raw: string): string {
   return out;
 }
 
-function extractBalancedCallArgs(code: string, openParenIndex: number): string {
-  let depth = 0;
-  let quoteChar: string | undefined;
-  for (let index = openParenIndex; index < code.length; index++) {
+function tokenizeEvalCode(code: string): {
+  readonly tokens: Array<EvalToken>;
+  readonly closeOf: Int32Array;
+} {
+  const tokens: Array<EvalToken> = [];
+  let index = 0;
+  const len = code.length;
+
+  while (index < len) {
     const ch = code[index] ?? "";
-    if (quoteChar !== undefined) {
-      if (ch === "\\") index++;
-      else if (ch === quoteChar) quoteChar = undefined;
+    const next = code[index + 1];
+
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      index++;
       continue;
     }
-    if (ch === "'" || ch === '"' || ch === "`") {
-      quoteChar = ch;
-    } else if (ch === "(") {
-      depth++;
-    } else if (ch === ")") {
-      depth--;
-      if (depth === 0) return code.slice(openParenIndex + 1, index);
-    }
-  }
-  return code.slice(openParenIndex + 1);
-}
 
-function extractEvalShellCommands(code: string): Array<string> {
-  const commands: Array<string> = [];
-  const callRegex = /(?<![A-Za-z0-9_.$])sh(?:\s*\(\s*(?:[rRfF]{0,2})("""|'''|"|'|`)|\s*`)/g;
-  let match: RegExpExecArray | null;
-  while ((match = callRegex.exec(code)) !== null) {
-    const opener = match[1] ?? "`";
-    const start = match.index + match[0].length;
-    if (opener === '"""' || opener === "'''") {
-      const end = code.indexOf(opener, start);
-      const raw = end >= 0 ? code.slice(start, end) : code.slice(start);
-      commands.push(unescapeStringLiteral(raw));
-      callRegex.lastIndex = end >= 0 ? end + 3 : code.length;
-    } else {
-      let index = start;
-      while (index < code.length) {
-        const ch = code[index] ?? "";
-        if (ch === "\\") {
-          index += 2;
+    if (ch === "/" && next === "/") {
+      const nl = code.indexOf("\n", index + 2);
+      index = nl === -1 ? len : nl + 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = code.indexOf("*/", index + 2);
+      index = end === -1 ? len : end + 2;
+      continue;
+    }
+    if (ch === "#") {
+      const prev = tokens.at(-1);
+      if (prev === undefined || prev.kind !== "punct" || prev.text !== ".") {
+        const nl = code.indexOf("\n", index + 1);
+        index = nl === -1 ? len : nl + 1;
+        continue;
+      }
+    }
+
+    if (ch === '"' || ch === "'") {
+      const triple = code[index + 1] === ch && code[index + 2] === ch;
+      if (triple) {
+        const opener = ch + ch + ch;
+        const end = code.indexOf(opener, index + 3);
+        const raw = end === -1 ? code.slice(index + 3) : code.slice(index + 3, end);
+        tokens.push({ kind: "string", text: unescapeStringLiteral(raw) });
+        index = end === -1 ? len : end + 3;
+      } else {
+        let cursor = index + 1;
+        while (cursor < len) {
+          const c = code[cursor];
+          if (c === "\\") {
+            cursor += 2;
+            continue;
+          }
+          if (c === ch) break;
+          cursor++;
+        }
+        tokens.push({ kind: "string", text: unescapeStringLiteral(code.slice(index + 1, cursor)) });
+        index = cursor < len ? cursor + 1 : len;
+      }
+      continue;
+    }
+
+    if (ch === "`") {
+      let cursor = index + 1;
+      let braceDepth = 0;
+      while (cursor < len) {
+        const c = code[cursor];
+        if (c === "\\") {
+          cursor += 2;
           continue;
         }
-        if (ch === opener) break;
-        index++;
+        if (braceDepth === 0) {
+          if (c === "`") break;
+          if (c === "$" && code[cursor + 1] === "{") {
+            braceDepth = 1;
+            cursor += 2;
+            continue;
+          }
+        } else {
+          if (c === "{") braceDepth++;
+          else if (c === "}") braceDepth--;
+        }
+        cursor++;
       }
-      const raw = code.slice(start, index);
-      commands.push(unescapeStringLiteral(raw));
-      callRegex.lastIndex = Math.min(index + 1, code.length);
+      tokens.push({ kind: "template", text: unescapeStringLiteral(code.slice(index + 1, cursor)) });
+      index = cursor < len ? cursor + 1 : len;
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      const start = index;
+      index++;
+      while (index < len && /[A-Za-z0-9_$]/.test(code[index] ?? "")) index++;
+      const text = code.slice(start, index);
+      if ((code[index] === '"' || code[index] === "'") && /^[rRfFbBuU]{1,2}$/.test(text)) {
+        continue;
+      }
+      tokens.push({ kind: "ident", text });
+      continue;
+    }
+
+    if ("(){}[],.:;+".includes(ch)) {
+      tokens.push({ kind: "punct", text: ch });
+      index++;
+      continue;
+    }
+
+    tokens.push({ kind: "other", text: ch });
+    index++;
+  }
+
+  const closeOf = new Int32Array(tokens.length);
+  closeOf.fill(-1);
+  const stack: Array<{ index: number; close: string }> = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === undefined || tok.kind !== "punct") continue;
+    if (tok.text === "(") stack.push({ index: i, close: ")" });
+    else if (tok.text === "[") stack.push({ index: i, close: "]" });
+    else if (tok.text === "{") stack.push({ index: i, close: "}" });
+    else if (tok.text === ")" || tok.text === "]" || tok.text === "}") {
+      while (stack.length > 0) {
+        const top = stack.pop();
+        if (top !== undefined && top.close === tok.text) {
+          closeOf[top.index] = i;
+          break;
+        }
+      }
     }
   }
-  return commands;
+  return { tokens, closeOf };
 }
 
-const EVAL_HOME_OR_ROOT_ARG =
-  /(?:["'`]\s*(?:~(?:\/[^"'`]*)?|\/)\s*["'`]|\$HOME(?![A-Za-z0-9_])|\$\{HOME[}:-])/;
+function splitTopLevelArgs(
+  tokens: ReadonlyArray<EvalToken>,
+  closeOf: Int32Array,
+  openIndex: number,
+): Array<{ readonly start: number; readonly end: number }> {
+  const closeIndex = closeOf[openIndex] ?? -1;
+  const limit = closeIndex >= 0 ? closeIndex : tokens.length;
+  const ranges: Array<{ readonly start: number; readonly end: number }> = [];
+  let argStart = openIndex + 1;
+  let i = openIndex + 1;
+  while (i < limit) {
+    const tok = tokens[i];
+    if (tok === undefined) break;
+    if (tok.kind === "punct" && (tok.text === "(" || tok.text === "[" || tok.text === "{")) {
+      const match = closeOf[i] ?? -1;
+      if (match < 0) break;
+      i = match + 1;
+      continue;
+    }
+    if (tok.kind === "punct" && tok.text === ",") {
+      if (i > argStart) ranges.push({ start: argStart, end: i });
+      argStart = i + 1;
+    } else if (tok.kind === "punct" && tok.text === ";" && closeIndex < 0) {
+      break;
+    }
+    i++;
+  }
+  if (i > argStart) ranges.push({ start: argStart, end: i });
+  return ranges;
+}
+
+function extractStringFromRange(
+  tokens: ReadonlyArray<EvalToken>,
+  start: number,
+  end: number,
+): string | undefined {
+  let out = "";
+  let sawAny = false;
+  for (let i = start; i < end; i++) {
+    const tok = tokens[i];
+    if (tok === undefined) break;
+    if (tok.kind === "string" || tok.kind === "template") {
+      out += tok.text;
+      sawAny = true;
+    } else if (tok.kind === "punct" && tok.text === "+") {
+      continue;
+    } else {
+      return undefined;
+    }
+  }
+  return sawAny ? out : undefined;
+}
+
+function extractStringArrayFromRange(
+  tokens: ReadonlyArray<EvalToken>,
+  closeOf: Int32Array,
+  start: number,
+  end: number,
+): Array<string> | undefined {
+  const first = tokens[start];
+  if (first === undefined || first.kind !== "punct" || first.text !== "[") return undefined;
+  const closeIdx = closeOf[start] ?? -1;
+  if (closeIdx < 0 || closeIdx >= end) return undefined;
+  const elements = splitTopLevelArgs(tokens, closeOf, start);
+  const words: Array<string> = [];
+  for (const el of elements) {
+    const str = extractStringFromRange(tokens, el.start, el.end);
+    if (str === undefined) return undefined;
+    words.push(str);
+  }
+  return words.length > 0 ? words : undefined;
+}
+
+function extractObjectPropertyRange(
+  tokens: ReadonlyArray<EvalToken>,
+  closeOf: Int32Array,
+  objOpen: number,
+  propName: string,
+): { readonly start: number; readonly end: number } | undefined {
+  const entries = splitTopLevelArgs(tokens, closeOf, objOpen);
+  for (const entry of entries) {
+    const keyTok = tokens[entry.start];
+    if (keyTok === undefined) continue;
+    const keyMatches =
+      (keyTok.kind === "ident" || keyTok.kind === "string") && keyTok.text === propName;
+    if (!keyMatches) continue;
+    const colon = tokens[entry.start + 1];
+    if (colon !== undefined && colon.kind === "punct" && colon.text === ":") {
+      return { start: entry.start + 2, end: entry.end };
+    }
+  }
+  return undefined;
+}
+
+function isEvalDangerousPathArg(
+  tokens: ReadonlyArray<EvalToken>,
+  start: number,
+  end: number,
+): boolean {
+  for (let i = start; i < end; i++) {
+    const tok = tokens[i];
+    if (tok === undefined) break;
+    if (
+      (tok.kind === "string" || tok.kind === "template") &&
+      EVAL_DANGEROUS_PATH_RE.test(tok.text.trim())
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function optionsMayBeRecursive(
+  tokens: ReadonlyArray<EvalToken>,
+  closeOf: Int32Array,
+  start: number,
+  end: number,
+): boolean {
+  if (start >= end) return false;
+  const first = tokens[start];
+  if (first === undefined) return false;
+  if (first.kind === "ident" && (first.text === "undefined" || first.text === "null")) {
+    return false;
+  }
+  if (first.kind !== "punct" || first.text !== "{") {
+    return true;
+  }
+  const closeIdx = closeOf[start] ?? -1;
+  if (closeIdx < 0) return true;
+  const props = splitTopLevelArgs(tokens, closeOf, start);
+  for (const prop of props) {
+    const tok0 = tokens[prop.start];
+    if (tok0 === undefined) continue;
+    if (
+      tok0.kind === "punct" &&
+      tok0.text === "." &&
+      tokens[prop.start + 1]?.text === "." &&
+      tokens[prop.start + 2]?.text === "."
+    ) {
+      return true;
+    }
+    if ((tok0.kind === "ident" || tok0.kind === "string") && tok0.text === "recursive") {
+      const next = tokens[prop.start + 1];
+      if (next === undefined || prop.start + 1 >= prop.end) {
+        return true;
+      }
+      if (next.kind === "punct" && next.text === ":") {
+        const val = tokens[prop.start + 2];
+        if (
+          val === undefined ||
+          !(
+            (val.kind === "ident" &&
+              (val.text === "false" || val.text === "undefined" || val.text === "null")) ||
+            (val.kind === "other" && val.text === "0")
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
 
 export function guardEvalCode(
   code: string,
@@ -1839,43 +3306,283 @@ export function guardEvalCode(
   env: Readonly<Record<string, string | undefined>> = process.env,
   isSubagent = false,
 ): GuardBlock | undefined {
-  for (const shellCmd of extractEvalShellCommands(code)) {
-    const blocked = guardBashCommand(shellCmd, cwd, home, env, isSubagent);
-    if (blocked !== undefined) return blocked;
-  }
+  const { tokens, closeOf } = tokenizeEvalCode(code);
 
-  if (/(?<![A-Za-z0-9_.$])shutil\.rmtree(?![A-Za-z0-9_$])/.test(code)) {
-    return block("Do not delete directories recursively with shutil.rmtree.");
-  }
-  if (/(?<![A-Za-z0-9_.$])os\.removedirs\s*\(/.test(code)) {
-    return block("Do not delete directories recursively with os.removedirs.");
-  }
-  if (/(?<![A-Za-z0-9_.$])rimraf(?:Sync)?\s*\(/.test(code)) {
-    return block("Do not delete directories recursively with rimraf.");
-  }
+  const checkCommandString = (cmd: string): GuardBlock | undefined =>
+    guardBashCommand(cmd, cwd, home, env, isSubagent);
 
-  const fsRmRegex = /(?<![A-Za-z0-9_$])(?:fs(?:\.promises)?\.)?(?:rm|rmdir)(?:Sync)?\s*\(/g;
-  let fsMatch: RegExpExecArray | null;
-  while ((fsMatch = fsRmRegex.exec(code)) !== null) {
-    const openParen = fsMatch.index + fsMatch[0].length - 1;
-    const argsText = extractBalancedCallArgs(code, openParen);
-    if (/\brecursive\s*:\s*true\b/.test(argsText)) {
-      return block("Do not delete directories recursively with recursive: true.");
+  const checkCommandWords = (words: ReadonlyArray<string>): GuardBlock | undefined =>
+    guardBashSegments(
+      [{ words: [...words], background: false, scope: ROOT_SCOPE, setupKnown: true }],
+      cwd,
+      home,
+      env,
+      isSubagent,
+    );
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === undefined || tok.kind !== "ident") continue;
+
+    const prev = tokens[i - 1];
+    const prev2 = tokens[i - 2];
+    const next = tokens[i + 1];
+    const afterDot = prev !== undefined && prev.kind === "punct" && prev.text === ".";
+    const receiver =
+      afterDot && prev2 !== undefined && prev2.kind === "ident" ? prev2.text : undefined;
+
+    if (tok.text === "rmtree" && receiver === "shutil") {
+      return block("Do not delete directories recursively with shutil.rmtree.");
     }
-    if (EVAL_HOME_OR_ROOT_ARG.test(argsText)) {
-      return block("Do not target ~, $HOME, or / in file deletion calls.");
+    if (
+      tok.text === "removedirs" &&
+      receiver === "os" &&
+      next !== undefined &&
+      next.kind === "punct" &&
+      next.text === "("
+    ) {
+      return block("Do not delete directories recursively with os.removedirs.");
     }
-  }
+    if (
+      (tok.text === "rimraf" || tok.text === "rimrafSync") &&
+      next !== undefined &&
+      next.kind === "punct" &&
+      next.text === "("
+    ) {
+      return block("Do not delete directories recursively with rimraf.");
+    }
 
-  const singleDeleteRegex =
-    /(?:(?<![A-Za-z0-9_.$])(?:os\.(?:remove|unlink|rmdir)|fs(?:\.promises)?\.unlink(?:Sync)?|unlinkSync)|\.unlink|Bun\.file\([^)]*\)\.delete)\s*\(/g;
-  let delMatch: RegExpExecArray | null;
-  while ((delMatch = singleDeleteRegex.exec(code)) !== null) {
-    const fullCall = delMatch[0];
-    const openParen = delMatch.index + fullCall.length - 1;
-    const argsText = extractBalancedCallArgs(code, openParen);
-    if (EVAL_HOME_OR_ROOT_ARG.test(fullCall) || EVAL_HOME_OR_ROOT_ARG.test(argsText)) {
-      return block("Do not target ~, $HOME, or / in file deletion calls.");
+    if (!afterDot && (tok.text === "sh" || tok.text === "$")) {
+      if (next !== undefined && next.kind === "template") {
+        const blocked = checkCommandString(next.text);
+        if (blocked !== undefined) return blocked;
+        continue;
+      }
+      if (next !== undefined && next.kind === "punct" && next.text === "(") {
+        const args = splitTopLevelArgs(tokens, closeOf, i + 1);
+        const firstArg = args[0];
+        if (firstArg !== undefined) {
+          const str = extractStringFromRange(tokens, firstArg.start, firstArg.end);
+          if (str !== undefined) {
+            const blocked = checkCommandString(str);
+            if (blocked !== undefined) return blocked;
+          }
+        }
+        continue;
+      }
+    }
+
+    if (
+      receiver === "subprocess" &&
+      EVAL_SUBPROCESS_METHODS.has(tok.text) &&
+      next !== undefined &&
+      next.kind === "punct" &&
+      next.text === "("
+    ) {
+      const args = splitTopLevelArgs(tokens, closeOf, i + 1);
+      const firstArg = args[0];
+      if (firstArg !== undefined) {
+        const str = extractStringFromRange(tokens, firstArg.start, firstArg.end);
+        if (str !== undefined) {
+          const blocked = checkCommandString(str);
+          if (blocked !== undefined) return blocked;
+        } else {
+          const arr = extractStringArrayFromRange(tokens, closeOf, firstArg.start, firstArg.end);
+          if (arr !== undefined) {
+            const blocked = checkCommandWords(arr);
+            if (blocked !== undefined) return blocked;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (
+      receiver === "os" &&
+      (tok.text === "system" || tok.text === "popen") &&
+      next !== undefined &&
+      next.kind === "punct" &&
+      next.text === "("
+    ) {
+      const args = splitTopLevelArgs(tokens, closeOf, i + 1);
+      const firstArg = args[0];
+      if (firstArg !== undefined) {
+        const str = extractStringFromRange(tokens, firstArg.start, firstArg.end);
+        if (str !== undefined) {
+          const blocked = checkCommandString(str);
+          if (blocked !== undefined) return blocked;
+        }
+      }
+      continue;
+    }
+
+    if (
+      receiver === "Bun" &&
+      (tok.text === "spawn" || tok.text === "spawnSync") &&
+      next !== undefined &&
+      next.kind === "punct" &&
+      next.text === "("
+    ) {
+      const args = splitTopLevelArgs(tokens, closeOf, i + 1);
+      const firstArg = args[0];
+      if (firstArg !== undefined) {
+        const arr = extractStringArrayFromRange(tokens, closeOf, firstArg.start, firstArg.end);
+        if (arr !== undefined) {
+          const blocked = checkCommandWords(arr);
+          if (blocked !== undefined) return blocked;
+        } else if (
+          tokens[firstArg.start]?.kind === "punct" &&
+          tokens[firstArg.start]?.text === "{"
+        ) {
+          const cmdProp = extractObjectPropertyRange(tokens, closeOf, firstArg.start, "cmd");
+          if (cmdProp !== undefined) {
+            const cmdArr = extractStringArrayFromRange(tokens, closeOf, cmdProp.start, cmdProp.end);
+            if (cmdArr !== undefined) {
+              const blocked = checkCommandWords(cmdArr);
+              if (blocked !== undefined) return blocked;
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if (
+      EVAL_EXEC_STR_FUNCS.has(tok.text) &&
+      (tok.text === "execSync" ||
+        !afterDot ||
+        receiver === "child_process" ||
+        receiver === "cp" ||
+        receiver === "childProcess") &&
+      next !== undefined &&
+      next.kind === "punct" &&
+      next.text === "("
+    ) {
+      const args = splitTopLevelArgs(tokens, closeOf, i + 1);
+      const firstArg = args[0];
+      if (firstArg !== undefined) {
+        const str = extractStringFromRange(tokens, firstArg.start, firstArg.end);
+        if (str !== undefined) {
+          const blocked = checkCommandString(str);
+          if (blocked !== undefined) return blocked;
+        }
+      }
+      continue;
+    }
+
+    if (
+      EVAL_SPAWN_FUNCS.has(tok.text) &&
+      receiver !== "Bun" &&
+      next !== undefined &&
+      next.kind === "punct" &&
+      next.text === "("
+    ) {
+      const args = splitTopLevelArgs(tokens, closeOf, i + 1);
+      const firstArg = args[0];
+      const secondArg = args[1];
+      if (firstArg !== undefined) {
+        const cmdStr = extractStringFromRange(tokens, firstArg.start, firstArg.end);
+        if (cmdStr !== undefined) {
+          const argArr =
+            secondArg !== undefined
+              ? extractStringArrayFromRange(tokens, closeOf, secondArg.start, secondArg.end)
+              : undefined;
+          const blocked =
+            argArr !== undefined
+              ? checkCommandWords([cmdStr, ...argArr])
+              : checkCommandString(cmdStr);
+          if (blocked !== undefined) return blocked;
+        }
+      }
+      continue;
+    }
+
+    if (
+      afterDot &&
+      tok.text === "bash" &&
+      next !== undefined &&
+      next.kind === "punct" &&
+      next.text === "("
+    ) {
+      const args = splitTopLevelArgs(tokens, closeOf, i + 1);
+      const firstArg = args[0];
+      if (
+        firstArg !== undefined &&
+        tokens[firstArg.start]?.kind === "punct" &&
+        tokens[firstArg.start]?.text === "{"
+      ) {
+        const cmdProp = extractObjectPropertyRange(tokens, closeOf, firstArg.start, "command");
+        if (cmdProp !== undefined) {
+          const cmdStr = extractStringFromRange(tokens, cmdProp.start, cmdProp.end);
+          if (cmdStr !== undefined) {
+            const blocked = checkCommandString(cmdStr);
+            if (blocked !== undefined) return blocked;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (
+      EVAL_FS_RM_NAMES.has(tok.text) &&
+      next !== undefined &&
+      next.kind === "punct" &&
+      next.text === "(" &&
+      (!afterDot || receiver === "fs" || receiver === "promises" || receiver === "os")
+    ) {
+      const args = splitTopLevelArgs(tokens, closeOf, i + 1);
+      const firstArg = args[0];
+      const secondArg = args[1];
+      if (firstArg !== undefined && isEvalDangerousPathArg(tokens, firstArg.start, firstArg.end)) {
+        return block("Do not target ~, $HOME, or / in file deletion calls.");
+      }
+      if (
+        secondArg !== undefined &&
+        optionsMayBeRecursive(tokens, closeOf, secondArg.start, secondArg.end)
+      ) {
+        return block("Do not delete directories recursively with recursive options.");
+      }
+      continue;
+    }
+
+    if (
+      EVAL_SINGLE_DELETE_NAMES.has(tok.text) &&
+      next !== undefined &&
+      next.kind === "punct" &&
+      next.text === "("
+    ) {
+      const args = splitTopLevelArgs(tokens, closeOf, i + 1);
+      const firstArg = args[0];
+      if (firstArg !== undefined && isEvalDangerousPathArg(tokens, firstArg.start, firstArg.end)) {
+        return block("Do not target ~, $HOME, or / in file deletion calls.");
+      }
+      continue;
+    }
+
+    if (
+      receiver === "Bun" &&
+      tok.text === "file" &&
+      next !== undefined &&
+      next.kind === "punct" &&
+      next.text === "("
+    ) {
+      const closeParen = closeOf[i + 1] ?? -1;
+      if (
+        closeParen >= 0 &&
+        tokens[closeParen + 1]?.kind === "punct" &&
+        tokens[closeParen + 1]?.text === "." &&
+        tokens[closeParen + 2]?.kind === "ident" &&
+        tokens[closeParen + 2]?.text === "delete"
+      ) {
+        const args = splitTopLevelArgs(tokens, closeOf, i + 1);
+        const firstArg = args[0];
+        if (
+          firstArg !== undefined &&
+          isEvalDangerousPathArg(tokens, firstArg.start, firstArg.end)
+        ) {
+          return block("Do not target ~, $HOME, or / in file deletion calls.");
+        }
+      }
     }
   }
 

@@ -212,6 +212,9 @@ export const CASES: Record<TriggerRuleName, RuleCases> = {
       "git commit --no-verbose -m x",
       "git commit -m x -- --no-verify",
       "git commit -m x -- -n",
+      "git commit -uno -m x",
+      "git commit -mnotes",
+      "git config --get core.hooksPath ^foo",
       "git rm -- -f",
       "git rm -- -r",
       "git reset -q -- --hard",
@@ -426,6 +429,13 @@ export const CASES: Record<TriggerRuleName, RuleCases> = {
       "docker run --rm img -- -H x rm c",
       "podman run img -- --remote rm c",
       "docker ps",
+      "docker --context default rm c",
+      "docker --context dev volume rm v",
+      "DOCKER_HOST=unix:///var/run/docker.sock docker rm c",
+      "kubectl --context staging delete pod api",
+      "kubectl delete -n staging pod x",
+      "wrangler delete --env preview",
+      'psql -h localhost -c "DROP TABLE tmp"',
     ],
     correctCalls: [
       {

@@ -167,38 +167,9 @@ describe("omp YAML merge", () => {
     if (display !== undefined && display !== null && typeof display !== "object") {
       throw new Error("Expected an omp display mapping");
     }
-    const toPatterns = (raw: unknown): Array<{ match: string; approval: string }> => {
-      if (!Predicate.isObject(raw) || !Predicate.isObject(raw["bash"])) {
-        throw new Error("Expected bash config");
-      }
-      const patterns = raw["bash"]["patterns"];
-      if (!Array.isArray(patterns)) throw new Error("Expected array bash.patterns");
-      return patterns.map((entry: unknown) => {
-        if (
-          !Predicate.isObject(entry) ||
-          typeof entry["match"] !== "string" ||
-          typeof entry["approval"] !== "string"
-        ) {
-          throw new Error("Malformed bash pattern entry");
-        }
-        return { match: entry["match"], approval: entry["approval"] };
-      });
-    };
-    const sotPatterns = toPatterns(sot);
-    const preservedFromRelease = toPatterns(parse(releaseConfigText)).filter(
-      (rule) =>
-        !sotPatterns.some((kit) => kit.match === rule.match && kit.approval === rule.approval),
-    );
     expect(parse(config)).toEqual({
       ...sot,
       display: { ...display, showTokenUsage: true },
-      bash: {
-        patterns: [
-          ...sotPatterns.filter((rule) => rule.approval === "deny"),
-          ...preservedFromRelease,
-          ...sotPatterns.filter((rule) => rule.approval === "allow"),
-        ],
-      },
     });
     expect(parse(config)).toMatchObject({
       modelRoles: {
@@ -334,5 +305,41 @@ describe("omp YAML merge", () => {
         },
       });
     }
+  });
+
+  it("drops retired kit bash deny patterns while keeping user-authored rules intact", () => {
+    const sot = read(join(REPO_DIR, "SoT", ".omp"), "config.yml");
+    const deployed = [
+      "bash:",
+      "  patterns:",
+      '    - { match: "rm *-*f* /*", approval: deny }',
+      '    - { match: "*git push *$*", approval: deny }',
+      '    - { match: "*git push *`*", approval: deny }',
+      '    - { match: "user-guard *", approval: deny }',
+      '    - { match: "user-check *", approval: prompt }',
+      "",
+    ].join("\n");
+
+    const merged: unknown = parse(mergeConfig(sot, deployed));
+    if (!Predicate.isObject(merged) || !Predicate.isObject(merged["bash"])) {
+      throw new Error("Expected bash config");
+    }
+    const rawPatterns = merged["bash"]["patterns"];
+    if (!Array.isArray(rawPatterns)) throw new Error("Expected bash.patterns array");
+    const patterns = rawPatterns.map((entry: unknown) => {
+      if (
+        !Predicate.isObject(entry) ||
+        typeof entry["match"] !== "string" ||
+        typeof entry["approval"] !== "string"
+      ) {
+        throw new Error("Malformed bash pattern entry");
+      }
+      return { match: entry["match"], approval: entry["approval"] };
+    });
+    expect(patterns.some((rule) => rule.match === "rm *-*f* /*")).toBe(false);
+    expect(patterns.some((rule) => rule.match === "*git push *$*")).toBe(false);
+    expect(patterns.some((rule) => rule.match === "*git push *`*")).toBe(false);
+    expect(patterns).toContainEqual({ match: "user-guard *", approval: "deny" });
+    expect(patterns).toContainEqual({ match: "user-check *", approval: "prompt" });
   });
 });
