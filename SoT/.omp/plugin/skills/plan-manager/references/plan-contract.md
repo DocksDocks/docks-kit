@@ -500,7 +500,7 @@ for `Redesigned`) naming every merged locator (round, lens, line), with every
 merged locator on at least one line. Separate defects at one location keep
 their own lines. Never alter posted lens blocks.
 
-A later round k is `delta` only when all hold:
+A later code round k is `delta` only when all hold:
 
 - Round k-1 completed (every reviewer returned a verdict block for that head,
   and none returned `blocked`).
@@ -509,6 +509,7 @@ A later round k is `delta` only when all hold:
 - Every change since that head repairs a finding of round k-1.
 - No finding of round k-1 has both `Repaired` and `Rejected` lines.
 - The delta diff is at most half the full diff's size.
+- No newer plan pass followed round k-1.
 
 Otherwise round k is `panel` if the full diff changes 50+ lines and the runtime
 can run three simultaneous reviewers, else `full`. Merging the default branch
