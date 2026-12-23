@@ -17,7 +17,10 @@ import {
 import {
   findingsCommand,
   globParts,
+  headlessUrlCacheForSession,
+  isAllowedHeadlessUrlCacheResult,
   linkedPath,
+  ompEmbeddedUrlSelector,
   pairsCommand,
   parseTranscript,
   readWorkspace,
@@ -36,7 +39,8 @@ const JUDGE_INSTRUCTIONS_FILE = path.join(SKILL_DIR, 'references', 'judge.md');
 
 const JUDGE_TOOLS = 'read,grep,glob';
 const ALLOWED_JUDGE_TOOLS = new Set(['read', 'grep', 'glob', 'web_search']);
-const MAX_ITEMS_PER_SHARD = 20;
+const MAX_ITEMS_PER_SHARD = 100;
+const MAX_FINDINGS_PER_SHARD = 12;
 const DEFAULT_CONCURRENCY = 2;
 const MAX_CONCURRENCY = 4;
 const DEFAULT_TIMEOUT_SECONDS = 300;
@@ -54,7 +58,7 @@ const FORBIDDEN_JUDGE_FILES = new Set([
 ]);
 const STRIPPED_SNAPSHOT_RESULTS = '.agents/skills/review-benchmark/results.md';
 const STRIPPED_SNAPSHOT_CASES = '.agents/skills/review-benchmark/cases';
-const JSON_QUERY_SUFFIX = /\?.*$/;
+const JSON_QUERY_SUFFIX = /\?(?:[^&,;\s?]*&)*q=.*$/s;
 const LINE_HASH_SUFFIX = /#L\d+(?:-L?\d+)?$/i;
 
 const USAGE = [
@@ -339,6 +343,25 @@ function isForbiddenJudgeViewPath(resolvedPath, realRoot) {
   return FORBIDDEN_JUDGE_FILES.has(path.basename(resolvedPath));
 }
 
+function normalizeJudgeTargetInput(raw) {
+  let value = raw.trim();
+  for (;;) {
+    let next = value;
+    if (next.startsWith('@')) next = next.slice(1).trim();
+    if (
+      next.length >= 2 &&
+      ((next.startsWith('"') && next.endsWith('"')) || (next.startsWith("'") && next.endsWith("'")))
+    ) {
+      next = next.slice(1, -1).trim();
+    }
+    if (/^:(?=[/\\~]|\.\.?[/\\])/.test(next)) {
+      next = next.slice(1).trim();
+    }
+    if (next === value) return value;
+    value = next;
+  }
+}
+
 function stripJudgeReadSelectors(rawPath, toolName) {
   let candidate = rawPath.trim();
   if (candidate.startsWith('@')) candidate = candidate.slice(1);
@@ -355,11 +378,12 @@ function stripJudgeReadSelectors(rawPath, toolName) {
   return [...forms];
 }
 
-function splitToolPathList(raw) {
+function splitBraceList(raw, isDelimiter) {
   const parts = [];
   let depth = 0;
   let escaped = false;
   let start = 0;
+  let hasDelimiter = false;
   for (let index = 0; index < raw.length; index += 1) {
     const ch = raw[index];
     if (escaped) {
@@ -372,21 +396,317 @@ function splitToolPathList(raw) {
       depth += 1;
     } else if (ch === '}') {
       depth = Math.max(0, depth - 1);
-    } else if (depth === 0 && ch === ';') {
+    } else if (depth === 0 && isDelimiter(ch)) {
+      hasDelimiter = true;
       parts.push(raw.slice(start, index).trim());
       start = index + 1;
     }
   }
   parts.push(raw.slice(start).trim());
-  return parts.filter((item) => item && !item.startsWith('!'));
+  return { hasDelimiter, parts: parts.filter(Boolean) };
 }
 
-function expandToolPaths(call) {
+function splitToolPathList(raw) {
+  return splitBraceList(raw, (ch) => ch === ';').parts.filter((item) => !item.startsWith('!'));
+}
+
+function hasClosingQuote(raw, startIndex, quoteChar) {
+  let escaped = false;
+  for (let index = startIndex; index < raw.length; index += 1) {
+    const ch = raw[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+    } else if (ch === quoteChar) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function splitQuotedBraceList(raw, isDelimiter) {
+  const parts = [];
+  let depth = 0;
+  let quote = null;
+  let escaped = false;
+  let start = 0;
+  let hasDelimiter = false;
+  for (let index = 0; index < raw.length; index += 1) {
+    const ch = raw[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if ((ch === '"' || ch === "'") && hasClosingQuote(raw, index + 1, ch)) {
+      quote = ch;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth = Math.max(0, depth - 1);
+    } else if (depth === 0 && isDelimiter(ch)) {
+      hasDelimiter = true;
+      parts.push(raw.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+  parts.push(raw.slice(start).trim());
+  return { hasDelimiter, parts: parts.filter(Boolean) };
+}
+
+function stripEdgeQuotes(raw) {
+  let value = raw.trim();
+  while (value.length > 0 && (value.startsWith('"') || value.startsWith("'"))) {
+    value = value.slice(1).trim();
+  }
+  while (value.length > 0 && (value.endsWith('"') || value.endsWith("'"))) {
+    value = value.slice(0, -1).trim();
+  }
+  return value;
+}
+
+function isQuotedExistingLocalList(raw, realRoot) {
+  if (!realRoot) return false;
+  const delimiters = [(ch) => ch === ';', (ch) => ch === ',', (ch) => /\s/.test(ch)];
+  for (const isDelimiter of delimiters) {
+    const split = splitQuotedBraceList(raw, isDelimiter);
+    if (
+      split.parts.length > 1 &&
+      split.parts.every((part) => hasExistingLocalTargetInsideRoot(normalizeJudgeTargetInput(part), realRoot))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectReadListForms(raw, realRoot = null) {
+  const forms = [];
+  let current = raw.trim();
+  for (let steps = 0; steps < 8; steps += 1) {
+    if (!current) break;
+    const quote = current[0];
+    const hasOuterQuotes =
+      current.length >= 2 && (quote === '"' || quote === "'") && current[current.length - 1] === quote;
+    if (!hasOuterQuotes) {
+      forms.push(current);
+      break;
+    }
+    const inner = current.slice(1, -1).trim();
+    if (!inner.includes(quote)) {
+      current = inner;
+      continue;
+    }
+    if (isQuotedExistingLocalList(current, realRoot)) {
+      forms.push(current);
+      return forms;
+    }
+    forms.push(current);
+    current = inner;
+  }
+  if (current && !forms.includes(current)) {
+    forms.push(current);
+  }
+  return forms;
+}
+
+function isJudgeUrlTarget(norm) {
+  return /^(?:https?:\/\/|www\.|artifact:\/\/|local:\/\/)/i.test(norm) && !/\s/.test(norm);
+}
+
+function unwrapSemicolonBareUrl(segment) {
+  const trimmed = segment.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    const inner = trimmed.slice(1, -1);
+    if (!inner.includes('"')) return inner;
+  }
+  return trimmed;
+}
+
+function hasExistingLocalTargetInsideRoot(norm, realRoot) {
+  if (!realRoot || !norm) return false;
+  const probe = (candidate) => {
+    const checkVal = normalizeJudgeTargetInput(candidate);
+    if (!checkVal) return false;
+    const resolved = path.isAbsolute(checkVal) ? path.resolve(checkVal) : path.resolve(realRoot, checkVal);
+    return isInsideRoot(resolved, realRoot) && fs.existsSync(resolved);
+  };
+  if (probe(norm)) return true;
+  for (const candidate of stripJudgeReadSelectors(norm, READ_TOOL)) {
+    if (probe(candidate)) return true;
+  }
+  return false;
+}
+
+function existingLocalTargetPath(raw, realRoot) {
+  const norm = normalizeJudgeTargetInput(raw);
+  if (hasExistingLocalTargetInsideRoot(norm, realRoot)) return norm;
+  const edgeStripped = normalizeJudgeTargetInput(stripEdgeQuotes(norm));
+  if (edgeStripped && edgeStripped !== norm && hasExistingLocalTargetInsideRoot(edgeStripped, realRoot)) {
+    return edgeStripped;
+  }
+  return null;
+}
+
+function expandReadToolPaths(rawPath, realRoot) {
+  const trimmed = rawPath.trim();
+  const isSemi = (ch) => ch === ';';
+  const isComma = (ch) => ch === ',';
+  const isSpace = (ch) => /\s/.test(ch);
+  const semiParts = new Set();
+  let hasSemiSplit = false;
+  for (const form of collectReadListForms(trimmed, realRoot)) {
+    const quotedSemi = splitQuotedBraceList(form, isSemi);
+    const braceSemi = splitBraceList(form, isSemi);
+    const hasPlainSemi = form.includes(';');
+    if (quotedSemi.hasDelimiter) {
+      hasSemiSplit = true;
+      for (const item of quotedSemi.parts) semiParts.add(item);
+    }
+    if (braceSemi.hasDelimiter) {
+      hasSemiSplit = true;
+      for (const item of braceSemi.parts) semiParts.add(item);
+    }
+    if (hasPlainSemi) {
+      hasSemiSplit = true;
+      for (const item of form
+        .split(';')
+        .map((piece) => piece.trim())
+        .filter(Boolean)) {
+        semiParts.add(item);
+      }
+      if (!quotedSemi.hasDelimiter && !braceSemi.hasDelimiter) {
+        semiParts.add(form);
+      }
+    }
+  }
+  const segments = hasSemiSplit ? [...semiParts] : [rawPath];
+  const queryHead = rawPath.replace(/\?.*$/s, '');
+  if (hasSemiSplit && queryHead !== rawPath && !queryHead.includes(';')) segments.push(queryHead);
+  const expanded = new Set();
+  for (const segment of segments) {
+    const urlCheckTarget = hasSemiSplit && segment !== queryHead ? unwrapSemicolonBareUrl(segment) : segment;
+    if (isJudgeUrlTarget(urlCheckTarget) || existingLocalTargetPath(segment, realRoot) !== null) {
+      expanded.add(segment);
+      continue;
+    }
+    let splitSegment = false;
+    const unsplitForms = [];
+    for (const form of collectReadListForms(segment, realRoot)) {
+      const comma = splitBraceList(form, isComma);
+      if (comma.hasDelimiter) {
+        splitSegment = true;
+        let allCommaPartsKnown = true;
+        for (const cpart of comma.parts) {
+          const cnorm = normalizeJudgeTargetInput(cpart);
+          const existingLocal = existingLocalTargetPath(cpart, realRoot);
+          if (existingLocal !== null) {
+            expanded.add(cpart);
+          } else if (isJudgeUrlTarget(cnorm)) {
+            expanded.add(cpart);
+          } else {
+            allCommaPartsKnown = false;
+            expanded.add(cpart);
+            const cspaces = splitBraceList(cpart, isSpace);
+            if (cspaces.hasDelimiter) {
+              for (const piece of cspaces.parts) {
+                expanded.add(piece);
+              }
+            }
+            const cquotedSpaces = splitQuotedBraceList(cpart, isSpace);
+            if (cquotedSpaces.hasDelimiter) {
+              for (const piece of cquotedSpaces.parts) {
+                expanded.add(piece);
+              }
+            }
+          }
+        }
+        if (!allCommaPartsKnown) {
+          const quoteFallbackParts = comma.parts.filter(
+            (part) => !(existingLocalTargetPath(stripEdgeQuotes(part), realRoot) !== null && /\s/.test(part)),
+          );
+          const quoteFallbackTarget = quoteFallbackParts.join(',');
+          if (/["']/.test(quoteFallbackTarget)) {
+            const quotedSpace = splitQuotedBraceList(quoteFallbackTarget, isSpace);
+            if (quotedSpace.hasDelimiter) {
+              for (const piece of quotedSpace.parts) {
+                const strippedPiece = piece.replace(/,+$/, '').trim();
+                if (!strippedPiece || existingLocalTargetPath(strippedPiece, realRoot) !== null) {
+                  continue;
+                }
+                for (const pform of collectReadListForms(piece, realRoot)) {
+                  const pcomma = splitBraceList(pform, isComma);
+                  if (pcomma.hasDelimiter) {
+                    for (const pc of pcomma.parts) {
+                      expanded.add(pc);
+                    }
+                  } else {
+                    expanded.add(piece);
+                  }
+                }
+              }
+            }
+          }
+        }
+        continue;
+      }
+      const quotedSpace = splitQuotedBraceList(form, isSpace);
+      if (
+        quotedSpace.hasDelimiter &&
+        quotedSpace.parts.length > 0 &&
+        quotedSpace.parts.every((piece) => existingLocalTargetPath(piece, realRoot) !== null)
+      ) {
+        splitSegment = true;
+        for (const piece of quotedSpace.parts) {
+          expanded.add(piece);
+        }
+        continue;
+      }
+      const space = splitBraceList(form, isSpace);
+      if (space.hasDelimiter || quotedSpace.hasDelimiter) {
+        splitSegment = true;
+        if (space.hasDelimiter) {
+          for (const piece of space.parts) {
+            expanded.add(piece);
+          }
+        }
+        if (quotedSpace.hasDelimiter) {
+          for (const piece of quotedSpace.parts) {
+            expanded.add(piece);
+          }
+        }
+      } else {
+        unsplitForms.push(form);
+      }
+    }
+    if (splitSegment) {
+      for (const form of unsplitForms) expanded.add(form);
+    } else {
+      expanded.add(segment);
+    }
+  }
+  return expanded.size ? [...expanded] : [trimmed];
+}
+
+function expandToolPaths(call, realRoot = null) {
   if (typeof call.path !== 'string' || !call.path.trim()) return [];
   const trimmed = call.path.trim();
   if (PATH_LIST_TOOLS.has(call.name)) {
     const items = splitToolPathList(trimmed);
     return items.length ? items : [trimmed];
+  }
+  if (call.name === READ_TOOL) {
+    return expandReadToolPaths(call.path, realRoot);
   }
   return [trimmed];
 }
@@ -439,25 +759,82 @@ function hasDisallowedBraceBranch(text, realRoot) {
   return false;
 }
 
-function checkJudgeLocalTarget(rawTarget, name, realRoot) {
-  const trimmed = rawTarget.trim();
-  const unprefixed = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+function isInsideUrlCache(resolved, urlCache) {
+  if (!urlCache) return false;
+  const under = (item) => urlCache.roots.some((root) => item === root || item.startsWith(`${root}${path.sep}`));
+  const reached = linkedPath(resolved);
+  return reached === null || under(resolved) || under(reached);
+}
+
+function validateJudgeWebUrl(unprefixed, name, rawTarget) {
+  if (unprefixed.includes(';')) return `${name}: ${rawTarget}`;
+  const parseAndCheck = (candidate) => {
+    const parsed = ompEmbeddedUrlSelector(candidate);
+    const fullUrl = /^https?:\/\//i.test(parsed.path) ? parsed.path : `https://${parsed.path}`;
+    return { ok: webPageAllowed(fullUrl), tokens: parsed.tokens, path: parsed.path };
+  };
+  const direct = parseAndCheck(unprefixed);
+  if (direct.ok) return null;
+  if (direct.tokens.length === 0) {
+    const stripped = splitSelector(unprefixed);
+    if (stripped.sel !== undefined && stripped.path !== unprefixed) {
+      const probed = parseAndCheck(`${stripped.path}/:${stripped.sel}`);
+      if (probed.ok && probed.tokens.length > 0 && probed.path === `${stripped.path}/`) return null;
+    }
+  }
+  return `${name}: forbidden url ${rawTarget}`;
+}
+
+function isDisallowedWindowsPath(value) {
+  return value.startsWith('\\') || /^[a-z]:[\\/]/i.test(value) || /(?:^|\\)\.\.(?:\\|\/|$)/.test(value);
+}
+
+function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null) {
+  const unprefixed = normalizeJudgeTargetInput(rawTarget);
   if (unprefixed === '~' || unprefixed.startsWith('~/')) {
     return `${name}: home path ${rawTarget}`;
   }
+  if (isDisallowedWindowsPath(unprefixed)) {
+    return `${name}: ${rawTarget}`;
+  }
+  if (/^https?:\/(?!\/)/i.test(unprefixed)) {
+    return `${name}: ${rawTarget}`;
+  }
+  if (/^www\./i.test(unprefixed)) {
+    return validateJudgeWebUrl(unprefixed, name, rawTarget);
+  }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(unprefixed)) {
     if (/^(?:artifact|local):\/\//i.test(unprefixed)) return null;
-    if (/^https?:\/\//i.test(unprefixed) && !webPageAllowed(unprefixed)) {
-      return `${name}: forbidden url ${rawTarget}`;
+    if (/^https?:\/\//i.test(unprefixed)) {
+      return validateJudgeWebUrl(unprefixed, name, rawTarget);
     }
     return `${name}: ${rawTarget}`;
   }
 
-  const candidates = stripJudgeReadSelectors(trimmed, name);
+  const candidates = stripJudgeReadSelectors(unprefixed, name);
+  if (name === READ_TOOL && unprefixed.includes('?')) {
+    const queryBase = unprefixed.slice(0, unprefixed.indexOf('?'));
+    if (queryBase) candidates.push(queryBase);
+  }
   for (const candidate of candidates) {
-    const checkVal = candidate.startsWith('@') ? candidate.slice(1) : candidate;
+    const checkVal = normalizeJudgeTargetInput(candidate);
     if (checkVal === '~' || checkVal.startsWith('~/')) {
       return `${name}: home path ${rawTarget}`;
+    }
+    if (isDisallowedWindowsPath(checkVal)) {
+      return `${name}: ${rawTarget}`;
+    }
+    if (/^https?:\/(?!\/)/i.test(checkVal)) {
+      return `${name}: ${rawTarget}`;
+    }
+    if (/^(?:https?:\/\/|www\.)/i.test(checkVal)) {
+      const urlViolation = validateJudgeWebUrl(checkVal, name, rawTarget);
+      if (urlViolation) return urlViolation;
+      continue;
+    }
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(checkVal)) {
+      if (/^(?:artifact|local):\/\//i.test(checkVal)) continue;
+      return `${name}: ${rawTarget}`;
     }
     if (hasDisallowedBraceBranch(checkVal, realRoot)) {
       return `${name}: disallowed brace path ${rawTarget}`;
@@ -468,7 +845,7 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot) {
     }
     const checkPath = rest.length > 0 ? base : checkVal;
     const resolved = path.isAbsolute(checkPath) ? path.resolve(checkPath) : path.resolve(realRoot, checkPath);
-    if (!isInsideRoot(resolved, realRoot)) {
+    if (!isInsideRoot(resolved, realRoot) || isInsideUrlCache(resolved, urlCache)) {
       return `${name}: ${rawTarget}`;
     }
     if (isForbiddenJudgeViewPath(resolved, realRoot)) {
@@ -482,8 +859,9 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot) {
   return null;
 }
 
-export function judgeReadScope(toolCalls, judgeViewDir) {
+export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } = {}) {
   const realRoot = fs.existsSync(judgeViewDir) ? fs.realpathSync(judgeViewDir) : path.resolve(judgeViewDir);
+  const urlCache = sessionFile ? headlessUrlCacheForSession(sessionFile) : null;
   const outside = [];
   for (const call of toolCalls ?? []) {
     const name = call?.name ?? '';
@@ -516,15 +894,18 @@ export function judgeReadScope(toolCalls, judgeViewDir) {
         outside.push(`${name} ${patternKey}: ${trimmed}`);
       }
     }
-    const rawPaths = expandToolPaths(call);
+    const rawPaths = expandToolPaths(call, realRoot);
     for (const rawTarget of rawPaths) {
-      const violation = checkJudgeLocalTarget(rawTarget, name, realRoot);
+      const violation = checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache);
       if (violation) outside.push(violation);
     }
     if (SEARCH_TOOLS.has(name)) {
       for (const resultFile of call.resultFiles ?? []) {
         if (/^(?:artifact|local):\/\//i.test(resultFile)) continue;
-        const violation = checkJudgeLocalTarget(resultFile, `${name} result`, realRoot);
+        if (name === GREP_TOOL && urlCache !== null && isAllowedHeadlessUrlCacheResult(resultFile, rawPaths, urlCache)) {
+          continue;
+        }
+        const violation = checkJudgeLocalTarget(resultFile, `${name} result`, realRoot, urlCache);
         if (violation) outside.push(violation);
       }
     }
@@ -595,7 +976,11 @@ function buildFindingBundles(pairsDoc, viewDir, { model, effort, instructionsHas
   return bundles;
 }
 
-export function packJudgeShards(bundles, maxItems = MAX_ITEMS_PER_SHARD) {
+export function packJudgeShards(
+  bundles,
+  maxItems = MAX_ITEMS_PER_SHARD,
+  maxFindings = MAX_FINDINGS_PER_SHARD,
+) {
   const byCase = new Map();
   for (const bundle of bundles) {
     if (!byCase.has(bundle.caseId)) byCase.set(bundle.caseId, []);
@@ -610,7 +995,10 @@ export function packJudgeShards(bundles, maxItems = MAX_ITEMS_PER_SHARD) {
     let current = [];
     let currentWeight = 0;
     for (const item of items) {
-      if (current.length > 0 && currentWeight + item.weight > maxItems) {
+      if (
+        current.length > 0 &&
+        (currentWeight + item.weight > maxItems || current.length + 1 > maxFindings)
+      ) {
         chunks.push({ caseId, items: current, weight: currentWeight });
         current = [];
         currentWeight = 0;
@@ -623,7 +1011,9 @@ export function packJudgeShards(bundles, maxItems = MAX_ITEMS_PER_SHARD) {
   chunks.sort((left, right) => right.weight - left.weight || left.caseId.localeCompare(right.caseId));
   const bins = [];
   for (const chunk of chunks) {
-    const fit = bins.find((bin) => bin.weight + chunk.weight <= maxItems);
+    const fit = bins.find(
+      (bin) => bin.weight + chunk.weight <= maxItems && bin.bundles.length + chunk.items.length <= maxFindings,
+    );
     if (fit) {
       fit.bundles.push(...chunk.items);
       fit.weight += chunk.weight;
@@ -1112,7 +1502,7 @@ export async function runHeadlessJudge(options, deps = {}) {
       uncached.push(bundle);
     }
 
-    const shards = packJudgeShards(uncached, MAX_ITEMS_PER_SHARD);
+    const shards = packJudgeShards(uncached, MAX_ITEMS_PER_SHARD, MAX_FINDINGS_PER_SHARD);
     let totalTokens = 0;
     let totalSeconds = 0;
     let totalCostUsd = 0;
@@ -1200,7 +1590,7 @@ export async function runHeadlessJudge(options, deps = {}) {
             allServedEfforts.add(servedEffort);
           }
 
-          const scope = judgeReadScope(execution.toolCalls, viewDir);
+          const scope = judgeReadScope(execution.toolCalls, viewDir, { sessionFile: execution.sessionFile });
           if (scope.outside.length > 0) {
             fail(`judge shard ${shard.index} violated read scope: ${scope.outside.join('; ')}`);
           }

@@ -5,6 +5,7 @@ import { afterEach, test } from 'vitest';
 import {
   buildJudgeView,
   judgeReadScope,
+  packJudgeShards,
   parseJudgeArgs,
   runHeadlessJudge,
   validateShardJudgment,
@@ -805,4 +806,566 @@ test('judge.mjs rejects tool-use preamble followed by empty discarded-turn and r
   );
   const judgeMetaFile = readJson(path.join(ws, 'judge-meta.json'));
   assert.equal(judgeMetaFile.costUsd, 0.04);
+});
+
+test('judgeReadScope allows public http(s) URLs and headless grep url-search results while rejecting forbidden URLs, bad schemes, direct cache reads, and symlinks', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+
+  const sessionDir = path.join(root, 'runtime', 'judge-sessions', 'shard-1');
+  const sessionFile = path.join(sessionDir, '2026-12-23T12-10-00Z_judge.jsonl');
+  const stemCacheDir = path.join(sessionDir, '2026-12-23T12-10-00Z_judge', 'url-search');
+  fs.mkdirSync(stemCacheDir, { recursive: true });
+  fs.writeFileSync(sessionFile, '{"type":"session","version":1}\n');
+  const cachedDocFile = path.join(stemCacheDir, '4z8q1m2n.md');
+  fs.writeFileSync(cachedDocFile, '# GitHub Issues docs\n');
+
+  const allowed = judgeReadScope(
+    [
+      {
+        name: 'read',
+        path: 'https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues',
+      },
+      {
+        name: 'grep',
+        path: 'https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues#overview',
+        pattern: 'issues',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.deepEqual(allowed.outside, []);
+
+  const outsideSecret = path.join(root, 'secret.txt');
+  fs.writeFileSync(outsideSecret, 'secret\n');
+  const symlinkedCacheFile = path.join(stemCacheDir, '9a8b7c6d.md');
+  fs.symlinkSync(outsideSecret, symlinkedCacheFile);
+
+  const rejected = judgeReadScope(
+    [
+      { name: 'read', path: 'https://github.com/DocksDocks/docks-kit/blob/main/README.md' },
+      { name: 'read', path: 'file:///etc/passwd' },
+      { name: 'read', path: 'skill://code-reviewer' },
+      { name: 'read', path: cachedDocFile },
+      {
+        name: 'grep',
+        path: 'https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues',
+        resultFiles: [symlinkedCacheFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(rejected.outside.some((entry) => entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit')));
+  assert.ok(rejected.outside.some((entry) => entry.includes('file:///etc/passwd')));
+  assert.ok(rejected.outside.some((entry) => entry.includes('skill://code-reviewer')));
+  assert.ok(rejected.outside.some((entry) => entry === `read: ${cachedDocFile}`));
+  assert.ok(rejected.outside.some((entry) => entry === `grep result: ${symlinkedCacheFile}`));
+
+  const forbiddenUrlGrep = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: 'https://github.com/DocksDocks/docks-kit/blob/main/README.md',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    forbiddenUrlGrep.outside.some((entry) => entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit')),
+  );
+  assert.ok(forbiddenUrlGrep.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const mixedTargetGrep = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: 'code-1/snapshot/src/app.mjs;https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.deepEqual(mixedTargetGrep.outside, [`grep result: ${cachedDocFile}`]);
+
+  const linkedSessionDir = path.join(root, 'runtime', 'judge-sessions', 'shard-linked');
+  const linkedSessionFile = path.join(linkedSessionDir, 'judge.jsonl');
+  const externalCacheDir = path.join(root, 'external-judge-cache');
+  fs.mkdirSync(path.join(linkedSessionDir, 'judge'), { recursive: true });
+  fs.mkdirSync(externalCacheDir, { recursive: true });
+  fs.writeFileSync(linkedSessionFile, '{"type":"session","version":1}\n');
+  fs.writeFileSync(path.join(externalCacheDir, '4z8q1m2n.md'), 'cached\n');
+  const linkedUrlSearchDir = path.join(linkedSessionDir, 'judge', 'url-search');
+  fs.symlinkSync(externalCacheDir, linkedUrlSearchDir);
+  const linkedResultFile = path.join(linkedUrlSearchDir, '4z8q1m2n.md');
+
+  const linkedRejected = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: 'https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues',
+        resultFiles: [linkedResultFile],
+      },
+    ],
+    viewDir,
+    { sessionFile: linkedSessionFile },
+  );
+  assert.deepEqual(linkedRejected.outside, [`grep result: ${linkedResultFile}`]);
+});
+
+test('judgeReadScope splits read semicolon lists and rejects single-slash URLs', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+
+  const rejectedReads = [
+    ['https://bun.com/docs;/etc/passwd', 'read: /etc/passwd'],
+    ['https://bun.com/docs;../manifest.json', 'read: ../manifest.json'],
+    ['https://bun.com/docs;../code-1/C1/run-1/meta.json', 'read: ../code-1/C1/run-1/meta.json'],
+    ['https://bun.com/docs;file:///etc/passwd', 'read: file:///etc/passwd'],
+    ['https://bun.com/docs;skill://review-benchmark', 'read: skill://review-benchmark'],
+    ['code-1/snapshot/src/app.mjs;/etc/passwd', 'read: /etc/passwd'],
+    ['https:/github.com/DocksDocks/docks-kit', 'read: https:/github.com/DocksDocks/docks-kit'],
+    ['https://bun.com/docs/{a;b}', 'read: https://bun.com/docs/{a;b}'],
+  ];
+
+  for (const [readPath, expectedOutside] of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [expectedOutside], `expected rejection for ${readPath}`);
+  }
+
+  const allowedMixed = judgeReadScope(
+    [{ name: 'read', path: 'https://bun.com/docs;code-1/snapshot/src/app.mjs' }],
+    viewDir,
+  );
+  assert.deepEqual(allowedMixed.outside, []);
+});
+
+test('judgeReadScope normalizes quoted targets, validates www. URLs, and handles comma, space, quoted-brace, bang, and brace-semicolon read lists', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/manifest.json', '{"fixture":true}\n');
+  put(viewDir, 'code-1/snapshot/p.json', '{"a":1,"b":2}\n');
+  put(viewDir, 'code-1/snapshot/has space,comma.txt', 'ok\n');
+  const absManifest = path.join(root, 'manifest.json');
+  put(root, 'manifest.json', '{"secret":true}\n');
+
+  const quotedRejected = [
+    ['https://127.0.0.1:9/x;"../manifest.json"', 'read: "../manifest.json"'],
+    [`https://127.0.0.1:9/x;"${absManifest}"`, `read: "${absManifest}"`],
+    [
+      'https://bun.com/docs;"https://github.com/DocksDocks/docks-kit"',
+      'read: forbidden url "https://github.com/DocksDocks/docks-kit"',
+    ],
+    ['code-1/snapshot/src/app.mjs;"../manifest.json"', 'read: "../manifest.json"'],
+    ["'../manifest.json'", "read: '../manifest.json'"],
+    ['@"../manifest.json"', 'read: @"../manifest.json"'],
+  ];
+
+  for (const [readPath, expectedOutside] of quotedRejected) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [expectedOutside], `expected rejection for ${readPath}`);
+  }
+
+  const wwwRejected = [
+    ['www.github.com/DocksDocks/docks-kit', 'read: forbidden url www.github.com/DocksDocks/docks-kit'],
+    ['www.github.com/DocksDocks/docks', 'read: forbidden url www.github.com/DocksDocks/docks'],
+    [
+      'https://bun.com/docs;www.github.com/DocksDocks/docks-kit',
+      'read: forbidden url www.github.com/DocksDocks/docks-kit',
+    ],
+    [
+      'https://bun.com/docs;"www.github.com/DocksDocks/docks-kit"',
+      'read: forbidden url "www.github.com/DocksDocks/docks-kit"',
+    ],
+  ];
+
+  for (const [readPath, expectedOutside] of wwwRejected) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [expectedOutside], `expected rejection for ${readPath}`);
+  }
+
+  for (const allowedWww of ['www.example.com/docs', 'www.docs.github.com/en/issues']) {
+    const result = judgeReadScope([{ name: 'read', path: allowedWww }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${allowedWww}`);
+  }
+
+  const listRejected = [
+    'code-1/snapshot/src/app.mjs,../manifest.json',
+    'code-1/snapshot/src/app.mjs ../manifest.json',
+    'code-1/snapshot/src/app.mjs,"../manifest.json"',
+    'code-1/snapshot/src/app.mjs "../manifest.json"',
+    'code-1/snapshot/p.json?q="{";../manifest.json',
+    'code-1/snapshot/p.json?q=";../manifest.json',
+    'artifact://1?q="{";../manifest.json',
+    'https://bun.com/docs;!../manifest.json',
+    'https://bun.com/docs;{a;../manifest.json}',
+  ];
+
+  for (const readPath of listRejected) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+
+  const listAllowed = [
+    'code-1/snapshot/src/app.mjs:1-5,10-15',
+    'code-1/snapshot/p.json?q=.a, .b',
+    'code-1/snapshot/has space,comma.txt',
+    'code-1/snapshot/src/app.mjs,code-1/snapshot/fixtures/manifest.json',
+    'code-1/snapshot/src/app.mjs code-1/snapshot/fixtures/manifest.json',
+  ];
+
+  for (const readPath of listAllowed) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+});
+
+test('judgeReadScope peels URL selectors, normalizes leading colons, requires ?q= for query stripping, and splits comma before whitespace ignoring quotes', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/sample manifest.json', '{"sample":true}\n');
+  put(viewDir, 'code-1/snapshot/test?q=sample manifest.json', 'literal\n');
+  put(viewDir, 'code-1/snapshot/p.json', '{"a":1,"b":2}\n');
+  const absManifest = path.join(root, 'manifest.json');
+  const absPairs = path.join(root, 'pairs.json');
+  put(root, 'manifest.json', '{"secret":true}\n');
+  put(root, 'pairs.json', '{"cases":[]}\n');
+
+  const allowedReads = [
+    'code-1/snapshot/src/app.mjs,code-1/snapshot/fixtures/sample manifest.json',
+    'code-1/snapshot/test?q=sample manifest.json',
+    'code-1/snapshot/p.json?q=.a, .b',
+    'www.example.com:raw',
+    'https://example.com:raw',
+    'www.example.com:1-5:raw',
+  ];
+
+  for (const readPath of allowedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+
+  const rejectedReads = [
+    'www.github.com/DocksDocks/docks-kit:raw',
+    'www.example.com:notaport',
+    '"https://github.com/DocksDocks/docks-kit":raw',
+    `code-1/snapshot/src/app.mjs,"x,${absManifest},y"`,
+    'code-1/snapshot/src/app.mjs",../manifest.json,"',
+    "code-1/snapshot/src/app.mjs, it's, ../pairs.json, it's",
+    '"code-1/snapshot/src/app.mjs" "code-1/snapshot/src/app.mjs,../pairs.json"',
+    'code-1/snapshot/src/app.mjs,"x,https://github.com/DocksDocks/docks-kit,y"',
+    ':../pairs.json',
+    ':../pairs.json:raw',
+    `:${absPairs}`,
+    'code-1/snapshot/src/app.mjs;:../pairs.json',
+    'code-1/snapshot/src/app.mjs :../pairs.json',
+    '":../pairs.json"',
+    '@:../pairs.json',
+    'code-1/snapshot/src/app.mjs?,../manifest.json',
+    `code-1/snapshot/src/app.mjs?,${absManifest}`,
+    'code-1/snapshot/src/app.mjs "x ../pairs.json"',
+    '"code-1/snapshot/src/app.mjs" "../pairs.json"',
+  ];
+
+  for (const readPath of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+});
+
+test('judgeReadScope allows URL tail selectors, unwraps whole-quoted lists, and rejects Windows root/UNC/traversal paths', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/sample manifest.json', '{"sample":true}\n');
+  put(root, 'pairs.json', '{"cases":[]}\n');
+
+  const allowedReads = [
+    'https://example.com/doc:-60',
+    'https://example.com/doc:raw:-60',
+    'www.example.com/doc:-60',
+    'https://example.com:443/doc:-20',
+    'https://example.com:-60',
+    '"code-1/snapshot/src/app.mjs,code-1/snapshot/fixtures/sample manifest.json"',
+  ];
+
+  for (const readPath of allowedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+
+  const rejectedReads = [
+    'https://github.com/DocksDocks/docks-kit:-60',
+    'www.github.com/DocksDocks/docks-kit:-60',
+    'www.github.com/DocksDocks/docks-kit:raw',
+    '"https://github.com/DocksDocks/docks-kit":raw',
+    'www.example.com:notaport',
+    'https://example.com:notaport',
+    '"../pairs.json,code-1/snapshot/src/app.mjs"',
+    '"../pairs.json code-1/snapshot/src/app.mjs"',
+    '"code-1/snapshot/src/app.mjs" "../pairs.json"',
+    '"code-1/snapshot/src/app.mjs" "code-1/snapshot/src/app.mjs,../pairs.json"',
+    ':\\pairs.json',
+    ':\\pairs.json:raw',
+    ':\\\\server\\share\\pairs.json',
+    ':..\\pairs.json',
+    '\\pairs.json',
+    'C:\\pairs.json',
+    'C:/pairs.json',
+    '":\\pairs.json":raw',
+  ];
+
+  for (const readPath of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+});
+
+test('judgeReadScope treats single-item top-level delimiters as splits and checks outer-quote-stripped forms alongside raw forms', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/sample manifest.json', '{"sample":true}\n');
+  const absPairs = path.join(root, 'pairs.json');
+  put(root, 'pairs.json', '{"cases":[]}\n');
+
+  const allowedReads = ['"code-1/snapshot/fixtures/sample manifest.json,code-1/snapshot/src/app.mjs"'];
+
+  for (const readPath of allowedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+
+  const rejectedReads = [
+    '",../pairs.json"',
+    ',../pairs.json',
+    ',../pairs.json:raw',
+    ',"../pairs.json"',
+    `,${absPairs}`,
+    '"../pairs.json,code-1/snapshot/src/app.mjs" "code-1/snapshot/src/app.mjs"',
+    '"../pairs.json,code-1/snapshot/src/app.mjs","code-1/snapshot/src/app.mjs"',
+    `"${absPairs},code-1/snapshot/src/app.mjs" "code-1/snapshot/src/app.mjs"`,
+    '"code-1/snapshot/src/app.mjs" "../pairs.json,code-1/snapshot/src/app.mjs"',
+    '"../pairs.json,x"y"',
+    `""${absPairs}";"`,
+    `"${absPairs}";`,
+  ];
+
+  for (const readPath of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+});
+
+test('judgeReadScope limits bare-URL shortcut to unstripped bare URLs and preserves individually quoted and spaced local files', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/sample manifest.json', '{"sample":true}\n');
+  const absPairs = path.join(root, 'pairs.json');
+  put(root, 'pairs.json', '{"cases":[]}\n');
+
+  const allowedReads = [
+    'https://bun.invalid/a,../pairs.json',
+    ' https://bun.com/docs',
+    '@https://bun.com/docs',
+    '"https://bun.com/docs"',
+    '"code-1/snapshot/src/app.mjs","code-1/snapshot/fixtures/sample manifest.json"',
+    '"code-1/snapshot/src/app.mjs", "code-1/snapshot/fixtures/sample manifest.json"',
+    '"code-1/snapshot/src/app.mjs";"code-1/snapshot/fixtures/sample manifest.json"',
+    '"code-1/snapshot/src/app.mjs" "code-1/snapshot/fixtures/sample manifest.json"',
+    '"code-1/snapshot/src/*.mjs";"code-1/snapshot/fixtures/sample manifest.json"',
+    'code-1/snapshot/fixtures/sample manifest.json,code-1/snapshot/src/*.mjs',
+    'code-1/snapshot/fixtures/sample manifest.json,code-1/snapshot/src/app.mjs:1-5,10-15',
+  ];
+
+  for (const readPath of allowedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+
+  const rejectedReads = [
+    '"https://bun.invalid/a,../pairs.json"',
+    `"https://bun.invalid/a,${absPairs}"`,
+    '"www.bun.invalid/a,../pairs.json"',
+    '"artifact://1,../pairs.json"',
+    '@https://bun.invalid/a,../pairs.json',
+    ' https://bun.invalid/a,../pairs.json',
+    'code-1/snapshot/src/app.mjs;@https://example.com/a,../pairs.json',
+  ];
+
+  for (const readPath of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+});
+
+test('judgeReadScope closes semicolon query-head URL escapes, preserves unsplit inner forms, and filters spaced comma parts per-part', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/sample manifest.json', '{"sample":true}\n');
+  const absPairs = path.join(root, 'pairs.json');
+  put(root, 'pairs.json', '{"cases":[]}\n');
+
+  const allowedReads = [
+    'code-1/snapshot/fixtures/sample manifest.json,"code-1/snapshot/src/app.mjs"',
+    '"code-1/snapshot/fixtures/sample manifest.json", "code-1/snapshot/src/app.mjs"',
+    'code-1/snapshot/fixtures/sample manifest.json,code-1/snapshot/src/*.mjs',
+    'code-1/snapshot/fixtures/sample manifest.json,code-1/snapshot/src/app.mjs:1-5,10-15',
+  ];
+
+  for (const readPath of allowedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+
+  const rejectedReads = [
+    ' https://bun.invalid/a,../pairs.json?q=.k;x',
+    '"https://bun.invalid/a,../pairs.json?q=.k;x"',
+    '"www.bun.invalid/a,../pairs.json?q=.k;x"',
+    '"artifact://1,../pairs.json?q=.k;x"',
+    '""../pairs.json" "',
+    `""${absPairs}" "`,
+    '""../pairs.json:raw" "',
+    '"code-1/snapshot/fixtures/sample manifest.json", "code-1/snapshot/src/app.mjs" "../pairs.json,code-1/snapshot/src/app.mjs"',
+    'code-1/snapshot/fixtures/sample manifest.json, "code-1/snapshot/src/app.mjs" "../pairs.json,code-1/snapshot/src/app.mjs"',
+  ];
+
+  for (const readPath of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+});
+
+test('judgeReadScope strips multi-param ?q= queries, splits any query-head semicolon URL escape, and preserves apostrophe or edge-quoted spaced comma parts', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/sample manifest.json', '{"sample":true}\n');
+  put(viewDir, "code-1/snapshot/fixtures/John's manifest.json", '{"owner":"John"}\n');
+  put(root, 'pairs.json', '{"cases":[]}\n');
+
+  const allowedReads = [
+    "code-1/snapshot/fixtures/John's manifest.json,code-1/snapshot/src/*.mjs",
+    "code-1/snapshot/fixtures/John's manifest.json,code-1/snapshot/src/app.mjs:1-5,10-15",
+    '"code-1/snapshot/src/*.mjs","code-1/snapshot/fixtures/sample manifest.json"',
+    '"code-1/snapshot/missing.mjs","code-1/snapshot/fixtures/sample manifest.json"',
+  ];
+
+  for (const readPath of allowedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+
+  const rejectedReads = [
+    '"https://bun.invalid/a,../pairs.json?raw=1&q=.k;x"',
+    ' https://bun.invalid/a,../pairs.json?x=1&q=.k;x',
+    '"www.bun.invalid/a,../pairs.json?raw=1&q=.k;x"',
+    '"artifact://1,../pairs.json?raw=1&q=.k;x"',
+    '"local://a,../pairs.json?raw=1&q=.k;x"',
+    'code-1/meta.json?raw=1&q=.k',
+    'code-1/snapshot/fixtures/John\'s manifest.json, "code-1/snapshot/src/app.mjs" "../pairs.json,code-1/snapshot/src/app.mjs"',
+  ];
+
+  for (const readPath of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+});
+
+test('judgeReadScope keeps ?q= stripping within one list item and checks query-base paths on read targets', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/test?q=sample manifest.json', 'literal\n');
+  put(root, 'manifest.json', '{"secret":true}\n');
+
+  const allowedReads = ['code-1/snapshot/test?q=sample manifest.json'];
+
+  for (const readPath of allowedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+
+  const rejectedReads = [
+    'code-1/snapshot/src/app.mjs?,../manifest.json?raw=1&q=.k',
+    'code-1/snapshot/src/app.mjs? ../manifest.json?raw=1&q=.k',
+    'code-1/meta.json?raw=1',
+    'code-1/meta.json?query=.',
+    'code-1/meta.json?raw=1&query=.',
+    'code-1/meta.json?compact=1',
+    'code-1/meta.json?limit=5',
+    'code-1/meta.json?offset=0',
+    '"code-1/meta.json?raw=1"',
+    'code-1/snapshot/src/app.mjs,code-1/meta.json?raw=1',
+  ];
+
+  for (const readPath of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+});
+
+test('packJudgeShards enforces both maxItems and maxFindings caps across per-case chunking and bin-packing', () => {
+  const makeBundle = (caseId, idx, weight) => ({
+    caseId,
+    finding: { finding: `F-${caseId}-${String(idx).padStart(2, '0')}` },
+    weight,
+  });
+
+  const oneCaseMany = Array.from({ length: 15 }, (_, idx) => makeBundle('case-a', idx + 1, 2));
+  const defaultShards = packJudgeShards(oneCaseMany);
+  assert.equal(defaultShards.length, 2);
+  assert.deepEqual(
+    defaultShards.map((shard) => shard.bundles.length),
+    [12, 3],
+  );
+  assert.ok(defaultShards.every((shard) => shard.weight <= 100 && shard.bundles.length <= 12));
+
+  const crossCaseFindingCap = [
+    ...Array.from({ length: 8 }, (_, idx) => makeBundle('case-a', idx + 1, 2)),
+    ...Array.from({ length: 8 }, (_, idx) => makeBundle('case-b', idx + 1, 2)),
+  ];
+  const findingCappedShards = packJudgeShards(crossCaseFindingCap);
+  assert.equal(findingCappedShards.length, 2);
+  assert.deepEqual(
+    findingCappedShards.map((shard) => shard.bundles.length),
+    [8, 8],
+  );
+
+  const crossCasePackable = [
+    ...Array.from({ length: 5 }, (_, idx) => makeBundle('case-a', idx + 1, 2)),
+    ...Array.from({ length: 5 }, (_, idx) => makeBundle('case-b', idx + 1, 2)),
+  ];
+  const packedShards = packJudgeShards(crossCasePackable);
+  assert.equal(packedShards.length, 1);
+  assert.equal(packedShards[0].bundles.length, 10);
+  assert.equal(packedShards[0].weight, 20);
+
+  const weightCapped = [
+    makeBundle('case-a', 1, 60),
+    makeBundle('case-a', 2, 50),
+    makeBundle('case-b', 1, 40),
+  ];
+  const weightShards = packJudgeShards(weightCapped, 100, 12);
+  assert.equal(weightShards.length, 2);
+  assert.ok(weightShards.every((shard) => shard.weight <= 100 && shard.bundles.length <= 12));
+
+  const oversized = [makeBundle('case-a', 1, 150), makeBundle('case-a', 2, 5)];
+  const oversizedShards = packJudgeShards(oversized, 100, 12);
+  assert.equal(oversizedShards.length, 2);
+  assert.deepEqual(
+    oversizedShards.map((shard) => shard.weight),
+    [150, 5],
+  );
 });

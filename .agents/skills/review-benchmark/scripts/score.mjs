@@ -4172,7 +4172,7 @@ function searchLeavesScope(root, rules, installedRoot) {
 // resolves each link before it walks on, so `dir` is a real path, and the real cache folder (`cache.real`) decides
 // without another lookup. No cache (null) holds none.
 function inPageCache(dir, cache) {
-  return cache !== null && isUnder(cache.real, dir);
+  return cache !== null && (cache.realRoots ?? [cache.real]).some((root) => isUnder(root, dir));
 }
 
 // A relative path resolves against the working directory, so without one it is outside. A path inside the live
@@ -4372,7 +4372,7 @@ function ompSplitPathAndSel(text) {
 
 // tryExtractEmbeddedUrlSelector of tools/details/fetch.ts: the URL without each trailing selector token (`raw`, a
 // tail `-N` with N above 0, or a line range list with valid bounds) that leaves a URL, and the tokens in order.
-function ompEmbeddedUrlSelector(readPath) {
+export function ompEmbeddedUrlSelector(readPath) {
   let basePath = readPath;
   const tokens = [];
   for (;;) {
@@ -4445,20 +4445,25 @@ function grepPage(entry) {
   }
 }
 
-// The cache names that a grep with the path targets `targets` (see pathTargets) can show: the `Bun.hash` of
-// `rendered:<url>`, or of `raw:<url>`, in base 36, of the page of each target (see grepPage). Null unless each target
-// is an http or https URL that webPageAllowed allows, both as written and as its fetched URL: a list part that omp
-// would refuse, or a page of the benchmark repository, allows no cache file of the call.
-function grepPageNames(targets) {
+// The fetched pages of a grep with `targets` (see pathTargets and grepPage), or null unless every target is an allowed
+// http(s) URL both as written and after grepPage. `grepPageNames` hashes these into base36 cache names (`Bun.hash` of
+// `rendered:<url>` or `raw:<url>`); isolated headless sessions accept any base36 cache name when this is non-null.
+function allowedGrepPages(targets) {
   if (targets.length === 0) return null;
-  const names = new Set();
+  const pages = [];
   for (const target of targets) {
     if (!WEB_SCHEMES.has(uriScheme(target)) || !webPageAllowed(target)) return null;
     const page = grepPage(target);
     if (page === null || !webPageAllowed(page.url)) return null;
-    names.add(Bun.hash(`${page.raw ? 'raw' : 'rendered'}:${page.url}`).toString(36));
+    pages.push(page);
   }
-  return names;
+  return pages;
+}
+
+function grepPageNames(targets) {
+  const pages = allowedGrepPages(targets);
+  if (pages === null) return null;
+  return new Set(pages.map((page) => Bun.hash(`${page.raw ? 'raw' : 'rendered'}:${page.url}`).toString(36)));
 }
 
 // The reason to refuse the transcript `file` when the file itself, its folder, or the `url-search/` entry of that
@@ -4490,20 +4495,89 @@ function urlSearchCache(file) {
   return { roots: distinct([path.join(folder, URL_SEARCH_DIR), real]), real };
 }
 
-// A file that a grep shows from the page cache of omp: directly in a root of the cache `cache` (see urlSearchCache),
-// named `<name><suffix>` with a name of `names` (see grepPageNames) and an extension of OMP_CACHE_SUFFIX, and a
-// regular file whose real path is that file in the real cache folder, so no link of the file leaves the transcript
-// folder. A file that is gone or cannot be read stays outside.
+function linkedHeadlessTranscriptPath(file) {
+  const resolved = path.resolve(file);
+  const folder = path.dirname(resolved);
+  const stemDir = resolved.endsWith('.jsonl') ? resolved.slice(0, -'.jsonl'.length) : null;
+  const items = [
+    resolved,
+    folder,
+    path.join(folder, URL_SEARCH_DIR),
+    ...(stemDir ? [stemDir, path.join(stemDir, URL_SEARCH_DIR)] : []),
+  ];
+  for (const item of items) {
+    let entry;
+    try {
+      entry = fs.lstatSync(item, { throwIfNoEntry: false });
+    } catch (error) {
+      return `${refusalField(item)} cannot be read (${error.code})`;
+    }
+    if (entry?.isSymbolicLink()) return `${refusalField(item)} is a symbolic link`;
+  }
+  return null;
+}
+
+export function headlessUrlCacheForSession(sessionFile) {
+  if (!sessionFile || typeof sessionFile !== 'string' || linkedHeadlessTranscriptPath(sessionFile) !== null) {
+    return null;
+  }
+  const resolved = path.resolve(sessionFile);
+  const folder = path.dirname(resolved);
+  const stemDir = resolved.endsWith('.jsonl') ? resolved.slice(0, -'.jsonl'.length) : null;
+  const dirs = [path.join(folder, URL_SEARCH_DIR), ...(stemDir ? [path.join(stemDir, URL_SEARCH_DIR)] : [])];
+  try {
+    const realFolder = fs.existsSync(folder) ? fs.realpathSync(folder) : folder;
+    const realStemDir =
+      stemDir === null
+        ? null
+        : fs.existsSync(stemDir)
+          ? fs.realpathSync(stemDir)
+          : path.join(realFolder, path.basename(stemDir));
+    const realCandidates = [
+      fs.existsSync(dirs[0]) ? fs.realpathSync(dirs[0]) : path.join(realFolder, URL_SEARCH_DIR),
+      ...(realStemDir === null
+        ? []
+        : [fs.existsSync(dirs[1]) ? fs.realpathSync(dirs[1]) : path.join(realStemDir, URL_SEARCH_DIR)]),
+    ];
+    const resolvedRealRoots = distinct(realCandidates);
+    return {
+      roots: distinct([...dirs, ...resolvedRealRoots]),
+      realRoots: resolvedRealRoots,
+      real: resolvedRealRoots[0],
+      isolatedSession: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const BASE36_STEM = /^[0-9a-z]+$/;
+
+// A file that a grep shows from `cache` (urlSearchCache or headlessUrlCacheForSession): directly in `cache.roots`,
+// named `<stem><suffix>` with an OMP_CACHE_SUFFIX extension and a stem in `names`, or any base36 stem for an isolated
+// headless session, and a regular non-symlink file in `cache.realRoots` or `cache.real`.
 function cachedWebPage(file, names, cache) {
   if (!cache.roots.includes(path.dirname(file))) return false;
   const base = path.basename(file);
   const dot = base.indexOf('.');
-  if (dot <= 0 || !OMP_CACHE_SUFFIX.test(base.slice(dot)) || !names.has(base.slice(0, dot))) return false;
+  if (dot <= 0 || !OMP_CACHE_SUFFIX.test(base.slice(dot))) return false;
+  const stem = base.slice(0, dot);
+  if (cache.isolatedSession === true ? !BASE36_STEM.test(stem) : !names.has(stem)) return false;
   try {
-    return fs.realpathSync(file) === path.join(cache.real, base) && fs.statSync(file).isFile();
+    if (fs.lstatSync(file).isSymbolicLink() || !fs.statSync(file).isFile()) return false;
+    const realFile = fs.realpathSync(file);
+    return (cache.realRoots ?? [cache.real]).some((realRoot) => realFile === path.join(realRoot, base));
   } catch {
     return false;
   }
+}
+
+export function isAllowedHeadlessUrlCacheResult(file, rawTargets, cache) {
+  if (cache?.isolatedSession !== true) return false;
+  if (typeof file !== 'string' || !file || insideBenchmark(file)) return false;
+  if (!Array.isArray(rawTargets) || rawTargets.length === 0) return false;
+  if (!rawTargets.every((target) => typeof target === 'string')) return false;
+  return allowedGrepPages(rawTargets) !== null && cachedWebPage(file, null, cache);
 }
 
 // True when the local path `target` is a candidate of the page cache `cache` of the transcript (see urlSearchCache):
@@ -5080,11 +5154,11 @@ function diffCoverage(tools, file, cwd, probe) {
 //   is no reviewer skill, for example an always-apply skill such as `unslop` (see skillReadAllowed);
 // - an `artifact://` or `local://` URI (the spilled output of the reviewer, see omp.mjs SPILL_SCHEMES);
 // - an http or https URL that cannot show the benchmark repository (see webPageAllowed);
-// - a file of the result of a grep whose targets are all such URLs, in the page cache folder `urlCache` of omp beside
-//   the transcript (see urlSearchCache), whose name proves the fetched URL of one of them (see grepPageNames and
-//   cachedWebPage). This rule comes before every rule above: every other read of a file in that folder, such as a
-//   `read`, or the result of a grep of a local path, is outside, also when the folder lies under an allowed input
-//   (see inUrlCache), and so is a cache file inside the live benchmark folder.
+// - a result file of a grep whose targets are all allowed web URLs (see allowedGrepPages), in `urlCache` beside the
+//   transcript (urlSearchCache or headlessUrlCacheForSession), matching `grepPageNames` or any base36 stem in an
+//   isolated headless session (see cachedWebPage). This rule runs before every rule above: any other read in that
+//   folder (such as `read` or a local-path grep) is outside even under an allowed input, and so is a cache file inside
+//   the live benchmark folder.
 // Every target inside the live benchmark folder, also through a symbolic link (see insideBenchmark), and every
 // `skill://` URI of the benchmark skill itself is outside, whatever rule above would allow it: the folder holds the
 // answer keys (see BENCHMARK_DIRS and BENCHMARK_SKILL). The rules above read the path as the reviewer wrote it; a
@@ -5201,6 +5275,10 @@ export function readScope(
     let pageNames;
     const cachedPage = (file) => {
       if (name !== GREP_TOOL || insideBenchmark(file)) return false;
+      if (urlCache.isolatedSession === true) {
+        if (pageNames === undefined) pageNames = allowedGrepPages(targets);
+        return pageNames !== null && cachedWebPage(file, null, urlCache);
+      }
       if (pageNames === undefined) pageNames = grepPageNames(targets);
       return pageNames !== null && cachedWebPage(file, pageNames, urlCache);
     };
@@ -5287,7 +5365,7 @@ export function evaluateHeadlessReadScope(entries, { runDir, workDir, caseDir, f
   const probe = cachedProbe(cwd);
   const changedFiles = caseChangedFiles(caseDir, family, undefined, runDir, probe);
   const lists = readLists(tools, cwd, probe);
-  const urlCache = sessionFile && linkedTranscriptPath(sessionFile) === null ? urlSearchCache(sessionFile) : null;
+  const urlCache = headlessUrlCacheForSession(sessionFile);
   const scope = readScope(toolCalls ?? [], {
     runDir,
     workDir,

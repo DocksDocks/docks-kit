@@ -1504,3 +1504,218 @@ console.log(JSON.stringify({ timedOut: res.timedOut }));
     assert.equal(alive, false, `${label}: SIGTERM-ignoring grandchild must be dead after grace`);
   }
 });
+
+test('evaluateHeadlessReadScope allows headless stem url-search grep results for allowed URLs and rejects reads, forbidden URLs, mixed targets, and symlinks', () => {
+  const root = makeTempRoot();
+  const caseDir = path.join(root, 'code-1');
+  const runDir = path.join(caseDir, 'C1-gpt-6.3-astra-medium', 'run-1');
+  const workDir = path.join(runDir, 'work');
+  const sessionDir = path.join(runDir, 'session');
+  const sessionFile = path.join(sessionDir, '2026-12-23T12-00-00Z_abc.jsonl');
+  const stemCacheDir = path.join(sessionDir, '2026-12-23T12-00-00Z_abc', 'url-search');
+  put(caseDir, 'snapshot/src/app.mjs', 'export const value = 1;\n');
+  put(caseDir, 'full.diff', 'diff --git a/src/app.mjs b/src/app.mjs\n');
+  put(workDir, 'snapshot/src/app.mjs', 'export const value = 1;\n');
+  fs.mkdirSync(stemCacheDir, { recursive: true });
+  fs.writeFileSync(sessionFile, '{"type":"session","version":1}\n');
+
+  const redirectedCacheFile = path.join(stemCacheDir, '1k9z0a2b.md');
+  fs.writeFileSync(redirectedCacheFile, '# Fast mode docs\n');
+  const negotiatedCacheFile = path.join(stemCacheDir, '9x8y7z6w.txt');
+  fs.writeFileSync(negotiatedCacheFile, '# Bun check docs\n');
+
+  const makeEntries = (toolCalls, toolResults) => [
+    { type: 'session', version: 1, cwd: workDir },
+    {
+      type: 'message',
+      timestamp: '2026-12-23T12:00:01.000Z',
+      runtime: { version: VERIFIED_OMP },
+      message: {
+        role: 'assistant',
+        provider: 'openai-codex',
+        model: 'gpt-6.3-astra',
+        usage: { input: 10, cacheRead: 0, cacheWrite: 0, output: 10 },
+        content: toolCalls,
+      },
+    },
+    ...toolResults.map((result) => ({
+      type: 'message',
+      timestamp: '2026-12-23T12:00:02.000Z',
+      runtime: { version: VERIFIED_OMP },
+      message: { role: 'toolResult', isError: false, ...result },
+    })),
+  ];
+
+  const allowedEntries = makeEntries(
+    [
+      {
+        type: 'toolCall',
+        id: 'g-redirect',
+        name: 'grep',
+        arguments: { path: 'https://docs.example.com/priority-processing/#pricing', pattern: 'fast' },
+      },
+      {
+        type: 'toolCall',
+        id: 'g-negotiate',
+        name: 'grep',
+        arguments: { path: 'https://bun.com/docs/runtime/check#flags', pattern: 'check' },
+      },
+    ],
+    [
+      {
+        toolCallId: 'g-redirect',
+        details: { cwd: workDir, files: [redirectedCacheFile] },
+        content: [{ type: 'text', text: 'matched' }],
+      },
+      {
+        toolCallId: 'g-negotiate',
+        details: { cwd: workDir, files: [negotiatedCacheFile] },
+        content: [{ type: 'text', text: 'matched' }],
+      },
+    ],
+  );
+  const allowedScope = score.evaluateHeadlessReadScope(allowedEntries, {
+    runDir,
+    workDir,
+    caseDir,
+    family: 'code',
+    sessionFile,
+  });
+  assert.deepEqual(allowedScope.outside, []);
+
+  const directReadEntries = makeEntries(
+    [{ type: 'toolCall', id: 'r1', name: 'read', arguments: { path: redirectedCacheFile } }],
+    [{ toolCallId: 'r1', content: [{ type: 'text', text: '# Fast mode docs' }] }],
+  );
+  const directReadScope = score.evaluateHeadlessReadScope(directReadEntries, {
+    runDir,
+    workDir,
+    caseDir,
+    family: 'code',
+    sessionFile,
+  });
+  assert.ok(directReadScope.outside.includes(redirectedCacheFile));
+
+  const forbiddenUrlEntries = makeEntries(
+    [
+      {
+        type: 'toolCall',
+        id: 'g-forbid',
+        name: 'grep',
+        arguments: { path: 'https://github.com/DocksDocks/docks-kit/blob/main/README.md', pattern: 'docks' },
+      },
+    ],
+    [
+      {
+        toolCallId: 'g-forbid',
+        details: { cwd: workDir, files: [redirectedCacheFile] },
+        content: [{ type: 'text', text: 'matched' }],
+      },
+    ],
+  );
+  const forbiddenScope = score.evaluateHeadlessReadScope(forbiddenUrlEntries, {
+    runDir,
+    workDir,
+    caseDir,
+    family: 'code',
+    sessionFile,
+  });
+  assert.ok(forbiddenScope.outside.some((entry) => entry.includes('grep result:')));
+  assert.ok(forbiddenScope.outside.some((entry) => entry.includes('DocksDocks/docks-kit')));
+
+  const mixedTargetEntries = makeEntries(
+    [
+      {
+        type: 'toolCall',
+        id: 'g-mixed',
+        name: 'grep',
+        arguments: {
+          path: `${path.join(workDir, 'snapshot', 'src', 'app.mjs')};https://bun.com/docs/runtime/check`,
+          pattern: 'value',
+        },
+      },
+    ],
+    [
+      {
+        toolCallId: 'g-mixed',
+        details: { cwd: workDir, files: [redirectedCacheFile] },
+        content: [{ type: 'text', text: 'matched' }],
+      },
+    ],
+  );
+  const mixedScope = score.evaluateHeadlessReadScope(mixedTargetEntries, {
+    runDir,
+    workDir,
+    caseDir,
+    family: 'code',
+    sessionFile,
+  });
+  assert.ok(mixedScope.outside.includes(`grep result: ${redirectedCacheFile}`));
+
+  const outsideSecret = path.join(root, 'secret.txt');
+  fs.writeFileSync(outsideSecret, 'secret\n');
+  const linkedFile = path.join(stemCacheDir, 'abcd1234.md');
+  fs.symlinkSync(outsideSecret, linkedFile);
+  const linkedFileEntries = makeEntries(
+    [
+      {
+        type: 'toolCall',
+        id: 'g-link-file',
+        name: 'grep',
+        arguments: { path: 'https://bun.com/docs/runtime/check', pattern: 'secret' },
+      },
+    ],
+    [
+      {
+        toolCallId: 'g-link-file',
+        details: { cwd: workDir, files: [linkedFile] },
+        content: [{ type: 'text', text: 'matched' }],
+      },
+    ],
+  );
+  const linkedFileScope = score.evaluateHeadlessReadScope(linkedFileEntries, {
+    runDir,
+    workDir,
+    caseDir,
+    family: 'code',
+    sessionFile,
+  });
+  assert.ok(linkedFileScope.outside.includes(`grep result: ${linkedFile}`));
+
+  const linkedSessionDir = path.join(root, 'linked-session');
+  const linkedSessionFile = path.join(linkedSessionDir, 'run.jsonl');
+  const externalCacheDir = path.join(root, 'external-cache');
+  fs.mkdirSync(path.join(linkedSessionDir, 'run'), { recursive: true });
+  fs.mkdirSync(externalCacheDir, { recursive: true });
+  fs.writeFileSync(linkedSessionFile, '{"type":"session","version":1}\n');
+  fs.writeFileSync(path.join(externalCacheDir, '1k9z0a2b.md'), 'cached\n');
+  const linkedUrlSearchDir = path.join(linkedSessionDir, 'run', 'url-search');
+  fs.symlinkSync(externalCacheDir, linkedUrlSearchDir);
+  assert.equal(score.headlessUrlCacheForSession(linkedSessionFile), null);
+  const linkedDirFile = path.join(linkedUrlSearchDir, '1k9z0a2b.md');
+  const linkedDirEntries = makeEntries(
+    [
+      {
+        type: 'toolCall',
+        id: 'g-link-dir',
+        name: 'grep',
+        arguments: { path: 'https://bun.com/docs/runtime/check', pattern: 'cached' },
+      },
+    ],
+    [
+      {
+        toolCallId: 'g-link-dir',
+        details: { cwd: workDir, files: [linkedDirFile] },
+        content: [{ type: 'text', text: 'matched' }],
+      },
+    ],
+  );
+  const linkedDirScope = score.evaluateHeadlessReadScope(linkedDirEntries, {
+    runDir,
+    workDir,
+    caseDir,
+    family: 'code',
+    sessionFile: linkedSessionFile,
+  });
+  assert.ok(linkedDirScope.outside.includes(`grep result: ${linkedDirFile}`));
+});
