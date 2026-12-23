@@ -14,6 +14,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 
 import {
   parseStubState,
@@ -47,62 +48,24 @@ type GqlValue =
   | ((selection: FieldSelection) => GqlValue);
 type GqlObject = { [key: string]: GqlValue };
 
-const statePath = process.env["GH_STUB_STATE"];
-if (!statePath) {
-  console.error("GH_STUB_STATE is required");
-  process.exit(2);
+export interface GhStubOptions {
+  readonly input?: string | Uint8Array;
+  readonly cwd?: string;
+  readonly readHostStdin?: boolean;
+  readonly resolvePath?: (file: string) => string;
 }
 
-const state = parseStubState(fs.readFileSync(statePath, "utf8"));
-state.calls ??= [];
-state.calls.push(process.argv.slice(2));
-if (state.recordTokens)
-  (state.tokens ??= []).push([
-    process.argv.slice(2, 4).join(" "),
-    process.env["GH_TOKEN"] ?? null,
-    process.env["GH_ENTERPRISE_TOKEN"] ?? null,
-  ]);
-const args = process.argv.slice(2);
-const swap = state.bodyAfterCall;
-if (swap !== undefined) {
-  const holds = (text: string | undefined) =>
-    text !== undefined && args.some((argument) => argument.includes(text));
-  const matches =
-    (swap.args !== undefined &&
-      swap.args.length === args.length &&
-      swap.args.every((argument, index) => argument === args[index])) ||
-    holds(swap.contains);
-  let due = false;
-  if (swap.armed === true) due = holds(swap.next);
-  else if (matches) {
-    if (swap.next === undefined) due = true;
-    else swap.armed = true;
+export interface GhStubResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+class StubExit {
+  readonly code: number;
+  constructor(code: number) {
+    this.code = code;
   }
-  if (due) {
-    const issue = state.issues.find((entry) => entry.number === swap.issue);
-    if (issue === undefined) throw new Error(`bodyAfterCall names no issue ${swap.issue}`);
-    issue.body = swap.body;
-    touch(issue);
-    delete state.bodyAfterCall;
-  }
-}
-
-const save = (): void => {
-  fs.writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
-};
-
-function die(message: string): never {
-  save();
-  console.error(message);
-  process.exit(1);
-}
-
-// Store the state, then answer nothing until the caller kills this process at its deadline, as a request that stalls.
-// A caller without a deadline gets a failure after 30 s instead of an answer.
-function stall(): never {
-  save();
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
-  die("the stalled request was not killed");
 }
 
 function errorCode(error: unknown): unknown {
@@ -121,9 +84,106 @@ function writeAll(descriptor: number, text: string): void {
   }
 }
 
-function emit(text: string): void {
-  writeAll(1, `${text}\n`);
-}
+export function invokeGhStub(
+  rawArgs: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv = process.env,
+  options: GhStubOptions = {},
+): GhStubResult {
+  const stdoutChunks: Array<string> = [];
+  const stderrChunks: Array<string> = [];
+  const args = [...rawArgs];
+  function exit(code: number): never {
+    throw new StubExit(code);
+  }
+  const writeOut = (text: string): void => {
+    stdoutChunks.push(text);
+  };
+  const writeErr = (text: string): void => {
+    stderrChunks.push(text);
+  };
+  const emit = (text: string): void => {
+    writeOut(`${text}\n`);
+  };
+  const emitError = (text: string): void => {
+    writeErr(`${text}\n`);
+  };
+  const effectiveCwd = options.cwd ?? process.cwd();
+  const resolveLocalPath = (file: string): string =>
+    path.isAbsolute(file) ? file : path.resolve(effectiveCwd, file);
+  const readInputText = (file: string): string => {
+    if (file === "-") {
+      if (options.input !== undefined) {
+        return typeof options.input === "string"
+          ? options.input
+          : Buffer.from(options.input).toString("utf8");
+      }
+      if (options.readHostStdin === true) {
+        return fs.readFileSync(0, "utf8");
+      }
+      return "";
+    }
+    const target = options.resolvePath ? options.resolvePath(file) : resolveLocalPath(file);
+    return fs.readFileSync(target, "utf8");
+  };
+
+  try {
+    const rawStatePath = env["GH_STUB_STATE"];
+    if (!rawStatePath) {
+      emitError("GH_STUB_STATE is required");
+      exit(2);
+    }
+    const statePath = resolveLocalPath(rawStatePath);
+
+    const state = parseStubState(fs.readFileSync(statePath, "utf8"));
+    state.calls ??= [];
+    state.calls.push([...args]);
+    if (state.recordTokens)
+      (state.tokens ??= []).push([
+        args.slice(0, 2).join(" "),
+        env["GH_TOKEN"] ?? null,
+        env["GH_ENTERPRISE_TOKEN"] ?? null,
+      ]);
+    const swap = state.bodyAfterCall;
+    if (swap !== undefined) {
+      const holds = (text: string | undefined) =>
+        text !== undefined && args.some((argument) => argument.includes(text));
+      const matches =
+        (swap.args !== undefined &&
+          swap.args.length === args.length &&
+          swap.args.every((argument, index) => argument === args[index])) ||
+        holds(swap.contains);
+      let due = false;
+      if (swap.armed === true) due = holds(swap.next);
+      else if (matches) {
+        if (swap.next === undefined) due = true;
+        else swap.armed = true;
+      }
+      if (due) {
+        const issue = state.issues.find((entry) => entry.number === swap.issue);
+        if (issue === undefined) throw new Error(`bodyAfterCall names no issue ${swap.issue}`);
+        issue.body = swap.body;
+        touch(issue);
+        delete state.bodyAfterCall;
+      }
+    }
+
+    const save = (): void => {
+      fs.writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
+    };
+
+    function die(message: string): never {
+      save();
+      emitError(message);
+      exit(1);
+    }
+
+    // Store the state, then answer nothing until the caller kills this process at its deadline, as a request that stalls.
+    // A caller without a deadline gets a failure after 30 s instead of an answer.
+    function stall(): never {
+      save();
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
+      die("the stalled request was not killed");
+    }
 
 /** The options of `gh api` and `gh run list` that take a value. */
 const OPTIONS_WITH_VALUE = new Set([
@@ -191,9 +251,9 @@ const recordedIndex = (state.recorded ?? []).findIndex(
 if (recordedIndex >= 0) {
   const [reply] = (state.recorded ?? []).splice(recordedIndex, 1);
   save();
-  if (reply?.stdout) writeAll(1, reply.stdout);
-  if (reply?.stderr) writeAll(2, reply.stderr);
-  process.exit(reply?.status ?? 0);
+  if (reply?.stdout) writeOut(reply.stdout);
+  if (reply?.stderr) writeErr(reply.stderr);
+  exit(reply?.status ?? 0);
 }
 
 // With `state.pages`, `gh api <endpoint>` and `gh run list` answer from the pages of their key, as gh prints them:
@@ -204,8 +264,8 @@ if (state.pages !== undefined && (args[0] === "api" || (args[0] === "run" && arg
   if (entry === undefined) die("gh: Not Found (HTTP 404)");
   save();
   if ("exit" in entry) {
-    console.error(`gh: request failed for ${call.key}`);
-    process.exit(entry.exit);
+    emitError(`gh: request failed for ${call.key}`);
+    exit(entry.exit);
   }
   const pages = call.paginate ? entry.pages : entry.pages.slice(0, 1);
   if (call.slurp) emit(JSON.stringify(pages));
@@ -214,15 +274,19 @@ if (state.pages !== undefined && (args[0] === "api" || (args[0] === "run" && arg
       emit(JSON.stringify(page));
       continue;
     }
-    const jq = spawnSync("jq", ["-r", call.filter], { input: JSON.stringify(page), encoding: "utf8" });
+    const jq = spawnSync("jq", ["-r", call.filter], {
+      input: JSON.stringify(page),
+      encoding: "utf8",
+      env,
+    });
     if (jq.error) throw jq.error;
-    writeAll(1, jq.stdout);
+    writeOut(jq.stdout);
     if (jq.status !== 0) {
-      console.error(jq.stderr.trimEnd());
-      process.exit(jq.status ?? 1);
+      emitError(jq.stderr.trimEnd());
+      exit(jq.status ?? 1);
     }
   }
-  process.exit(0);
+  exit(0);
 }
 
 function values(flag: string): Array<string> {
@@ -379,7 +443,7 @@ function graphqlFields(): VariableRecord {
   const input = flagValue("--input");
   if (input !== undefined) {
     if (values("-f").length > 0 || values("-F").length > 0) die("--input takes no -f or -F field");
-    const text = fs.readFileSync(input === "-" ? 0 : input, "utf8");
+    const text = readInputText(input);
     (state.inputs ??= []).push(text);
     const request: unknown = JSON.parse(text);
     if (request === null) throw new TypeError("Cannot read properties of null (reading 'query')");
@@ -404,7 +468,7 @@ function graphqlFields(): VariableRecord {
   const magicValue = (raw: string): Variable => {
     if (raw.startsWith("@")) {
       try {
-        return fs.readFileSync(raw.slice(1), "utf8");
+        return readInputText(raw.slice(1));
       } catch (error) {
         die(`open ${raw.slice(1)}: ${String(errorCode(error))}`);
       }
@@ -773,15 +837,15 @@ function respondGraphql(data: GqlObject, stage: string): never {
   }
   emit(JSON.stringify(response));
   save();
-  process.exit(0);
+  exit(0);
 }
 
 // gh prints a GraphQL response that holds errors, reports the messages on stderr, and exits 1.
 function failGraphql(data: GqlObject, errors: ReadonlyArray<StubGraphqlErrorEntry>): never {
   emit(JSON.stringify({ data, errors }));
   save();
-  console.error(`gh: ${errors.map((error) => error.message).join("\n")}`);
-  process.exit(1);
+  emitError(`gh: ${errors.map((error) => error.message).join("\n")}`);
+  exit(1);
 }
 
 const PAGE_ARGUMENTS = ["first", "after"];
@@ -1202,8 +1266,8 @@ function respondMutation(query: string, variables: VariableRecord): never {
   if (failedWithNode !== undefined) {
     emit(JSON.stringify(errors.length ? { data, errors } : { data }));
     save();
-    if (failedWithNode.exit !== 0) console.error("gh: the request failed");
-    process.exit(failedWithNode.exit);
+    if (failedWithNode.exit !== 0) emitError("gh: the request failed");
+    exit(failedWithNode.exit);
   }
   if (errors.length) failGraphql(data, errors);
   respondGraphql(data, "mutation");
@@ -1343,7 +1407,7 @@ function respondTrustRead(variables: VariableRecord): never {
   }
   emit(pages.join("\n"));
   save();
-  process.exit(0);
+  exit(0);
 }
 
 /** Each page of `items`, 100 items to a page, as `--paginate --slurp` prints them. */
@@ -1394,7 +1458,7 @@ if (group === "api" && commentsEndpoint) {
   const comments = (issue.comments ?? []).map((comment) => apiCommentJson(comment, issue));
   emit(JSON.stringify(slurpPages(comments)));
   save();
-  process.exit(0);
+  exit(0);
 }
 
 const eventsEndpoint = /^repos\/([^/]+)\/([^/]+)\/issues\/([1-9]\d*)\/events$/.exec(
@@ -1408,7 +1472,7 @@ if (group === "api" && eventsEndpoint) {
   const issue = issueByNumber(Number(eventsEndpoint[3]));
   emit(JSON.stringify(slurpPages(issue.events ?? [])));
   save();
-  process.exit(0);
+  exit(0);
 }
 
 // The REST reactions of an issue comment: a POST adds the reaction of the viewer once and answers 201, or 200 with the
@@ -1438,7 +1502,7 @@ if (group === "api" && reactionsEndpoint) {
       (reaction) => reaction.id !== Number(reactionsEndpoint[4]),
     );
     save();
-    process.exit(0);
+    exit(0);
   }
   if (method !== "POST" || reactionsEndpoint[4] !== undefined)
     die(`unsupported reaction api method: ${method}`);
@@ -1477,7 +1541,7 @@ if (group === "api" && reactionsEndpoint) {
     }),
   );
   save();
-  process.exit(0);
+  exit(0);
 }
 
 // The REST issue list with `creator` and `since`: the issues of that creator last updated strictly after `since`, as
@@ -1518,7 +1582,7 @@ if (group === "api" && issueListEndpoint) {
   delete state.issueListPrintsOnce;
   emit(printed ?? JSON.stringify(slurpPages(listed)));
   save();
-  process.exit(0);
+  exit(0);
 }
 
 // `gh api --include zen`: GitHub's time now in the `Date` header. `issueBeforeTimeReadOnce` first adds an issue of the
@@ -1552,7 +1616,7 @@ if (group === "api" && invocation().key === "zen") {
     "Keep it logically awesome.",
   );
   save();
-  process.exit(0);
+  exit(0);
 }
 
 // The REST issue read and the REST sub-issue add, the path that the helper takes when gh lacks `issue create --parent`.
@@ -1579,7 +1643,7 @@ if (group === "api" && issueEndpoint) {
       }),
     );
     save();
-    process.exit(0);
+    exit(0);
   }
   if (method !== "POST") die(`unsupported sub-issues api method: ${method}`);
   if (state.subIssueErrorOnce) {
@@ -1593,7 +1657,7 @@ if (group === "api" && issueEndpoint) {
   addSubIssue(issue, subIssue);
   emit(JSON.stringify({ id, number: subIssue.number }));
   save();
-  process.exit(0);
+  exit(0);
 }
 
 /** A list argument of a GraphQL field, such as `labels` or `states`. */
@@ -1607,7 +1671,7 @@ if (group === "auth" && command === "token") {
   if (state.authTokenError) die(state.authTokenError);
   emit(state.authToken ?? "gho_stub_token");
   save();
-  process.exit(0);
+  exit(0);
 }
 
 if (group === "api" && command === "graphql") {
@@ -1651,7 +1715,11 @@ if (group === "api" && command === "graphql") {
     if (onRead !== undefined) {
       delete state.commandOnReadOnce;
       const [program = "", ...rest] = onRead;
-      const ran = spawnSync(program, rest, { encoding: "utf8" });
+      const ran = spawnSync(program, rest, {
+        encoding: "utf8",
+        ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+        env,
+      });
       if (ran.status !== 0) die(`commandOnReadOnce failed: ${ran.stderr || String(ran.error)}`);
     }
     if (state.stallOnce === "read") {
@@ -1785,9 +1853,9 @@ if (group === "api" && command === "graphql") {
 if (group === "api" && command === "user") {
   if (state.viewerError) die(state.viewerError);
   if (flagValue("--jq") !== ".login") die("api user requires --jq .login");
-  process.stdout.write(`${state.viewerLogin ?? ""}\n`);
+  emit(state.viewerLogin ?? "");
   save();
-  process.exit(0);
+  exit(0);
 }
 
 if (group === "repo" && command === "view") {
@@ -1804,7 +1872,7 @@ if (group === "repo" && command === "view") {
         };
   emit(JSON.stringify(select(details, flagValue("--json"))));
   save();
-  process.exit(0);
+  exit(0);
 }
 
 if (group === "label" && command === "create") {
@@ -1827,7 +1895,7 @@ if (group === "label" && command === "create") {
     applyChange(issueByNumber(number), change);
   }
   save();
-  process.exit(0);
+  exit(0);
 }
 
 if (group === "label" && command === "list") {
@@ -1836,7 +1904,7 @@ if (group === "label" && command === "list") {
     .map((name) => ({ name }));
   emit(JSON.stringify(entries.map((entry) => select(entry, flagValue("--json")))));
   save();
-  process.exit(0);
+  exit(0);
 }
 
 function createAssignees(): Array<string> {
@@ -1873,7 +1941,7 @@ if (group === "issue" && command === "create") {
     number,
     title,
     // `--body-file -` reads the body from stdin, as gh does.
-    body: fs.readFileSync(bodyFile === "-" ? 0 : bodyFile, "utf8"),
+    body: readInputText(bodyFile),
     author: state.viewerLogin ?? undefined,
     state: "OPEN",
     stateReason: null,
@@ -1896,7 +1964,7 @@ if (group === "issue" && command === "create") {
   delete state.issueCreatePrintsOnce;
   emit(printed);
   save();
-  process.exit(0);
+  exit(0);
 }
 
 if (group === "issue" && command === "view") {
@@ -1937,7 +2005,7 @@ if (group === "issue" && command === "view") {
     applyChange(issueByNumber(target), change);
   }
   save();
-  process.exit(0);
+  exit(0);
 }
 
 // gh follows closeRun (cli/cli pkg/cmd/issue/close/close.go): it reads the issue, leaves a closed issue as it is, posts
@@ -1961,8 +2029,8 @@ if (group === "issue" && command === "close") {
   if (variableText(issue.state).toUpperCase() === "CLOSED") {
     const repo = flagValue("--repo") ?? state.repo.nameWithOwner;
     save();
-    console.error(`! Issue ${repo}#${issue.number} (${issue.title}) is already closed`);
-    process.exit(0);
+    emitError(`! Issue ${repo}#${issue.number} (${issue.title}) is already closed`);
+    exit(0);
   }
   const comment = flagValue("--comment");
   if (comment !== undefined) {
@@ -1993,7 +2061,7 @@ if (group === "issue" && command === "close") {
     delete state.afterCloseOnce;
   }
   save();
-  process.exit(0);
+  exit(0);
 }
 
 if (group === "pr" && command === "view") {
@@ -2004,7 +2072,40 @@ if (group === "pr" && command === "view") {
   if (!pullRequest) die(`pull request not found: ${repo}#${number}`);
   emit(JSON.stringify(select(pullRequest, flagValue("--json"))));
   save();
-  process.exit(0);
+  exit(0);
 }
 
-die(`unsupported gh command: ${args.join(" ")}`);
+return die(`unsupported gh command: ${args.join(" ")}`);
+  } catch (error) {
+    if (error instanceof StubExit) {
+      return {
+        exitCode: error.code,
+        stdout: stdoutChunks.join(""),
+        stderr: stderrChunks.join(""),
+      };
+    }
+    emitError(error instanceof Error ? error.message : String(error));
+    return {
+      exitCode: 1,
+      stdout: stdoutChunks.join(""),
+      stderr: stderrChunks.join(""),
+    };
+  }
+}
+
+function invokedAsGhShim(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return fs.realpathSync(entry) === fs.realpathSync(path.join(import.meta.dirname, "gh"));
+  } catch {
+    return false;
+  }
+}
+
+if (import.meta.main || invokedAsGhShim()) {
+  const result = invokeGhStub(process.argv.slice(2), process.env, { readHostStdin: true });
+  if (result.stdout) writeAll(1, result.stdout);
+  if (result.stderr) writeAll(2, result.stderr);
+  process.exit(result.exitCode);
+}

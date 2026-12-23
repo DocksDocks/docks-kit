@@ -25,11 +25,13 @@ import {
   type PartialMergeOptions,
   type PlanCliContext,
   type PlanResult,
+  type PlanResultLike,
   closedBy,
   expectSuccess,
   planCliContext,
   refuse,
 } from "../../lib/plan/harness";
+import { runPlanInProcess } from "../../lib/plan/inProcess";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 // The fake gh counts the GraphQL reads of each issue and lands a scheduled change once the plan has served
@@ -68,8 +70,14 @@ function childPlanRefusal(number: number): string {
 const LATER_CLOSE = "2026-08-21T00:00:09Z";
 
 // Every reopen skips its waits, so its pauses and its settle wait return at once and get recorded.
-function reopen({ runSkippingWaits }: PlanCliContext, plan: PartialMerge): PlanResult {
+function reopenCli({ runSkippingWaits }: PlanCliContext, plan: PartialMerge): PlanResult {
   return runSkippingWaits("reopen", String(plan.number), "--pr", String(plan.pr));
+}
+
+function reopen(context: PlanCliContext, plan: PartialMerge): Promise<PlanResultLike> {
+  return runPlanInProcess(context, ["reopen", String(plan.number), "--pr", String(plan.pr)], {
+    skipWaits: true,
+  });
 }
 
 // The plan fields that a reopen may change; a comment reduces to its author and body.
@@ -130,7 +138,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       const plan = context.partialMerge("reopen after the close");
       // GitHub records the close on the third read, so the helper pauses 250 ms and 500 ms before it sees it.
       context.schedule(plan.number, { afterReads: 3, ...closedBy(plan.closer) });
-      const result = reopen(context, plan);
+      const result = reopenCli(context, plan);
       expectSuccess(result, "reopen");
       expect(result.stdout).toBe(`plan #${plan.number} reopened: ongoing\n`);
       expect(result.stderr).toBe("");
@@ -151,7 +159,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen restores the ongoing phase label of a plan that lost it, in the same request",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("reopen without a phase label", {
         assignees: ["plan-agent"],
@@ -160,7 +168,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         entry.labels = ["plan"];
       });
       context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
-      const result = reopen(context, plan);
+      const result = await reopen(context, plan);
       expectSuccess(result, "reopen a plan without a phase label");
       expect(result.stdout).toBe(`plan #${plan.number} reopened: ongoing\n`);
       expect(stored(context, plan.number).labels).toStrictEqual(["plan", "plan:ongoing"]);
@@ -174,7 +182,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen accepts the close by a commit of the merged pull request and leaves an owned plan with its owner",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("commit close", { assignees: ["plan-agent"] });
       const oid = "c0ffee0000000000000000000000000000000001";
@@ -185,7 +193,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         afterReads: 0,
         ...closedBy({ __typename: "Commit", oid }),
       });
-      const result = reopen(context, plan);
+      const result = await reopen(context, plan);
       expectSuccess(result, "reopen after a commit close");
       expect(result.stdout).toBe(`plan #${plan.number} reopened: ongoing\n`);
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
@@ -204,7 +212,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen finds the merged pull request of a commit closer beyond the first page of its pull requests",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("commit close beyond the first page");
       const oid = "c0ffee0000000000000000000000000000000002";
@@ -222,7 +230,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         afterReads: 0,
         ...closedBy({ __typename: "Commit", oid }),
       });
-      const result = reopen(context, plan);
+      const result = await reopen(context, plan);
       expectSuccess(result, "reopen after a commit close whose pull request is on the second page");
       expect(result.stdout).toBe(`plan #${plan.number} reopened: ongoing\n`);
     },
@@ -231,10 +239,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen writes nothing when the merged pull request does not close the plan",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("not closed by the pull request", { closes: false });
-      const result = reopen(context, plan);
+      const result = await reopen(context, plan);
       expectSuccess(result, "reopen without a closing reference");
       expect(result.stdout).toBe(
         `pull request #${plan.pr} does not close plan #${plan.number}; nothing to reopen\n`,
@@ -249,7 +257,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen leaves a retired plan untouched when the merged pull request does not close it",
-    () => {
+    async () => {
       const context = planCliContext();
       // The shape of probe issue #94: retired, unlabelled, owned by the viewer, and not closed by #95.
       const plan = context.partialMerge("retired probe", {
@@ -261,7 +269,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         entry.stateReason = "NOT_PLANNED";
         entry.labels = [];
       });
-      const result = reopen(context, plan);
+      const result = await reopen(context, plan);
       expectSuccess(result, "reopen a retired plan");
       expect(result.stdout).toBe(
         `pull request #${plan.pr} does not close plan #${plan.number}; nothing to reopen\n`,
@@ -283,7 +291,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
     () => {
       const context = planCliContext();
       const plan = context.partialMerge("unmerged pull request", { merged: false });
-      refuse(reopen(context, plan), `pull request #${plan.pr} is not merged`);
+      refuse(reopenCli(context, plan), `pull request #${plan.pr} is not merged`);
       expect(stored(context, plan.number)).toStrictEqual(ONGOING);
       expect(context.writes()).toStrictEqual([]);
     },
@@ -315,13 +323,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
   >) {
     it(
       `reopen answers an unmerged pull request read with ${name} from that read alone and writes nothing`,
-      () => {
+      async () => {
         const context = planCliContext();
         const plan = context.partialMerge(`unmerged pull request with ${name}`, { merged: false });
         context.updateState((state) => {
           state.graphqlMissingData = { on: "page", data: unmergedRead(plan, replaced(plan)) };
         });
-        refuse(reopen(context, plan), message(plan));
+        refuse(await reopen(context, plan), message(plan));
         const state = context.loadState();
         expect(state.graphqlMissingData, "the pull request read got the response").toBeUndefined();
         expect(
@@ -338,12 +346,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses a v5 plan before any wait or write, and names child plans",
-    () => {
+    async () => {
       const context = planCliContext();
       // A v5 plan lands each pull request through a child plan, so a partial pull request that closed it is refused.
       const plan = context.partialMerge("v5 partial pull request", { version: 5 });
       context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
-      refuse(reopen(context, plan), childPlanRefusal(plan.number));
+      refuse(await reopen(context, plan), childPlanRefusal(plan.number));
       expect(context.writes()).toStrictEqual([]);
       expect(context.waits()).toStrictEqual([]);
       expect(context.issue(plan.number).state, "the plan stays closed").toBe("CLOSED");
@@ -357,10 +365,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
   ] as const satisfies ReadonlyArray<readonly [string, PartialMergeOptions]>) {
     it(
       `reopen refuses a v5 plan with ${name} before it reads the pull request`,
-      () => {
+      async () => {
         const context = planCliContext();
         const plan = context.partialMerge(`v5 plan with ${name}`, { version: 5, ...options });
-        refuse(reopen(context, plan), childPlanRefusal(plan.number));
+        refuse(await reopen(context, plan), childPlanRefusal(plan.number));
         expect(
           context
             .loadState()
@@ -376,7 +384,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses a plan that another closer closed after the pull request merged",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("closed by another pull request");
       const other = {
@@ -393,7 +401,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         ...closedBy(other, "2026-08-21T00:00:06Z"),
       });
       refuse(
-        reopen(context, plan),
+        await reopen(context, plan),
         `plan #${plan.number} was closed by ${other.url} after pull request #${plan.pr} merged; reopen it by hand only if that close was a mistake`,
       );
       expect(stored(context, plan.number)).toStrictEqual({
@@ -417,7 +425,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         ...closedBy(plan.closer),
         stateReason: "REOPENED",
       });
-      refuse(reopen(context, plan), stuckRefusal(plan.number));
+      refuse(reopenCli(context, plan), stuckRefusal(plan.number));
       expect(stored(context, plan.number)).toStrictEqual({
         ...ONGOING,
         state: "CLOSED",
@@ -442,14 +450,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses when GitHub leaves the plan closed with reason REOPENED after the reopen",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("stuck after the reopen");
       context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
       context.updateState((state) => {
         state.reopenLeavesClosed = true;
       });
-      refuse(reopen(context, plan), stuckRefusal(plan.number));
+      refuse(await reopen(context, plan), stuckRefusal(plan.number));
       // The reopen request ran every field: the claim landed and only the state stuck. The comment, a second request,
       // is not posted, so no "Reopened:" comment claims work that cannot continue.
       expect(stored(context, plan.number)).toStrictEqual({
@@ -465,14 +473,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen names the comment to post when the comment request fails after the reopen landed",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("comment request fails");
       context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
       context.updateState((state) => {
         state.addCommentErrorOnce = "Something went wrong while executing your query.";
       });
-      const result = reopen(context, plan);
+      const result = await reopen(context, plan);
       refuse(
         result,
         `plan #${plan.number} is open again, but its reopen comment did not post (gh api graphql failed: gh: Something went wrong while executing your query.); post this comment as the plan owner: ${reopenComment(plan.pr)}`,
@@ -495,7 +503,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
   ] as const satisfies ReadonlyArray<readonly [string, StubChange]>) {
     it(
       `reopen names its rerun when another actor closes the plan ${name} right after the write`,
-      () => {
+      async () => {
         const context = planCliContext();
         const plan = context.partialMerge(`closed ${name} after the reopen`);
         context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
@@ -506,13 +514,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
             ...change,
           };
         });
-        const result = reopen(context, plan);
+        const result = await reopen(context, plan);
         refuse(result, closedAgainRefusal(plan.number));
         expect(result.stdout, "no reopened status is reported").toBe("");
         expect(context.writes().length).toBe(1);
         // The rerun reads the close by the other actor and leaves it to a hand decision.
         refuse(
-          reopen(context, plan),
+          await reopen(context, plan),
           `plan #${plan.number} was closed by an unknown closer after pull request #${plan.pr} merged; reopen it by hand only if that close was a mistake`,
         );
         expect(context.writes().length, "the rerun writes nothing").toBe(1);
@@ -526,15 +534,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen names its rerun, which reopens the plan, when the pull request closes it again right after the write",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("closed again by the pull request");
       context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
       context.updateState((state) => {
         state.afterMutationOnce = { issue: plan.number, ...closedBy(plan.closer, LATER_CLOSE) };
       });
-      refuse(reopen(context, plan), closedAgainRefusal(plan.number));
-      const result = reopen(context, plan);
+      refuse(await reopen(context, plan), closedAgainRefusal(plan.number));
+      const result = await reopen(context, plan);
       expectSuccess(result, "reopen after the new close");
       expect(result.stdout).toBe(`plan #${plan.number} reopened: ongoing\n`);
       // The first attempt refused before its comment, so only the rerun's comment is posted.
@@ -551,7 +559,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses with the stuck state when GitHub answers the reopen with an error",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("reopen answered with an error");
       // Another reopen races GitHub's close after the helper's last read, so the issue is stuck at the write.
@@ -559,7 +567,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       context.updateState((state) => {
         state.beforeMutationOnce = { issue: plan.number, stateReason: "REOPENED" };
       });
-      refuse(reopen(context, plan), stuckRefusal(plan.number));
+      refuse(await reopen(context, plan), stuckRefusal(plan.number));
       const { state, stateReason } = context.issue(plan.number);
       expect([state, stateReason]).toStrictEqual(["CLOSED", "REOPENED"]);
       expect(context.writes().length, "the helper does not retry the reopen").toBe(1);
@@ -569,7 +577,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses before any write when the plan changed after the settle read",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("reclosed as not planned before the reopen");
       // A close as not planned lands after the settle read and before the read right before the reopen.
@@ -578,7 +586,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         { afterReads: 0, ...closedBy(plan.closer) },
         { afterReads: 3, stateReason: "NOT_PLANNED" },
       );
-      refuse(reopen(context, plan), "plan issue changed remotely; re-read and retry");
+      refuse(await reopen(context, plan), "plan issue changed remotely; re-read and retry");
       expect(context.issue(plan.number).state).toBe("CLOSED");
       expect(context.writes(), "no reopen and no comment").toStrictEqual([]);
     },
@@ -587,7 +595,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen posts no comment when its claim did not land",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("claim dropped by the reopen write");
       context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
@@ -595,7 +603,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         state.mutationDropsAssigneesOnce = true;
       });
       refuse(
-        reopen(context, plan),
+        await reopen(context, plan),
         `plan #${plan.number} reopened, but its claim did not land; no comment was posted; run status ${plan.number} ongoing to set the phase label plan:ongoing and the claim, then post this comment as the plan owner: ${reopenComment(plan.pr)}`,
       );
       expect(stored(context, plan.number)).toStrictEqual({
@@ -608,7 +616,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen advises status blocked with a reason when a blocked plan's claim did not land",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("blocked plan, claim dropped");
       context.updateIssue(plan.number, (entry) => {
@@ -619,7 +627,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         state.mutationDropsAssigneesOnce = true;
       });
       refuse(
-        reopen(context, plan),
+        await reopen(context, plan),
         `plan #${plan.number} reopened, but its claim did not land; no comment was posted; run status ${plan.number} blocked --reason <reason> to set the phase label plan:blocked and the claim, then post this comment as the plan owner: ${reopenComment(plan.pr)}`,
       );
     },
@@ -628,7 +636,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen names a foreign owner that appears after the reopen write and posts no comment",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("foreign owner after the reopen");
       context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
@@ -636,7 +644,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         state.afterMutationOnce = { issue: plan.number, assignees: ["plan-agent", "other-agent"] };
       });
       refuse(
-        reopen(context, plan),
+        await reopen(context, plan),
         `plan #${plan.number} reopened, but it reads phase labels plan:ongoing and owners plan-agent, other-agent; no comment was posted; settle the ownership with other-agent by hand, then post this comment as the plan owner: ${reopenComment(plan.pr)}`,
       );
       expect(context.writes().length, "the reopen only").toBe(1);
@@ -646,7 +654,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen prints the open status and writes nothing for a plan reopened after the pull request closed it",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("already reopened");
       context.schedule(plan.number, {
@@ -655,7 +663,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         state: "OPEN",
         stateReason: "REOPENED",
       });
-      const result = reopen(context, plan);
+      const result = await reopen(context, plan);
       expectSuccess(result, "reopen an open plan");
       expect(result.stdout).toBe(`plan #${plan.number} is open: ongoing\n`);
       expect(result.stderr).toBe("");
@@ -667,7 +675,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen prints the open status and writes nothing when someone reopens the plan during the settle wait",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("reopened during the settle wait");
       context.schedule(
@@ -675,7 +683,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         { afterReads: 0, ...closedBy(plan.closer) },
         { afterReads: 2, state: "OPEN", stateReason: "REOPENED" },
       );
-      const result = reopen(context, plan);
+      const result = await reopen(context, plan);
       expectSuccess(result, "reopen a plan reopened meanwhile");
       expect(result.stdout).toBe(`plan #${plan.number} is open: ongoing\n`);
       expect(result.stderr).toBe("");
@@ -688,7 +696,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses a plan whose latest close changes during the settle wait",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("closed again during the settle wait");
       // A later close by the same pull request replaces the latest close, so only the time of the close differs.
@@ -698,7 +706,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         { afterReads: 0, ...closedBy(plan.closer) },
         { afterReads: 2, ...closedBy(plan.closer, laterClose) },
       );
-      refuse(reopen(context, plan), settleRefusal(plan.number));
+      refuse(await reopen(context, plan), settleRefusal(plan.number));
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
       expect(stored(context, plan.number)).toStrictEqual({
         ...ONGOING,
@@ -713,7 +721,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses a plan that someone closes as not planned during the settle wait",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("not planned during the settle wait");
       // The latest close stays the same. A closed plan takes its status from the close reason, so the plan reads
@@ -723,7 +731,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         { afterReads: 0, ...closedBy(plan.closer) },
         { afterReads: 2, stateReason: "NOT_PLANNED" },
       );
-      refuse(reopen(context, plan), settleRefusal(plan.number));
+      refuse(await reopen(context, plan), settleRefusal(plan.number));
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
       expect(stored(context, plan.number)).toStrictEqual({
         ...ONGOING,
@@ -737,7 +745,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses after 34 reads when GitHub never closes the plan for the merged pull request",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("never closed");
       // The latest close is older than this merge: a commit that an earlier partial pull request merged, and that
@@ -769,7 +777,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         ];
       });
       refuse(
-        reopen(context, plan),
+        await reopen(context, plan),
         `GitHub has not closed plan #${plan.number} for pull request #${plan.pr} yet; run reopen again once it has`,
       );
       expect(context.issue(plan.number).graphqlReads).toBe(35);
@@ -788,7 +796,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses after 34 reads when another closer closed the plan before the pull request merged",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("closed before the merge");
       const earlier = {
@@ -806,7 +814,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         ...closedBy(earlier, "2026-08-20T22:00:02Z"),
       });
       refuse(
-        reopen(context, plan),
+        await reopen(context, plan),
         `plan #${plan.number} was closed by ${earlier.url} before pull request #${plan.pr} merged; reopen it by hand only if that close was a mistake`,
       );
       expect(context.issue(plan.number).graphqlReads).toBe(35);
@@ -828,7 +836,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses a plan that another login claims during the settle wait",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("claimed during the settle wait");
       context.schedule(
@@ -836,7 +844,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         { afterReads: 0, ...closedBy(plan.closer) },
         { afterReads: 2, assignees: ["other-agent"] },
       );
-      refuse(reopen(context, plan), `plan #${plan.number} is owned by other-agent`);
+      refuse(await reopen(context, plan), `plan #${plan.number} is owned by other-agent`);
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
       expect(stored(context, plan.number)).toStrictEqual({
         ...ONGOING,
@@ -851,7 +859,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses an assigned viewer without a login in its pre-write response",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("viewer login missing from guarded read", {
         assignees: ["plan-agent"],
@@ -874,7 +882,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
           },
         ];
       });
-      refuse(reopen(context, plan), `plan #${plan.number} is owned by undefined`);
+      refuse(await reopen(context, plan), `plan #${plan.number} is owned by undefined`);
       expect(context.issue(plan.number).state).toBe("CLOSED");
       expect(context.writes()).toStrictEqual([]);
     },
@@ -883,7 +891,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses a plan that another login claims after the settle-wait read, right before the write",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("claimed before the write");
       // The claim lands after the read that follows the settle wait, so only the pre-write read can see it.
@@ -892,7 +900,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         { afterReads: 0, ...closedBy(plan.closer) },
         { afterReads: 3, assignees: ["other-agent"] },
       );
-      refuse(reopen(context, plan), `plan #${plan.number} is owned by other-agent`);
+      refuse(await reopen(context, plan), `plan #${plan.number} is owned by other-agent`);
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
       expect(stored(context, plan.number)).toStrictEqual({
         ...ONGOING,
@@ -923,7 +931,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
   >) {
     it(
       `reopen refuses ${name} that lands after its settle read and writes nothing`,
-      () => {
+      async () => {
         const context = planCliContext();
         const plan = context.partialMerge(`${name} after the settle read`);
         context.schedule(
@@ -931,7 +939,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
           { afterReads: 0, ...closedBy(plan.closer) },
           { afterReads: 3, ...change(plan) },
         );
-        refuse(reopen(context, plan), message(plan.number));
+        refuse(await reopen(context, plan), message(plan.number));
         expect(context.issue(plan.number).state).toBe("CLOSED");
         expect(context.writes()).toStrictEqual([]);
       },
@@ -941,7 +949,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses a foreign owner that only its last read before the write shows",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("claimed after the settle read");
       context.schedule(
@@ -949,7 +957,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         { afterReads: 0, ...closedBy(plan.closer) },
         { afterReads: 3, assignees: ["other-agent"] },
       );
-      refuse(reopen(context, plan), `plan #${plan.number} is owned by other-agent`);
+      refuse(await reopen(context, plan), `plan #${plan.number} is owned by other-agent`);
       expect(stored(context, plan.number)).toStrictEqual({
         ...ONGOING,
         state: "CLOSED",
@@ -963,7 +971,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen admits an unassigned plan claimed by the acting login before its single-read pre-write check",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge(
         "acting login claims before the single-read pre-write check",
@@ -973,7 +981,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         { afterReads: 0, ...closedBy(plan.closer) },
         { afterReads: 3, assignees: ["plan-agent"] },
       );
-      const result = reopen(context, plan);
+      const result = await reopen(context, plan);
       expectSuccess(result, "reopen with acting login claim");
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
       expect(stored(context, plan.number)).toStrictEqual({
@@ -988,7 +996,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen reports a failed first request with the state that the plan reads after it",
-    () => {
+    async () => {
       // The request fails before any field runs, so the plan reads closed and the rerun is the next step.
       const failed = planCliContext();
       const closed = failed.partialMerge("reopen request fails before its fields");
@@ -997,7 +1005,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         state.issueEditError = "write request unavailable";
       });
       refuse(
-        reopen(failed, closed),
+        await reopen(failed, closed),
         `the reopen request of plan #${closed.number} failed (gh api graphql failed: write request unavailable); it reads closed with phase labels plan:ongoing and owners none; no comment was posted; run reopen again`,
       );
       expect(stored(failed, closed.number)).toStrictEqual({
@@ -1014,7 +1022,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         state.graphqlError = { on: "mutation", message: "Something went wrong." };
       });
       refuse(
-        reopen(landed, open),
+        await reopen(landed, open),
         `plan #${open.number} reopened, but its request failed (gh api graphql returned errors: Something went wrong.); it reads open with phase labels plan:ongoing and owners plan-agent; no comment was posted; post this comment as the plan owner: ${reopenComment(open.pr)}`,
       );
       expect(stored(landed, open.number)).toStrictEqual({
@@ -1029,7 +1037,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen counts a comment request that fails after the comment posted as posted",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("comment posted, then its request fails");
       context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
@@ -1038,7 +1046,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         state.clock = 20_000;
         state.addCommentErrorAfterPostOnce = "Something went wrong while executing your query.";
       });
-      const result = reopen(context, plan);
+      const result = await reopen(context, plan);
       expectSuccess(result, "reopen with a comment that posted before its request failed");
       expect(result.stdout).toBe(`plan #${plan.number} reopened: ongoing\n`);
       expect(stored(context, plan.number)).toStrictEqual({
@@ -1053,7 +1061,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen names the plan label repair when the plan loses its base label right after the reopen write",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("base label goes after the reopen");
       context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
@@ -1061,7 +1069,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         state.afterMutationOnce = { issue: plan.number, labels: ["plan:ongoing"] };
       });
       refuse(
-        reopen(context, plan),
+        await reopen(context, plan),
         `plan #${plan.number} reopened, but it reads phase labels plan:ongoing and owners plan-agent; no comment was posted; add the plan label with \`gh issue edit ${plan.number} --add-label plan\`, then post this comment as the plan owner: ${reopenComment(plan.pr)}`,
       );
       expect(context.writes().length, "the reopen only").toBe(1);
@@ -1071,7 +1079,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses a closed plan without the plan label, names the label repair, and writes nothing",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("closed without the base label");
       context.updateIssue(plan.number, (entry) => {
@@ -1079,7 +1087,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       });
       context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
       refuse(
-        reopen(context, plan),
+        await reopen(context, plan),
         `plan #${plan.number} lacks the plan label; add it with \`gh issue edit ${plan.number} --add-label plan\``,
       );
       expect(stored(context, plan.number)).toStrictEqual({
@@ -1155,7 +1163,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
     readonly [string, ReadonlyArray<string>, number, StubChange, (number: number) => string, number]
   >)(
     "reopen refuses before mutating on %s",
-    (label, initialLabels, afterOffset, change, expectedMessage, expectedReads) => {
+    async (label, initialLabels, afterOffset, change, expectedMessage, expectedReads) => {
       const context = planCliContext();
       const plan = context.partialMerge(`reopen pagination guard: ${label}`, {
         assignees: ["plan-agent"],
@@ -1169,7 +1177,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         { afterReads: baseReads, ...closedBy(plan.closer) },
         { afterReads: baseReads + afterOffset, ...change },
       );
-      refuse(reopen(context, plan), expectedMessage(plan.number));
+      refuse(await reopen(context, plan), expectedMessage(plan.number));
       expect(context.issue(plan.number).state, label).toBe("CLOSED");
       expect(context.writes(), label).toStrictEqual([]);
       expect(context.issue(plan.number).pendingChanges ?? [], label).toStrictEqual([]);
@@ -1184,7 +1192,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen succeeds cleanly on an unchanged 101-label plan without gh issue view",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("unchanged 101-label reopen", {
         assignees: ["plan-agent"],
@@ -1193,7 +1201,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         entry.labels = ["plan", ...EXTRA_LABELS, "plan:ongoing"];
       });
       context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
-      const result = reopen(context, plan);
+      const result = await reopen(context, plan);
       expectSuccess(result, "reopen unchanged 101-label plan");
       expect(result.stdout).toBe(`plan #${plan.number} reopened: ongoing\n`);
       expect(stored(context, plan.number)).toStrictEqual({
@@ -1212,7 +1220,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses when the closing commit loses its qualifying associatedPullRequests entry immediately before the final read",
-    () => {
+    async () => {
       const singlePage = planCliContext();
       const singlePlan = singlePage.partialMerge(
         "commit closer drops qualifying PR before single-page final read",
@@ -1240,7 +1248,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         afterReads: 0,
         ...closedBy({ __typename: "Commit", oid: singleOid }),
       });
-      refuse(reopen(singlePage, singlePlan), settleRefusal(singlePlan.number));
+      refuse(await reopen(singlePage, singlePlan), settleRefusal(singlePlan.number));
       expect(singlePage.issue(singlePlan.number).state).toBe("CLOSED");
       expect(singlePage.writes()).toStrictEqual([]);
       expect(singlePage.loadState().recorded).toStrictEqual([]);
@@ -1294,7 +1302,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         afterReads: 0,
         ...closedBy({ __typename: "Commit", oid: multiOid }),
       });
-      refuse(reopen(multiPage, multiPlan), "plan issue changed remotely; re-read and retry");
+      refuse(await reopen(multiPage, multiPlan), "plan issue changed remotely; re-read and retry");
       expect(multiPage.issue(multiPlan.number).state).toBe("CLOSED");
       expect(multiPage.writes()).toStrictEqual([]);
       expect(multiPage.loadState().recorded).toStrictEqual([]);
@@ -1356,7 +1364,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
     readonly [string, ReadonlyArray<string>, number, (body: string) => StubChange, number]
   >)(
     "reopen on 101-associated-PR closing commit refuses before mutating on %s",
-    (label, initialLabels, afterOffset, makeChange, expectedReads) => {
+    async (label, initialLabels, afterOffset, makeChange, expectedReads) => {
       const context = planCliContext();
       const plan = context.partialMerge(`101-PR commit closer: ${label}`, {
         assignees: ["plan-agent"],
@@ -1379,7 +1387,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         { afterReads: baseReads, ...closedBy({ __typename: "Commit", oid }) },
         { afterReads: baseReads + afterOffset, ...makeChange(context.issue(plan.number).body) },
       );
-      refuse(reopen(context, plan), "plan issue changed remotely; re-read and retry");
+      refuse(await reopen(context, plan), "plan issue changed remotely; re-read and retry");
       expect(context.issue(plan.number).state, label).toBe("CLOSED");
       expect(context.writes(), label).toStrictEqual([]);
       expect(context.issue(plan.number).pendingChanges ?? [], label).toStrictEqual([]);
@@ -1400,7 +1408,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen succeeds on an unchanged 101-associated-PR closing commit with final parent read strictly last before reopenIssue",
-    () => {
+    async () => {
       for (const [name, initialLabels] of [
         ["single-page labels", ["plan", "plan:ongoing"]],
         ["101 labels", ["plan", ...EXTRA_LABELS, "plan:ongoing"]],
@@ -1425,7 +1433,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
           afterReads: 0,
           ...closedBy({ __typename: "Commit", oid }),
         });
-        const result = reopen(context, plan);
+        const result = await reopen(context, plan);
         expectSuccess(result, `reopen unchanged 101-PR commit (${name})`);
         expect(result.stdout, name).toBe(`plan #${plan.number} reopened: ongoing\n`);
         const calls = context.loadState().calls;
@@ -1451,7 +1459,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses when page 2 of 101+ associatedPullRequests changes before the final read and writes nothing",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = context.partialMerge("101-PR commit drops page-2 qualifying PR", {
         assignees: ["plan-agent"],
@@ -1489,7 +1497,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         afterReads: 0,
         ...closedBy({ __typename: "Commit", oid }),
       });
-      refuse(reopen(context, plan), settleRefusal(plan.number));
+      refuse(await reopen(context, plan), settleRefusal(plan.number));
       expect(context.issue(plan.number).state).toBe("CLOSED");
       expect(context.writes()).toStrictEqual([]);
       expect(context.loadState().recorded).toStrictEqual([]);
@@ -1499,7 +1507,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it(
     "reopen refuses a distinct ClosedEvent.id with identical createdAt and closer and writes nothing",
-    () => {
+    async () => {
       for (const [name, afterReads] of [
         ["during the settle wait", 2],
         ["immediately before the pre-write read", 3],
@@ -1513,7 +1521,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
           { afterReads: 0, ...closedBy(plan.closer) },
           { afterReads, ...closedBy(plan.closer) },
         );
-        refuse(reopen(context, plan), settleRefusal(plan.number));
+        refuse(await reopen(context, plan), settleRefusal(plan.number));
         expect(context.issue(plan.number).state, name).toBe("CLOSED");
         expect(context.writes(), name).toStrictEqual([]);
       }
@@ -1527,7 +1535,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
     "before the final pre-write read on a 101-associated-PR commit",
   ] as const)(
     "reopen succeeds cleanly when unrelated commit PR metadata changes %s",
-    (timing) => {
+    async (timing) => {
       const context = planCliContext();
       const plan = context.partialMerge(`unrelated commit PR metadata ${timing}`, {
         assignees: ["plan-agent"],
@@ -1638,7 +1646,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         afterReads: 0,
         ...closedBy({ __typename: "Commit", oid }),
       });
-      const result = reopen(context, plan);
+      const result = await reopen(context, plan);
       expectSuccess(result, `reopen unrelated PR metadata (${timing})`);
       expect(result.stdout, timing).toBe(`plan #${plan.number} reopened: ongoing\n`);
       expect(stored(context, plan.number), timing).toStrictEqual({
@@ -1718,7 +1726,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
     ],
   ] as const)(
     "reopen refuses before mutating on %s",
-    (label, paginatedLabels, paginatedPrs, mode, expectedMessage) => {
+    async (label, paginatedLabels, paginatedPrs, mode, expectedMessage) => {
       const context = planCliContext();
       const plan = context.partialMerge(`inconsistent association evidence: ${label}`, {
         assignees: ["plan-agent"],
@@ -1831,7 +1839,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         afterReads: 0,
         ...closedBy({ __typename: "Commit", oid }),
       });
-      refuse(reopen(context, plan), expectedMessage);
+      refuse(await reopen(context, plan), expectedMessage);
       expect(context.issue(plan.number).state, label).toBe("CLOSED");
       expect(context.writes(), label).toStrictEqual([]);
       expect(context.loadState().recorded, label).toStrictEqual([]);
@@ -1994,7 +2002,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
     ],
   ] as const)(
     "reopen refuses before mutating when qualifying metadata changes: %s",
-    (label, closerKind, stage, fieldName, paginatedLabels) => {
+    async (label, closerKind, stage, fieldName, paginatedLabels) => {
       const preWriteClosureFields =
         closerKind === "commit" ? CLOSED_EVENT_COMMIT_FIELDS : CLOSED_EVENT_IDENTITY_FIELDS;
       const context = planCliContext();
@@ -2102,7 +2110,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
             : stage === "settle" && (fieldName === "repository" || fieldName === "association")
               ? `plan #${plan.number} was closed by ${closerKind === "commit" ? `commit ${oid}` : String(basePr["url"])} after pull request #${plan.pr} merged; reopen it by hand only if that close was a mistake`
               : settleRefusal(plan.number);
-      refuse(reopen(context, plan), expectedMessage);
+      refuse(await reopen(context, plan), expectedMessage);
       expect(context.issue(plan.number).state, label).toBe("CLOSED");
       expect(context.writes(), label).toStrictEqual([]);
       expect(context.loadState().recorded, label).toStrictEqual([]);
@@ -2127,7 +2135,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
 
   it.each(["within pass 1", "across pass 1 and pass 2"] as const)(
     "reopen retires a superseded hydrated cursor observation when qualifying PR appears on page 1 with unchanged cursor then disappears %s",
-    (mode) => {
+    async (mode) => {
       const context = planCliContext();
       const plan = context.partialMerge(`superseded cursor observation ${mode}`, {
         assignees: ["plan-agent"],
@@ -2198,7 +2206,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         afterReads: 0,
         ...closedBy({ __typename: "Commit", oid }),
       });
-      refuse(reopen(context, plan), "plan issue changed remotely; re-read and retry");
+      refuse(await reopen(context, plan), "plan issue changed remotely; re-read and retry");
       expect(context.issue(plan.number).state, mode).toBe("CLOSED");
       expect(context.writes(), mode).toStrictEqual([]);
       expect(context.loadState().recorded, mode).toStrictEqual([]);

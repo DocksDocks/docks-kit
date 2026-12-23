@@ -95,7 +95,7 @@ const LIMIT_CASES: ReadonlyArray<{
   {
     command: "edit",
     prepare: (context, size) => {
-      const plan = context.createPlan(`edit ${size}`);
+      const plan = context.stubPlan(body(), `edit ${size}`, { labels: ["plan", "plan:drafting"] });
       const file = context.exported(plan);
       writeFileSync(file, paddedBody(readFileSync(file, "utf8"), size));
       return {
@@ -107,7 +107,9 @@ const LIMIT_CASES: ReadonlyArray<{
   {
     command: "status",
     prepare: (context, size) => {
-      const plan = context.createPlan(`status ${size}`, paddedBody(body(), size));
+      const plan = context.stubPlan(paddedBody(body(), size), `status ${size}`, {
+        labels: ["plan", "plan:drafting"],
+      });
       return {
         run: () => context.run("status", String(plan), "ongoing"),
         written: () => context.issue(plan).body,
@@ -117,8 +119,7 @@ const LIMIT_CASES: ReadonlyArray<{
   {
     command: "step",
     prepare: (context, size) => {
-      const plan = context.createPlan(`step ${size}`);
-      expectSuccess(context.run("status", String(plan), "ongoing"), "status ongoing");
+      const plan = context.stubPlan(body(), `step ${size}`, { labels: ["plan", "plan:ongoing"] });
       // `planned` becomes `in-flight`: the step adds two code points.
       context.updateIssue(plan, (entry) => {
         entry.body = paddedBody(entry.body, size - 2);
@@ -206,7 +207,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan budgets", () => {
     "edit and show advise a split for each budget that the edited plan passes",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("growing plan", bodyWithSteps(20));
+      const plan = context.stubPlan(bodyWithSteps(20), "growing plan", {
+        labels: ["plan", "plan:drafting"],
+      });
       addComments(context, plan, 61);
       const base = Buffer.byteLength(context.issue(plan).body.replace("Not run.", ""), "utf8");
       const edited = context.edit(plan, (text) =>
@@ -233,13 +236,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan budgets", () => {
   // started v5 plan; the removed-path case starts from a row that holds the second path, so its edit removes one.
   const row =
     "| 1 | fix_parser | Fix parser | src/parser.mjs | - | local | in-flight | Records round-trip |";
-  const startedPlan = (context: PlanCliContext, text: string = body("in-flight")): number => {
-    const plan = context.createPlan("started v5 plan", text);
-    context.updateIssue(plan, (entry) => {
-      entry.labels = ["plan", "plan:ongoing"];
-    });
-    return plan;
-  };
+  const startedPlan = (context: PlanCliContext, text: string = body("in-flight")): number =>
+    context.stubPlan(text, "started v5 plan", { labels: ["plan", "plan:ongoing"] });
   const twoPaths = (status: string): string =>
     body(status).replace("| src/parser.mjs |", "| src/parser.mjs, src/lexer.mjs |");
   // Each edit from `start` or the default body; a comma inside backticks belongs to its path, so a space after it names
@@ -310,11 +308,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan budgets", () => {
         );
       const started = startedPlan(context);
       expect(scopeAdvice(context.edit(started, addRow))).toStrictEqual([SCOPE(started)]);
-      const unstarted = context.createPlan("unstarted v5 plan");
+      const unstarted = context.stubPlan(body(), "unstarted v5 plan", {
+        labels: ["plan", "plan:drafting"],
+      });
       expect(scopeAdvice(context.edit(unstarted, addRow))).toStrictEqual([]);
-      const legacy = context.createPlan("started v4 plan", body("in-flight", 4));
-      context.updateIssue(legacy, (entry) => {
-        entry.labels = ["plan", "plan:ongoing"];
+      const legacy = context.stubPlan(body("in-flight", 4), "started v4 plan", {
+        labels: ["plan", "plan:ongoing"],
       });
       expect(scopeAdvice(context.edit(legacy, addRow))).toStrictEqual([]);
     },

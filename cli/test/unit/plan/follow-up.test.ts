@@ -282,6 +282,9 @@ function failingHashObjectPath(context: PlanCliContext): string {
   return `${folder}${delimiter}${context.env["PATH"] ?? ""}`;
 }
 
+const stubbedPlan = (context: PlanCliContext, title: string): number =>
+  context.stubPlan(body(), title, { labels: ["plan", "plan:drafting"] });
+
 const rocketsOf = (context: PlanCliContext, number: number, pending: string) =>
   reactions(context, number, pending).map((entry) => [entry.login, entry.content]);
 
@@ -290,7 +293,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "files a plan pass",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("reviewed plan");
+      const plan = stubbedPlan(context, "reviewed plan");
       const blob = exportedBlob(context, plan);
       const pending = filed(context, plan, { phase: "plan", blob });
       const planResult = followUp(context, plan, { pending, blob });
@@ -310,7 +313,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "files a plan pass when git hash-object succeeds with a warning on stderr",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("reviewed plan");
+      const plan = stubbedPlan(context, "reviewed plan");
       const blob = exportedBlob(context, plan);
       const warningGit = warningGitPath(context);
       const result = followUp(context, plan, {
@@ -337,7 +340,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "%s",
     (_title, round, head) => {
       const context = planCliContext();
-      const plan = context.createPlan("reviewed code");
+      const plan = stubbedPlan(context, "reviewed code");
       comment(context, plan, codeRound(round));
       const codeResult = followUp(context, plan, {
         pending: comment(context, plan, codePending(round, head)),
@@ -361,7 +364,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses a plan pass before round 3 and a malformed round",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("early plan");
+      const plan = stubbedPlan(context, "early plan");
       const blob = exportedBlob(context, plan);
       const early = comment(context, plan, planPending(2));
       // Each row: the phase, the --round value, and the exact refusal. A plan filing needs round 3 or later; a code
@@ -392,7 +395,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     () => {
       // The header takes only Code pass item 4, while the tail scan refuses a Landing line of any item.
       const context = planCliContext();
-      const plan = context.createPlan("item 1 plan");
+      const plan = stubbedPlan(context, "item 1 plan");
       const itemOne = `Landing: Code pass item 1, reviewed head ${HEAD}`;
       const cases: ReadonlyArray<readonly [string, string]> = [
         [
@@ -417,7 +420,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "uses one token on the named host",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("pinned plan");
+      const plan = stubbedPlan(context, "pinned plan");
       const pending = filed(context, plan, { phase: "code" });
       context.updateState((state) => {
         state.authToken = "gho_resolved_once";
@@ -463,7 +466,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses another or a second owner",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("handed-off plan");
+      const plan = stubbedPlan(context, "handed-off plan");
       const pending = comment(context, plan, codePending());
       const filing = { pending, phase: "code", blob: "-" };
       context.updateIssue(plan, (entry) => {
@@ -498,7 +501,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses a foreign, edited, or plain comment",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("pending plan");
+      const plan = stubbedPlan(context, "pending plan");
       const code = (pending: string): Filing => ({ pending, phase: "code", blob: "-" });
       const foreign = comment(context, plan, codePending(), "other-agent");
       refuse(
@@ -532,7 +535,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses another phase or round",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("phase plan");
+      const plan = stubbedPlan(context, "phase plan");
       const blob = exportedBlob(context, plan);
       const planResponse = comment(context, plan, planPending());
       const codeResponse = comment(context, plan, codePending());
@@ -569,7 +572,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "requires the pending header and no other pass or pending line",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("header plan");
+      const plan = stubbedPlan(context, "header plan");
       const blob = exportedBlob(context, plan);
       const heading = "#### Manager response to round 3";
       const pass = "Plan pass: item 3, round 3";
@@ -638,7 +641,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses a comment or body changed before the final read",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("final read plan");
+      const plan = stubbedPlan(context, "final read plan");
       const pending = filed(context, plan, { phase: "code" });
       const filing = { pending, phase: "code", blob: "-" };
       const nextRead = (): number => (context.issue(plan).graphqlReads ?? 0) + 1;
@@ -689,7 +692,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses a non-plan issue and a changed body",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("edited plan");
+      const plan = stubbedPlan(context, "edited plan");
       const blob = exportedBlob(context, plan);
       const pending = filed(context, plan, { phase: "plan", blob });
       context.updateIssue(plan, (entry) => {
@@ -718,7 +721,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses a change on a later page",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("long plan");
+      const plan = stubbedPlan(context, "long plan");
       const blob = exportedBlob(context, plan);
       fill(context, plan, 120);
       const pending = filed(context, plan, { phase: "plan", blob });
@@ -749,7 +752,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses another repository or URL and a failed token",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("moved plan");
+      const plan = stubbedPlan(context, "moved plan");
       const pending = comment(context, plan, codePending());
       const filing = { pending, phase: "code", blob: "-" };
       context.updateState((state) => {
@@ -796,7 +799,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "exits 1 on a failed read and 3 on an unknown create",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("unreadable plan");
+      const plan = stubbedPlan(context, "unreadable plan");
       const filing = { pending: filed(context, plan, { phase: "code" }), phase: "code", blob: "-" };
       context.updateIssue(plan, (entry) => {
         entry.readError = "HTTP 502: Bad Gateway";
@@ -846,7 +849,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "exits 3 when the create prints no canonical issue URL: $label",
     ({ printed }) => {
       const context = planCliContext();
-      const plan = context.createPlan(`printed ${printed}`);
+      const plan = stubbedPlan(context, `printed ${printed}`);
       const filing = { pending: filed(context, plan, { phase: "code" }), phase: "code", blob: "-" };
       const before = issueCount(context);
       context.updateState((state) => {
@@ -865,7 +868,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "files one issue after an argument refusal and locks the pending comment",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("argument plan");
+      const plan = stubbedPlan(context, "argument plan");
       const pending = filed(context, plan, { phase: "code" });
       const filing = { pending, phase: "code", blob: "-" };
       for (const omitted of [{ omitBlob: true }, { omitLocked: true }]) {
@@ -890,7 +893,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "reuses the issue of an attempt with an unknown result and creates none",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("lost create plan");
+      const plan = stubbedPlan(context, "lost create plan");
       const filing = { pending: filed(context, plan, { phase: "code" }), phase: "code", blob: "-" };
       context.updateState((state) => {
         state.issueCreateLostOnce = "HTTP 504: Gateway Timeout";
@@ -933,7 +936,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "creates nothing when a receipt binds the pending comment",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("receipt plan");
+      const plan = stubbedPlan(context, "receipt plan");
       const pending = filed(context, plan, { phase: "code" });
       const url = "https://github.com/DocksDocks/fixture/issues/77";
       const receipt = comment(context, plan, `Follow-up issue: ${url}\nFor: ${pending}\n`);
@@ -951,7 +954,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses two issues that hold the marker of the pending comment and creates none",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("two marked plan");
+      const plan = stubbedPlan(context, "two marked plan");
       const pending = filed(context, plan, { phase: "code" });
       const first = addIssue(context, { title: "One", body: `${markerLine(plan, pending)}\n` });
       const second = addIssue(context, { title: "Two", body: `x\n${markerLine(plan, pending)}\n` });
@@ -970,7 +973,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "recovers an older pending comment in a new session, and a second recovery creates no duplicate",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("older plan");
+      const plan = stubbedPlan(context, "older plan");
       const pending = filed(context, plan, { phase: "code", lock: false });
       const filing = { pending, phase: "code", blob: "-" };
       const before = pendingComment(context, plan, pending);
@@ -1010,7 +1013,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "reuses only the marked issue created after the pending comment, not an older issue or a pull request",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("eligible issue plan");
+      const plan = stubbedPlan(context, "eligible issue plan");
       const pending = filed(context, plan, { phase: "code" });
       const marked = { title: "Marked", body: `${markerLine(plan, pending)}\n` };
       const older = Number(addIssue(context, marked).split("/").at(-1));
@@ -1035,7 +1038,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "reuses the issue that an older helper filed for an older pending comment",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("older helper plan");
+      const plan = stubbedPlan(context, "older helper plan");
       const pending = filed(context, plan, { phase: "code", lock: false });
       const url = addIssue(context, {
         title: `Follow-up review findings (#${plan}, code pass round 5)`,
@@ -1053,7 +1056,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "reuses the issue of an older plan-pass pending comment with its reviewed export blob",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("older plan pass");
+      const plan = stubbedPlan(context, "older plan pass");
       const blob = exportedBlob(context, plan);
       const pending = filed(context, plan, { phase: "plan", blob, lock: false });
       context.updateIssue(plan, (entry) => {
@@ -1093,7 +1096,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       ] as const;
       for (const row of cases) {
         const context = planCliContext();
-        const plan = context.createPlan(`held lock plan: ${row.label}`);
+        const plan = stubbedPlan(context, `held lock plan: ${row.label}`);
         const pending = filed(context, plan, { phase: "code" });
         const since = pendingComment(context, plan, pending).createdAt ?? "";
         const pendingAt = Date.parse(since);
@@ -1140,7 +1143,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "resolves or waits on an earlier plan filing after a body edit: $label",
     ({ held }) => {
       const context = planCliContext();
-      const plan = context.createPlan("edited filing plan");
+      const plan = stubbedPlan(context, "edited filing plan");
       const blob = exportedBlob(context, plan);
       const pending = filed(context, plan, { phase: "plan", blob });
       const receipt = held
@@ -1178,7 +1181,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       ] as const;
       for (const row of cases) {
         const context = planCliContext();
-        const plan = context.createPlan(`incomplete timeline plan: ${row.label}`);
+        const plan = stubbedPlan(context, `incomplete timeline plan: ${row.label}`);
         const pending = filed(context, plan, { phase: "code" });
         const review = String(context.issue(plan).comments?.at(-2)?.id);
         const receipt =
@@ -1222,7 +1225,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "reuses a plan-pass issue in a reuse-only run when git hash-object fails",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("hashless plan");
+      const plan = stubbedPlan(context, "hashless plan");
       const blob = exportedBlob(context, plan);
       const pending = filed(context, plan, { phase: "plan", blob });
       context.updateState((state) => {
@@ -1247,7 +1250,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses a confirmation when the time read of GitHub has no Date header",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("dateless plan");
+      const plan = stubbedPlan(context, "dateless plan");
       const pending = filed(context, plan, { phase: "code" });
       holdLock(context, plan, pending);
       context.updateState((state) => {
@@ -1270,7 +1273,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses a --confirmed-at that names no calendar time: $label",
     ({ held }) => {
       const context = planCliContext();
-      const plan = context.createPlan("calendar plan");
+      const plan = stubbedPlan(context, "calendar plan");
       const pending = filed(context, plan, { phase: "code" });
       if (held) holdLock(context, plan, pending);
       const before = reactions(context, plan, pending);
@@ -1316,7 +1319,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses a malformed or conflicting receipt and creates nothing: $label",
     ({ receipts, error }) => {
       const context = planCliContext();
-      const plan = context.createPlan("receipt check plan");
+      const plan = stubbedPlan(context, "receipt check plan");
       const pending = filed(context, plan, { phase: "code" });
       const ids = receipts(pending).map((text) => comment(context, plan, text));
       refuse(followUp(context, plan, { pending, phase: "code", blob: "-" }), error(pending, ids));
@@ -1330,7 +1333,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses when the lock reaction fails and files on the next run",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("reaction failure plan");
+      const plan = stubbedPlan(context, "reaction failure plan");
       const filing = { pending: filed(context, plan, { phase: "code" }), phase: "code", blob: "-" };
       context.updateState((state) => {
         state.reactionErrorOnce = "HTTP 502: Bad Gateway";
@@ -1366,7 +1369,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       ] as const;
       for (const row of cases) {
         const context = planCliContext();
-        const plan = context.createPlan(`removed lock plan: ${row.label}`);
+        const plan = stubbedPlan(context, `removed lock plan: ${row.label}`);
         const pending = filed(context, plan, { phase: "code" });
         const filing = { pending, phase: "code", blob: "-" };
         const since = pendingComment(context, plan, pending).createdAt ?? "";
@@ -1426,7 +1429,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       ];
       for (const { answered, reason } of cases) {
         const context = planCliContext();
-        const plan = context.createPlan(`reaction answer plan: ${JSON.stringify(answered)}`);
+        const plan = stubbedPlan(context, `reaction answer plan: ${JSON.stringify(answered)}`);
         const pending = filed(context, plan, { phase: "code" });
         context.updateState((state) => {
           state.reactionBodyOnce = answered;
@@ -1451,7 +1454,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "reuses the issue of a lost create when the rerun spells the repository in another case: $label",
     ({ first, rerun }) => {
       const context = planCliContext();
-      const plan = context.createPlan("repository case plan");
+      const plan = stubbedPlan(context, "repository case plan");
       const pending = filed(context, plan, { phase: "code" });
       context.updateState((state) => {
         state.issueCreateLostOnce = "HTTP 504: Gateway Timeout";
@@ -1487,7 +1490,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses a marked issue whose URL is not its canonical URL: $label",
     ({ url }) => {
       const context = planCliContext();
-      const plan = context.createPlan("issue url plan");
+      const plan = stubbedPlan(context, "issue url plan");
       const pending = filed(context, plan, { phase: "code" });
       const canonical = addIssue(context, {
         title: "Marked",
@@ -1510,7 +1513,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "lets one of two competing recoveries create and gives the other only the reuse line",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("competing plan");
+      const plan = stubbedPlan(context, "competing plan");
       const filing = { pending: filed(context, plan, { phase: "code" }), phase: "code", blob: "-" };
       const first = followUp(context, plan, filing);
       expectSuccess(first, "the recovery that gets the lock");
@@ -1534,7 +1537,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "reuses a marked issue created in the second of the pending comment",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("same second plan");
+      const plan = stubbedPlan(context, "same second plan");
       const pending = filed(context, plan, { phase: "code" });
       const at = pendingComment(context, plan, pending).createdAt ?? "";
       const url = addIssue(context, {
@@ -1557,21 +1560,21 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses a pending comment whose round is not the latest passing review or that no review precedes",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("stale round plan");
+      const plan = stubbedPlan(context, "stale round plan");
       const pending = filed(context, plan, { phase: "code" });
       comment(context, plan, codeRound(6));
       refuse(
         followUp(context, plan, { pending, phase: "code", blob: "-" }),
         "the latest code review is round 6, not round 5; no issue created",
       );
-      const other = context.createPlan("failed round plan");
+      const other = stubbedPlan(context, "failed round plan");
       comment(context, other, codeRound(5, "fixes-required"));
       const failed = comment(context, other, codePending());
       refuse(
         followUp(context, other, { pending: failed, phase: "code", blob: "-" }),
         "the code review of round 5 reads fixes-required, not pass; no issue created",
       );
-      const early = context.createPlan("early pending plan");
+      const early = stubbedPlan(context, "early pending plan");
       const before = comment(context, early, codePending());
       const filing = { pending: before, phase: "code", blob: "-" };
       refuse(
@@ -1620,7 +1623,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       ] as const;
       for (const row of cases) {
         const context = planCliContext();
-        const plan = context.createPlan(`list failure plan: ${row.label}`);
+        const plan = stubbedPlan(context, `list failure plan: ${row.label}`);
         const pending = filed(context, plan, { phase: "code" });
         const filing = { pending, phase: "code", blob: "-" };
         if (row.held) holdLock(context, plan, pending);
@@ -1660,7 +1663,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "refuses a directory or oversized --body-file before acquiring the lock",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("body-file bounds plan");
+      const plan = stubbedPlan(context, "body-file bounds plan");
       const pending = filed(context, plan, { phase: "code" });
       const dirPath = join(context.scratch, "body-dir");
       mkdirSync(dirPath);
@@ -1701,7 +1704,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     "resolves a non-UTF-8 --body-file path through argumentBytes",
     async () => {
       const context = planCliContext();
-      const plan = context.createPlan("raw body-file plan");
+      const plan = stubbedPlan(context, "raw body-file plan");
       const pending = filed(context, plan, { phase: "code" });
       const fakeProc = join(context.scratch, "fake-proc");
       mkdirSync(join(fakeProc, "self"), { recursive: true });
