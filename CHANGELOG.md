@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- The omp floor and verified pin move from 19.8.9 to 19.8.11. `docks-kit toolchain check` now reports an omp 19.8.9
+  install as `below-floor`. To upgrade, run `omp update`, or use the manager that owns the install.
+
 ## 2026-12-23 - docks-kit 0.43.2: review round guards, dispatch clarity, and React Strict Mode rule
 
 ### Fixed
