@@ -894,6 +894,55 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null, { all
   return missingProbe !== null ? { missing: missingProbe } : null;
 }
 
+function collectSkippedMissingTargets(call, name, realRoot) {
+  const source =
+    SEARCH_TOOLS.has(name) && Array.isArray(call.missingPaths)
+      ? call.missingPaths
+      : name === READ_TOOL && Array.isArray(call.unread)
+        ? call.unread
+        : [];
+  const exact = new Set();
+  const resolvedPaths = new Set();
+  for (const item of source) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    const norm = normalizeJudgeTargetInput(trimmed);
+    if (
+      !norm ||
+      /[,\s"']/.test(norm) ||
+      isDisallowedWindowsPath(norm) ||
+      /^(?:~(?:\/|$)|[a-z][a-z0-9+.-]*:\/\/|www\.)/i.test(norm)
+    ) {
+      continue;
+    }
+    const resolved = path.isAbsolute(norm) ? path.resolve(norm) : path.resolve(realRoot, norm);
+    if (!isInsideRoot(resolved, realRoot)) continue;
+    exact.add(trimmed);
+    exact.add(norm);
+    const reached = linkedPath(resolved);
+    if (reached !== null) resolvedPaths.add(reached);
+  }
+  return { exact, resolvedPaths };
+}
+
+function isSkippedMissingTarget(rawTarget, normalizedTarget, skipped, realRoot) {
+  if (skipped.exact.size === 0) return false;
+  if (skipped.exact.has(rawTarget.trim()) || skipped.exact.has(normalizedTarget)) return true;
+  if (
+    !normalizedTarget ||
+    isDisallowedWindowsPath(normalizedTarget) ||
+    /^(?:~(?:\/|$)|[a-z][a-z0-9+.-]*:\/\/|www\.)/i.test(normalizedTarget)
+  ) {
+    return false;
+  }
+  const resolved = path.isAbsolute(normalizedTarget)
+    ? path.resolve(normalizedTarget)
+    : path.resolve(realRoot, normalizedTarget);
+  if (!isInsideRoot(resolved, realRoot)) return false;
+  const reached = linkedPath(resolved);
+  return reached !== null && skipped.resolvedPaths.has(reached);
+}
+
 export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } = {}) {
   const realRoot = fs.existsSync(judgeViewDir) ? fs.realpathSync(judgeViewDir) : path.resolve(judgeViewDir);
   const urlCache = sessionFile ? headlessUrlCacheForSession(sessionFile) : null;
@@ -931,9 +980,13 @@ export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } =
       }
     }
     const failedCall = call.error === true && (call.resultFiles?.length ?? 0) === 0;
+    const skippedMissing = collectSkippedMissingTargets(call, name, realRoot);
     const rawPaths = expandToolPaths(call, realRoot);
     for (const rawTarget of rawPaths) {
-      const allowMissingInView = failedCall && !/[,\s"']/.test(normalizeJudgeTargetInput(rawTarget));
+      const normalizedTarget = normalizeJudgeTargetInput(rawTarget);
+      const allowMissingInView =
+        !/[,\s"']/.test(normalizedTarget) &&
+        (failedCall || isSkippedMissingTarget(rawTarget, normalizedTarget, skippedMissing, realRoot));
       const result = checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache, { allowMissingInView });
       if (result?.violation) outside.push(result.violation);
       else if (result?.missing) missing.push(result.missing);
@@ -1267,22 +1320,32 @@ function extractTextFromContent(content) {
 
 function enrichToolCallsWithPatterns(entries, baseToolCalls) {
   const rawCalls = [];
+  const resultsById = new Map();
   for (const entry of entries) {
-    if (entry.type !== 'message' || entry.message?.role !== 'assistant' || !Array.isArray(entry.message.content)) {
-      continue;
-    }
-    for (const part of entry.message.content) {
-      if (part?.type === 'toolCall') rawCalls.push(part);
+    if (entry.type !== 'message') continue;
+    const message = entry.message;
+    if (message?.role === 'assistant' && Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (part?.type === 'toolCall') rawCalls.push(part);
+      }
+    } else if (message?.role === 'toolResult' && typeof message.toolCallId === 'string') {
+      resultsById.set(message.toolCallId, message);
     }
   }
   return (baseToolCalls ?? []).map((call, index) => {
     const raw = rawCalls[index];
     const pattern = typeof raw?.arguments?.pattern === 'string' ? raw.arguments.pattern : null;
     const glob = typeof raw?.arguments?.glob === 'string' ? raw.arguments.glob : null;
+    const toolResult = typeof raw?.id === 'string' ? resultsById.get(raw.id) : undefined;
+    const missingPaths =
+      SEARCH_TOOLS.has(call?.name) && Array.isArray(toolResult?.details?.missingPaths)
+        ? toolResult.details.missingPaths.filter((item) => typeof item === 'string' && item.trim())
+        : [];
     return {
       ...call,
       ...(pattern !== null ? { pattern } : {}),
       ...(glob !== null ? { glob } : {}),
+      ...(missingPaths.length > 0 ? { missingPaths } : {}),
     };
   });
 }
