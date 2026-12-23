@@ -472,21 +472,35 @@ describe("on-demand CI", () => {
       }
       const dir = tempDir("ci-decision-cancel-");
       const logFile = join(dir, "started.log");
-      const countStarted = () =>
-        existsSync(logFile)
-          ? readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).length
-          : 0;
+      const maxWorkers = Math.max(1, Math.min(8, availableParallelism()));
       await expect(
         runDecisions(
-          'require("node:fs").appendFileSync(process.env.LOG_FILE, "x\\n"); setTimeout(() => {}, 5000);',
-          Array.from({ length: 16 }, () => ({ LOG_FILE: logFile })),
-          250,
+          'const log = (state) => require("node:fs").appendFileSync(process.env.LOG_FILE, `${state} ${process.pid}\\n`); log("start"); setTimeout(() => log("done"), process.env.HANG ? 10000 : 700);',
+          Array.from({ length: 24 }, (_, index) => ({
+            LOG_FILE: logFile,
+            HANG: index === 0 ? "1" : undefined,
+          })),
+          1000,
         ),
       ).rejects.toThrow(/SIGKILL/);
-      const startedAtReject = countStarted();
-      expect(startedAtReject).toBeLessThanOrEqual(8);
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      expect(countStarted()).toBe(startedAtReject);
+      const atReject = existsSync(logFile) ? readFileSync(logFile, "utf8") : "";
+      const lines = atReject
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const startedPids = lines
+        .filter((line) => line.startsWith("start "))
+        .map((line) => Number(line.slice("start ".length)));
+      expect(startedPids.length).toBeGreaterThan(0);
+      for (const pid of startedPids) {
+        expect(pid).toBeGreaterThan(0);
+        expect(() => process.kill(pid, 0)).toThrow();
+      }
+      const doneCount = lines.filter((line) => line.startsWith("done ")).length;
+      expect(doneCount).toBeLessThan(maxWorkers);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const afterWait = existsSync(logFile) ? readFileSync(logFile, "utf8") : "";
+      expect(afterWait).toBe(atReject);
     },
     SPAWN_TIMEOUT_MS,
   );
