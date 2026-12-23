@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type BunCall,
@@ -593,6 +594,7 @@ describe("check:sdk", () => {
     const lock = join(checkout, RUN_LOCK);
     let root = "";
     const slow = Promise.withResolvers<BunResult>();
+    const fastSettled: Array<Promise<BunResult>> = [];
     let checksStarted = 0;
     const allStarted = Promise.withResolvers<void>();
     const results: Array<boolean> = [];
@@ -606,15 +608,22 @@ describe("check:sdk", () => {
         }
         checksStarted += 1;
         if (checksStarted === 5) allStarted.resolve();
-        if (checksStarted === 1) return Promise.reject(new Stopped("SIGINT"));
+        if (checksStarted === 1) {
+          const stopped = Promise.reject<BunResult>(new Stopped("SIGINT"));
+          fastSettled.push(stopped);
+          return stopped;
+        }
         if (checksStarted === 5) return slow.promise;
-        return Promise.resolve(FAILED);
+        const failed = Promise.resolve(FAILED);
+        fastSettled.push(failed);
+        return failed;
       },
       undefined,
       results,
     );
     await allStarted.promise;
-    await new Promise((done) => setTimeout(done, 25));
+    await Promise.allSettled(fastSettled);
+    await nextTurn();
     expect(lstatSync(linked, { throwIfNoEntry: false })).not.toBeUndefined();
     expect(existsSync(root)).toBe(true);
     expect(existsSync(lock)).toBe(true);
@@ -635,6 +644,7 @@ describe("check:sdk", () => {
     const lock = join(checkout, RUN_LOCK);
     let root = "";
     const slowLint = Promise.withResolvers<BunResult>();
+    const fastSettled: Array<Promise<BunResult>> = [];
     let checksStarted = 0;
     const allStarted = Promise.withResolvers<void>();
     const results: Array<boolean> = [];
@@ -650,26 +660,35 @@ describe("check:sdk", () => {
         if (checksStarted === 5) allStarted.resolve();
         const script = call.args.at(-1) ?? "";
         if (script.endsWith("approval-check.ts")) {
-          return Promise.reject(new Error("spawn ENOENT"));
+          const failed = Promise.reject<BunResult>(new Error("spawn ENOENT"));
+          fastSettled.push(failed);
+          return failed;
         }
         if (call.args.includes("lint")) return slowLint.promise;
         if (script.endsWith("tool-schemas.ts")) {
-          return Promise.resolve({ ok: true, stdout: tools, output: tools });
+          const schemas = Promise.resolve({ ok: true, stdout: tools, output: tools });
+          fastSettled.push(schemas);
+          return schemas;
         }
         if (script.endsWith("catalog-check.ts")) {
-          return Promise.resolve({
+          const catalog = Promise.resolve({
             ok: true,
             stdout: "catalog: 2 cases, 0 differences\n",
             output: "catalog: 2 cases, 0 differences\n",
           });
+          fastSettled.push(catalog);
+          return catalog;
         }
-        return Promise.resolve({ ok: true, stdout: "", output: "" });
+        const ok = Promise.resolve({ ok: true, stdout: "", output: "" });
+        fastSettled.push(ok);
+        return ok;
       },
       undefined,
       results,
     );
     await allStarted.promise;
-    await new Promise((done) => setTimeout(done, 25));
+    await Promise.allSettled(fastSettled);
+    await nextTurn();
     expect(lstatSync(linked, { throwIfNoEntry: false })).not.toBeUndefined();
     expect(existsSync(root)).toBe(true);
     expect(existsSync(lock)).toBe(true);
