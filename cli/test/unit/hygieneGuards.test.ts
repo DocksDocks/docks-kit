@@ -1044,6 +1044,7 @@ describe("hygiene.ts tool_call integration, caching, and Docker stop batching", 
     ["Run git clean -fd --dry-run?", "git clean -fd"],
     ["Run git clean -fd -- src/generated/?", "git clean -fd"],
     ["Run git clean -fd build/?", "git clean -fd"],
+    ["Execute git clean -fd .", "git clean -fd"],
     ["Run git restore . --staged?", "git restore ."],
     ["Run ssh staging 'git restore .'?", "git restore ."],
     ["Run cd /tmp/x && git restore .?", "git restore ."],
@@ -1305,6 +1306,109 @@ describe("hygiene.ts tool_call integration, caching, and Docker stop batching", 
       ).toMatchObject({ block: true });
     },
   );
+
+  it("distinguishes standalone trailing dot argument from trailing sentence period in ask questions", async () => {
+    const dotArgQuestion = "Execute git clean -fd .";
+    const dotArgHtml = `<form><fieldset><legend>${dotArgQuestion}</legend><label><input type="radio" name="confirm" value="yes"> Yes</label></fieldset></form>`;
+    const periodQuestion = "Execute git clean -fd.";
+    const periodHtml = `<form><fieldset><legend>${periodQuestion}</legend><label><input type="radio" name="confirm" value="yes"> Yes</label></fieldset></form>`;
+
+    expect(
+      isAskApprovalValid("git clean -fd", extractAskPromptEntries({ html: dotArgHtml }), {
+        isError: false,
+        input: { html: dotArgHtml },
+        details: { answers: [{ name: "confirm", question: dotArgQuestion, answer: "Yes" }] },
+        content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "yes"\n}' }],
+      }),
+    ).toBe(false);
+    expect(
+      isAskApprovalValid("git clean -fd .", extractAskPromptEntries({ html: dotArgHtml }), {
+        isError: false,
+        input: { html: dotArgHtml },
+        details: { answers: [{ name: "confirm", question: dotArgQuestion, answer: "Yes" }] },
+        content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "yes"\n}' }],
+      }),
+    ).toBe(true);
+    expect(
+      isAskApprovalValid("git clean -fd", extractAskPromptEntries({ html: periodHtml }), {
+        isError: false,
+        input: { html: periodHtml },
+        details: { answers: [{ name: "confirm", question: periodQuestion, answer: "Yes" }] },
+        content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "yes"\n}' }],
+      }),
+    ).toBe(true);
+
+    const { handlers } = await extensionRegistrations(join(EXTENSIONS_DIR, "hygiene.ts"));
+    const toolCall = handlers.get("tool_call");
+    const toolResult = handlers.get("tool_result");
+
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "td-0", input: { command: "git clean -fd" } },
+        { cwd: CWD },
+      ),
+    ).toMatchObject({ block: true });
+    await toolCall?.(
+      { toolName: "ask", toolCallId: "td-ask-0", input: { html: dotArgHtml } },
+      { cwd: CWD },
+    );
+    await toolResult?.(
+      {
+        toolName: "ask",
+        toolCallId: "td-ask-0",
+        isError: false,
+        input: { html: dotArgHtml },
+        details: { answers: [{ name: "confirm", question: dotArgQuestion, answer: "Yes" }] },
+        content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "yes"\n}' }],
+      },
+      { cwd: CWD },
+    );
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "td-1", input: { command: "git clean -fd" } },
+        { cwd: CWD },
+      ),
+    ).toMatchObject({ block: true });
+
+    for (const [idx, [command, question, html]] of [
+      ["git clean -fd .", dotArgQuestion, dotArgHtml],
+      ["git clean -fd", periodQuestion, periodHtml],
+    ].entries()) {
+      expect(
+        await toolCall?.(
+          { toolName: "bash", toolCallId: `td-ok-pre-${idx}`, input: { command } },
+          { cwd: CWD },
+        ),
+      ).toMatchObject({ block: true });
+      await toolCall?.(
+        { toolName: "ask", toolCallId: `td-ok-ask-${idx}`, input: { html } },
+        { cwd: CWD },
+      );
+      await toolResult?.(
+        {
+          toolName: "ask",
+          toolCallId: `td-ok-ask-${idx}`,
+          isError: false,
+          input: { html },
+          details: { answers: [{ name: "confirm", question, answer: "Yes" }] },
+          content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "yes"\n}' }],
+        },
+        { cwd: CWD },
+      );
+      expect(
+        await toolCall?.(
+          { toolName: "bash", toolCallId: `td-ok-1-${idx}`, input: { command } },
+          { cwd: CWD },
+        ),
+      ).toBeUndefined();
+      expect(
+        await toolCall?.(
+          { toolName: "bash", toolCallId: `td-ok-2-${idx}`, input: { command } },
+          { cwd: CWD },
+        ),
+      ).toMatchObject({ block: true });
+    }
+  });
 
   it("evaluates only the matching fieldset answer in multi-question ask forms", () => {
     const multiHtml = [

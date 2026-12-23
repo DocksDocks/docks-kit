@@ -1936,6 +1936,7 @@ describe("extension handlers", () => {
       ["Run git clean -fd --dry-run?", "git clean -fd"],
       ["Run git clean -fd -- src/generated/?", "git clean -fd"],
       ["Run git clean -fd build/?", "git clean -fd"],
+      ["Execute git clean -fd .", "git clean -fd"],
       ["Run git restore . --staged?", "git restore ."],
       ["Run ssh staging 'git restore .'?", "git restore ."],
       ["Run cd /tmp/x && git restore .?", "git restore ."],
@@ -2109,6 +2110,46 @@ describe("extension handlers", () => {
       expect(
         await toolCall?.(
           { toolName: "bash", toolCallId: `ext-fmt-2-${idx}`, input: { command: restoreCmd } },
+          { cwd: "/w" },
+        ),
+      ).toMatchObject({ block: true });
+    }
+
+    for (const [idx, [question, cmd]] of [
+      ["Execute git clean -fd .", "git clean -fd ."],
+      ["Execute git clean -fd.", "git clean -fd"],
+    ].entries()) {
+      const cleanHtml = `<form><fieldset><legend>${question}</legend><label><input type="radio" name="confirm" value="yes"> Yes</label></fieldset></form>`;
+      expect(
+        await toolCall?.(
+          { toolName: "bash", toolCallId: `ext-dot-pre-${idx}`, input: { command: cmd } },
+          { cwd: "/w" },
+        ),
+      ).toMatchObject({ block: true });
+      await toolCall?.(
+        { toolName: "ask", toolCallId: `ext-ask-dot-${idx}`, input: { html: cleanHtml } },
+        { cwd: "/w" },
+      );
+      await toolResult?.(
+        {
+          toolName: "ask",
+          toolCallId: `ext-ask-dot-${idx}`,
+          isError: false,
+          input: { html: cleanHtml },
+          details: { answers: [{ name: "confirm", question, answer: "Yes" }] },
+          content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "yes"\n}' }],
+        },
+        { cwd: "/w" },
+      );
+      expect(
+        await toolCall?.(
+          { toolName: "bash", toolCallId: `ext-dot-1-${idx}`, input: { command: cmd } },
+          { cwd: "/w" },
+        ),
+      ).toBeUndefined();
+      expect(
+        await toolCall?.(
+          { toolName: "bash", toolCallId: `ext-dot-2-${idx}`, input: { command: cmd } },
           { cwd: "/w" },
         ),
       ).toMatchObject({ block: true });

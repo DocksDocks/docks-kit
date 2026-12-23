@@ -4391,7 +4391,12 @@ function stripOptionalTrailingPunctuation(text: string): string {
   if (text.endsWith("?") || text.endsWith("!")) {
     return text.slice(0, -1).trim();
   }
-  if (text.endsWith(".") && !text.endsWith("..")) {
+  if (
+    text.endsWith(".") &&
+    !text.endsWith("..") &&
+    text.length >= 2 &&
+    !/\s/.test(text[text.length - 2] ?? "")
+  ) {
     return text.slice(0, -1).trim();
   }
   return text;
