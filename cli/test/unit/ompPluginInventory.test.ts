@@ -40,7 +40,7 @@ vi.mock("../../src/toolchain/bun", async () => {
 
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
-import type { Ctx } from "../../src/engine/index";
+import type { Ctx } from "../../src/engine/native";
 import { EngineContext } from "../../src/engine/engineCtx";
 import { HostArgumentRefused, HostProcess, type ProcessResult } from "../../src/runtime/exec";
 import { piIntercomNotice, syncPlugins } from "../../src/omp/ompPlugins";

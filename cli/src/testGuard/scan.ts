@@ -733,17 +733,14 @@ class TestScan {
         return { value: items };
       }
       case "ObjectExpression": {
-        const object: Record<string, unknown> = {};
         for (const property of node.properties) {
           if (property.type !== "ObjectProperty" || property.computed || property.shorthand) {
             return undefined;
           }
           const key = staticKeyName(property.key, false);
-          const item = this.literal(property.value);
-          if (key === undefined || item === undefined) return undefined;
-          object[key] = item.value;
+          if (key === undefined || this.literal(property.value) === undefined) return undefined;
         }
-        return { value: object };
+        return { value: {} };
       }
       case "TSAsExpression":
       case "TSSatisfiesExpression":
@@ -915,8 +912,10 @@ class TestScan {
 
         if (entry?.kind !== "data") {
           const args = link.args.map((arg) => unwrapType(arg));
-          for (const arg of args) {
-            if (arg.type === "ObjectExpression" && TestScan.holdsModifier(arg)) options.push(arg);
+          if (entry === undefined || entry.kind === "registration") {
+            for (const arg of args) {
+              if (arg.type === "ObjectExpression" && TestScan.holdsModifier(arg)) options.push(arg);
+            }
           }
           if (entry !== undefined) this.runnerCall(entry, args, forms);
         }
@@ -1039,17 +1038,17 @@ class TestScan {
   }
 
   private jasmineGlobalCalled(root: Node, links: ReadonlyArray<Link>): string | undefined {
-    if (root.type !== "Identifier") return undefined;
-    const [first, second] = links;
-    const name =
-      first?.kind === "call"
-        ? root.name
-        : root.name === "globalThis" && first?.kind === "member" && second?.kind === "call"
-          ? first.name
-          : undefined;
-    return name !== undefined && JASMINE_GLOBALS.has(name) && !this.bindings.has(root.name)
-      ? name
-      : undefined;
+    if (root.type !== "Identifier" || this.bindings.has(root.name)) return undefined;
+    const [first] = links;
+    if (JASMINE_GLOBALS.has(root.name)) {
+      return links.some((link) => link.kind === "call") ? root.name : undefined;
+    }
+    if (root.name === "globalThis" && first?.kind === "member" && first.name !== undefined) {
+      return JASMINE_GLOBALS.has(first.name) && links.some((link) => link.kind === "call")
+        ? first.name
+        : undefined;
+    }
+    return undefined;
   }
 
   private runnerBinding(init: Node): RunnerBinding | undefined {

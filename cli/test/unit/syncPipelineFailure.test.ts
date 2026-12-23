@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { Cause, Effect, Exit } from "effect";
 import { PlatformError } from "effect/PlatformError";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Ctx, EngineFailure } from "../../src/engine/index";
+import type { Ctx, EngineFailure } from "../../src/engine/native";
 import { ProcessStopFailed } from "../../src/runtime/exec";
 import type { LoggerWriteFailed } from "../../src/runtime/logger";
 import type * as OmpPluginsModule from "../../src/omp/ompPlugins";
@@ -43,7 +43,7 @@ vi.mock("../../src/toolchain/bun", async () => {
 });
 
 import { engineFailureDetail } from "../../src/engine";
-import { runEngineNative } from "../../src/engine/index";
+import { runEngineNative } from "../../src/engine/native";
 import { recordFailure } from "../../src/engine/engineCtx";
 import { errnoCode } from "../../src/runtime/errorText";
 import { nodeError } from "../../src/runtime/fileText";

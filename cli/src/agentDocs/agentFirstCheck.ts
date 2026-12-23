@@ -64,9 +64,11 @@ const PR_NONE_LINE = "pull-request template: none";
 const PR_UNUSABLE_PREFIX = "pull-request template: unusable ";
 const PR_ERROR_LINE = "ERROR pull-request template check failed (see the message above)";
 const VERIFY_UNVERIFIED_PREFIX = "verify unverified: ";
+const FRONTMATTER_FENCE = "---";
 const NODE_LINE_LIMIT = 500;
-const DESCRIPTION_BLOCK = new RegExp(`^description:[${SPACE}]*[>|][-+]?[${SPACE}]*$`, "u");
+const DESCRIPTION_BLOCK = /^description:[ \t]*[>|](?:[1-9][-+]?|[-+][1-9]?)?(?:[ \t]+#.*)?[ \t]*$/u;
 const DESCRIPTION_VALUE = new RegExp(`^description:[${SPACE}]*["']?`, "u");
+const INDENTED = /^[ \t]/u;
 
 const AWK_FIELD = /[^ \t\n]/u;
 const LEADING_SPACE = new RegExp(`^[${SPACE}]+`, "u");
@@ -176,7 +178,16 @@ export function repositoryListings(repo: Repository): Listings {
     ],
     excludeStandard: true,
   });
-  const docs = agentsDocs(repo.root, allTracked);
+  let cachedInput: ReadonlyArray<string> | undefined;
+  let cachedDocs: ReadonlyArray<string> | undefined;
+  const docs: FileListing = Effect.gen(function* () {
+    const tracked = yield* allTracked;
+    if (cachedDocs !== undefined && cachedInput === tracked) return cachedDocs;
+    const resolved = yield* agentsDocs(repo.root, Effect.succeed(tracked));
+    cachedInput = tracked;
+    cachedDocs = resolved;
+    return resolved;
+  });
   const nodes = nestedNodes(docs);
   return {
     durableDocs: Effect.map(allTracked, (files) =>
@@ -364,11 +375,17 @@ const durableDocLines = Effect.fnUntraced(function* (list: Listings) {
 });
 
 function descriptionStart(text: string): string | null {
+  const lines = textLines(text.replace(/\r\n/gu, "\n"));
+  if (lines[0] !== FRONTMATTER_FENCE) return null;
+  const close = lines.indexOf(FRONTMATTER_FENCE, 1);
+  if (close === -1) return null;
   let inBlock = false;
-  for (const line of textLines(text)) {
+  for (const line of lines.slice(1, close)) {
     if (DESCRIPTION_BLOCK.test(line)) inBlock = true;
-    else if (inBlock && AWK_FIELD.test(line)) return line.replace(LEADING_SPACE, "");
-    else if (line.startsWith("description:")) return line.replace(DESCRIPTION_VALUE, "");
+    else if (inBlock) {
+      if (!AWK_FIELD.test(line)) continue;
+      return INDENTED.test(line) ? line.replace(LEADING_SPACE, "") : null;
+    } else if (line.startsWith("description:")) return line.replace(DESCRIPTION_VALUE, "");
   }
   return null;
 }
@@ -400,7 +417,11 @@ const importTarget = Effect.fnUntraced(function* (
   folder: string,
 ) {
   if (importPath.startsWith("/")) return importPath;
-  if (importPath.startsWith("~/")) return `${(yield* files.home) ?? ""}/${importPath.slice(2)}`;
+  if (importPath.startsWith("~/")) {
+    const home = yield* files.home;
+    if (home === undefined || home === "") return null;
+    return `${home}/${importPath.slice(2)}`;
+  }
   return `${folder}/${importPath}`;
 });
 
@@ -413,6 +434,7 @@ const eagerImportLine = Effect.fnUntraced(function* (
 ) {
   const target = yield* importTarget(files, importPath, folder);
   const at = `FINDING C7 eager import ${shownFile}:${number}: @${importPath}`;
+  if (target === null) return `${at} (no file at ${recordField(importPath)})`;
   if ((yield* files.stat(target)) !== "file") return `${at} (no file at ${recordField(target)})`;
   return `${at} (${recordField(target)}, ${(yield* lineCount(target)) ?? ""} lines, omp expands it when this file loads)`;
 });
@@ -517,7 +539,6 @@ const checkLines = (repo: Repository) =>
     }),
   );
 
-const FRONTMATTER_FENCE = "---";
 const AGENT_FIELD = /^([A-Za-z_][A-Za-z0-9_-]*):(.*)$/u;
 const CONTINUATION = /^([ \t]|-[ \t]|$)/u;
 
@@ -685,8 +706,11 @@ function checkStringField(field: string, fieldLines: ReadonlyArray<string>): voi
   const first = parts[start] ?? "";
   if (BLOCK_SCALAR_START.test(first)) {
     if (!BLOCK_SCALAR_HEADER.test(first)) throw new Refusal(`${field} is no YAML string`);
-    if (fieldLines.slice(start + 1).every((line) => line.trim() === ""))
-      throw new Refusal(`no ${field} field`);
+    const content = fieldLines.slice(start + 1);
+    if (content.some((line) => line.trim() !== "" && !INDENTED.test(line)))
+      throw new Refusal(`${field} is no YAML string`);
+    if (content.every((line) => line.trim() === "")) throw new Refusal(`no ${field} field`);
+    if (field === "name") throw new Refusal("name uses a YAML block scalar");
     return;
   }
   const value = parts.filter((part) => part !== "").join(" ");
@@ -789,17 +813,24 @@ export const runAgentFirst = Effect.fn("agentFirst.run")(function* (args: Readon
   if ((command !== "detect" && command !== "check") || rest.length > 0)
     return yield* new UsageError({ usage: USAGE });
   const files = yield* AgentDocsFiles;
+  const originalFolder = yield* files.workingFolder;
   const gitRoot = yield* repositoryRoot();
   const repo: Repository = {
-    root: gitRoot ?? (yield* files.workingFolder),
+    root: gitRoot ?? originalFolder,
     inGit: gitRoot !== null,
   };
 
   yield* files.changeFolder(repo.root);
-  const lines =
-    command === "detect"
-      ? [recordField(repo.root), ...(yield* detectLines(repo))]
-      : yield* checkLines(repo);
-  yield* printLines(lines);
-  return lines.some((line) => line.startsWith("ERROR")) ? 2 : 0;
+  return yield* Effect.gen(function* () {
+    const lines =
+      command === "detect"
+        ? [recordField(repo.root), ...(yield* detectLines(repo))]
+        : yield* checkLines(repo);
+    yield* printLines(lines);
+    return lines.some((line) => line.startsWith("ERROR")) ? 2 : 0;
+  }).pipe(
+    Effect.ensuring(
+      files.changeFolder(originalFolder).pipe(Effect.catchTag("FileError", () => Effect.void)),
+    ),
+  );
 });
