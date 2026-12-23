@@ -15,7 +15,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import { VERSION_PROBE_LIMIT_MS } from "../../../src/toolchain/deps";
 import { requireGit, runGit } from "../../../src/plan/gateGit";
-import { MERGED_EVENT_QUERY } from "../../../src/plan/landing";
 import { LANDING_READ_DEADLINE_MS, PlanProcess } from "../../../src/plan/services";
 
 import {
@@ -67,22 +66,7 @@ const LANDING: ConfirmedLanding = {
   base: BASE,
   head: HEAD,
 };
-const BASE_READS = landConfirmReads(LANDING);
-const MERGED_QUERY_READ = [
-  "api",
-  "graphql",
-  "--hostname",
-  HOST,
-  "-f",
-  `owner=${LANDING.owner}`,
-  "-f",
-  `repo=${LANDING.name}`,
-  "-F",
-  `number=${PR}`,
-  "-f",
-  `query=${MERGED_EVENT_QUERY}`,
-];
-const READS = [MERGED_QUERY_READ, ...BASE_READS.slice(2)];
+const READS = landConfirmReads(LANDING);
 
 const CHECK_LINES = [
   "check 1 merged: ok",
@@ -143,32 +127,8 @@ function landConfirm(
   cwd: string = context.scratch,
   env: NodeJS.ProcessEnv = {},
 ): PlanResult {
-  const base = recordedReads(LANDING, responses);
-  const toRecord = (value: unknown): Record<string, unknown> => {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
-    return Object.fromEntries(new Map<string, unknown>(Object.entries(value)));
-  };
-  const mergedRaw: unknown = JSON.parse(base[0]?.stdout ?? "{}");
-  const eventRaw: unknown = JSON.parse(base[1]?.stdout ?? "{}");
-  const merged = toRecord(mergedRaw);
-  const eventPr = toRecord(toRecord(toRecord(eventRaw)["data"])["repository"])["pullRequest"];
   context.updateState((state) => {
-    state.recorded = [
-      {
-        args: MERGED_QUERY_READ,
-        stdout: `${JSON.stringify({
-          data: {
-            repository: {
-              pullRequest: {
-                ...merged,
-                ...toRecord(eventPr),
-              },
-            },
-          },
-        })}\n`,
-      },
-      ...base.slice(2),
-    ];
+    state.recorded = recordedReads(LANDING, responses);
   });
   // As land-check: Git finds the scratch repository, never a repository that the caller's environment names.
   return context.runWithEnv({ cwd, env }, "land-confirm", ...LANDING_ARGS);
@@ -279,7 +239,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
       const context = planCliContext();
       writeRecord(context, recordText());
       const refused = landedResponses();
-      refused.merged = { state: "OPEN", mergeCommit: null };
+      refused.pullRequest.state = "OPEN";
+      refused.pullRequest.mergeCommit = null;
       expectMark(context, landConfirm(context, refused));
       const result = landConfirm(context, landedResponses());
       expect(result.status, result.stderr).toBe(0);
@@ -408,7 +369,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
       "the pull request is open",
       "merged",
       (responses) => {
-        responses.merged = { state: "OPEN", mergeCommit: null };
+        responses.pullRequest.state = "OPEN";
+        responses.pullRequest.mergeCommit = null;
         return `pull request ${PR} is OPEN, not MERGED`;
       },
     ],
@@ -417,14 +379,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
       "the merge went into release",
       "merged-event",
       (responses) => {
-        responses.mergedEvent = {
-          data: {
-            repository: {
-              pullRequest: {
-                timelineItems: { nodes: [{ mergeRefName: "release", commit: { oid: MERGE } }] },
-              },
-            },
-          },
+        responses.pullRequest.timelineItems = {
+          nodes: [{ mergeRefName: "release", commit: { oid: MERGE } }],
         };
         return `the MergedEvent names release, not ${DEFAULT}`;
       },
@@ -434,14 +390,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
       "the event names another commit",
       "merged-event",
       (responses) => {
-        responses.mergedEvent = {
-          data: {
-            repository: {
-              pullRequest: {
-                timelineItems: { nodes: [{ mergeRefName: DEFAULT, commit: { oid: OTHER } }] },
-              },
-            },
-          },
+        responses.pullRequest.timelineItems = {
+          nodes: [{ mergeRefName: DEFAULT, commit: { oid: OTHER } }],
         };
         return `the MergedEvent names commit ${OTHER}, not ${MERGE}`;
       },
@@ -486,7 +436,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
       const context = planCliContext();
       writeRecord(context, recordText());
       const responses = landedResponses();
-      responses.merged = { state: "MERGED", mergeCommit: { oid: OTHER } };
+      responses.pullRequest.mergeCommit = { oid: OTHER };
       expectFailure(
         landConfirm(context, responses),
         1,

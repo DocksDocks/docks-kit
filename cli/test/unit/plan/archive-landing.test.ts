@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { ISSUE_SUMMARY_FIELDS, issueConnectionSelection } from "../../../src/plan/github";
-import { MERGED_EVENT_QUERY } from "../../../src/plan/landing";
 import type { StubChange } from "../../fixtures/gh-stub/state";
 import {
   CLOSED_EVENT_IDENTITY_FIELDS,
@@ -128,7 +127,7 @@ const DEVIATION_WITHOUT_RECORD = (pr: number): string =>
 const UNREADABLE = (pr: number): string =>
   `archive refused: cannot read the landing record: land-${pr}.record is no land-check record of pull request #${pr}; repair the docks-review folder of the common git folder, then run archive again`;
 
-// Run land-confirm on the landing of pull request `pr`, with the four reads of a landing whose pull request reads
+// Run land-confirm on the landing of pull request `pr`, with the 3 reads of a landing whose pull request reads
 // `state`.
 function landConfirm(context: PlanCliContext, pr: number, state: "OPEN" | "MERGED"): PlanResult {
   const landing = {
@@ -142,46 +141,12 @@ function landConfirm(context: PlanCliContext, pr: number, state: "OPEN" | "MERGE
     head: HEAD,
   };
   const replies = landedReplies(landing);
-  if (state === "OPEN") replies.merged = { state, mergeCommit: null };
-  const base = recordedReads(landing, replies);
-  const toRecord = (value: unknown): Record<string, unknown> => {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
-    return Object.fromEntries(new Map<string, unknown>(Object.entries(value)));
-  };
-  const mergedRaw: unknown = JSON.parse(base[0]?.stdout ?? "{}");
-  const eventRaw: unknown = JSON.parse(base[1]?.stdout ?? "{}");
-  const merged = toRecord(mergedRaw);
-  const eventPr = toRecord(toRecord(toRecord(eventRaw)["data"])["repository"])["pullRequest"];
+  if (state === "OPEN") {
+    replies.pullRequest.state = state;
+    replies.pullRequest.mergeCommit = null;
+  }
   context.updateState((stub) => {
-    stub.recorded = [
-      {
-        args: [
-          "api",
-          "graphql",
-          "--hostname",
-          landing.host,
-          "-f",
-          `owner=${landing.owner}`,
-          "-f",
-          `repo=${landing.name}`,
-          "-F",
-          `number=${pr}`,
-          "-f",
-          `query=${MERGED_EVENT_QUERY}`,
-        ],
-        stdout: `${JSON.stringify({
-          data: {
-            repository: {
-              pullRequest: {
-                ...merged,
-                ...toRecord(eventPr),
-              },
-            },
-          },
-        })}\n`,
-      },
-      ...base.slice(2),
-    ];
+    stub.recorded = recordedReads(landing, replies);
   });
   return context.runWithEnv(
     {},

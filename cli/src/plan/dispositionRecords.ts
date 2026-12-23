@@ -6,9 +6,8 @@ import {
   type CommentDocument,
 } from "./commentDoc";
 import {
-  DISPOSITIONS_REFUSED,
+  dispositionsRefusal,
   escapeControls,
-  refusal as makeRefusal,
   refused,
   REPOSITORY_NAME,
   spanContent,
@@ -42,10 +41,8 @@ import {
   type ReceiptCandidate,
   type ReviewedHead,
 } from "./reviews";
-import { checkBreaks, issueIdentity, type AcceptanceRow } from "./strictPlan";
+import { checkBreaks, CONTAINER_RUN, issueIdentity, ROW, type AcceptanceRow } from "./strictPlan";
 import type { IssueComment } from "./types";
-
-const refusal = (reason: string) => makeRefusal(reason, DISPOSITIONS_REFUSED);
 
 const PLAN_FILING_ITEM = 3;
 const CODE_FILING_ITEM = 4;
@@ -73,13 +70,11 @@ const ISSUE = String.raw`(?:(${REPOSITORY_NAME}))?#(\d+)`;
 const FINDING_ID = new RegExp(String.raw`^${ISSUE}-[A-Za-z0-9._/-]+$`);
 const REJECTED_PART = new RegExp(String.raw`^${ISSUE}/[A-Za-z0-9._-]+$`);
 
-const ROW = "[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?";
 const DISPOSITION = new RegExp(
   String.raw`^- \x60([^\x60]+)\x60 (?:fixed: (${ROW}(?:, ${ROW})*)|rejected: (\S.*))$`,
 );
 
 const RESULT_LINE = /^(\S+) (0|[1-9][0-9]{0,2})$/;
-const CONTAINER_RUN = /^(?:[ \t]|>|(?:[-*+]|[0-9]{1,9}[.)])(?=[ \t]|$))*/;
 
 const holdsFence = (line: string): boolean =>
   fenceOpener(line.replace(CONTAINER_RUN, ""), "strict") !== undefined;
@@ -394,7 +389,7 @@ export function findingInventory(
     const id = INVENTORY_ITEM.exec(line)?.[1];
     const finding = id === undefined ? null : FINDING_ID.exec(id);
     if (id === undefined || finding === null)
-      throw refusal(`inventory line ${index + 1} is not a finding item: ${line}`);
+      throw dispositionsRefusal(`inventory line ${index + 1} is not a finding item: ${line}`);
     if (seen.has(id)) refused(`ID ${id} appears twice`);
     const identity = issueIdentity(finding[1], finding[2], nameWithOwner);
     if (!closing.has(identity)) refused(`ID ${id} names an issue that the Goal does not close`);
@@ -425,7 +420,7 @@ export function dispositionList(
     if (isBlank(line)) return;
     const match = DISPOSITION.exec(line);
     if (match === null)
-      throw refusal(`Dispositions line ${index + 1} is not a disposition: ${line}`);
+      throw dispositionsRefusal(`Dispositions line ${index + 1} is not a disposition: ${line}`);
     const [, id, rows, evidence] = match;
     const part = REJECTED_PART.exec(id);
     if (
@@ -632,7 +627,7 @@ export function readResults(
     if (index === 0 || isBlank(line)) return;
     const match = RESULT_LINE.exec(line);
     if (match === null || Number(match[2]) > 255)
-      throw refusal(`results line ${index + 1} is not <row> <status>: ${line}`);
+      throw dispositionsRefusal(`results line ${index + 1} is not <row> <status>: ${line}`);
     const [, row, status] = match;
     if (!mapped.has(row)) refused(`results name row ${row}, which the map lacks`);
     if (statuses.has(row)) refused(`results name row ${row} twice`);
