@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { type TimelineTrust, timelineTrust } from "../../../src/plan/timelineTrust";
+import {
+  evaluateTimelinePages,
+  type TimelineTrust,
+  timelineTrust,
+} from "../../../src/plan/timelineTrust";
 
 const ISSUE = { number: 7, url: "https://github.com/o/r/issues/7" };
 const READ = "the test read";
@@ -16,7 +20,7 @@ const comment = (id: number, login: string, body: string, createdAt: string) => 
   body,
 });
 
-function page(
+function pageObject(
   nodes: ReadonlyArray<unknown>,
   options: {
     readonly login?: string;
@@ -24,7 +28,7 @@ function page(
     readonly url?: string;
     readonly errors?: unknown;
   } = {},
-): string {
+): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     data: {
       repository: {
@@ -40,7 +44,19 @@ function page(
     },
   };
   if ("errors" in options) payload["errors"] = options.errors;
-  return JSON.stringify(payload);
+  return payload;
+}
+
+function page(
+  nodes: ReadonlyArray<unknown>,
+  options: {
+    readonly login?: string;
+    readonly hasNextPage?: boolean;
+    readonly url?: string;
+    readonly errors?: unknown;
+  } = {},
+): string {
+  return JSON.stringify(pageObject(nodes, options));
 }
 
 const failure = (trust: TimelineTrust): string | undefined =>
@@ -122,7 +138,11 @@ describe("timelineTrust", () => {
       { __typename: "AssignedEvent", createdAt: "2026-01-01T00:00:00Z" },
       comment(1, OWNER, ROUND, "not-a-date"),
     ]);
-    expect(failure(timelineTrust(badRoundTime, ISSUE, READ))).toBe("owner-changed");
+    const badRoundTrust = timelineTrust(badRoundTime, ISSUE, READ);
+    expect(failure(badRoundTrust)).toBe("owner-changed");
+
+    const badRoundTimeNoEvents = page([comment(1, OWNER, ROUND, "not-a-date")]);
+    expect(timelineTrust(badRoundTimeNoEvents, ISSUE, READ)).toStrictEqual(badRoundTrust);
   });
 
   it("refuses invalid fullDatabaseId in both strict and non-strict modes", () => {
@@ -139,6 +159,44 @@ describe("timelineTrust", () => {
       ]);
       expect(failure(timelineTrust(output, ISSUE, READ, { strict: true }))).toBe("invalid-entry");
       expect(failure(timelineTrust(output, ISSUE, READ))).toBe("invalid-entry");
+    }
+  });
+
+  it("formats non-stringifiable fullDatabaseId objects safely in strict and non-strict modes", () => {
+    const brokenToString = { toString: "oops" };
+    const jsonOutput = page([
+      {
+        __typename: "IssueComment",
+        fullDatabaseId: brokenToString,
+        author: { login: OWNER },
+        createdAt: "2026-01-01T00:00:00Z",
+        lastEditedAt: null,
+        body: ROUND,
+      },
+    ]);
+    const expected = {
+      kind: "untrusted",
+      failure: "invalid-entry",
+      message: `${READ} holds comment object with no positive integer fullDatabaseId`,
+    };
+    expect(timelineTrust(jsonOutput, ISSUE, READ, { strict: true })).toStrictEqual(expected);
+    expect(timelineTrust(jsonOutput, ISSUE, READ)).toStrictEqual(expected);
+
+    for (const rawId of [brokenToString, Object.create(null)]) {
+      const pages = [
+        pageObject([
+          {
+            __typename: "IssueComment",
+            fullDatabaseId: rawId,
+            author: { login: OWNER },
+            createdAt: "2026-01-01T00:00:00Z",
+            lastEditedAt: null,
+            body: ROUND,
+          },
+        ]),
+      ];
+      expect(evaluateTimelinePages(pages, ISSUE, READ, { strict: true })).toStrictEqual(expected);
+      expect(evaluateTimelinePages(pages, ISSUE, READ)).toStrictEqual(expected);
     }
   });
 });

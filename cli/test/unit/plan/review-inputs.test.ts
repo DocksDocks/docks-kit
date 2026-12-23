@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Layer } from "effect";
+import { Deferred, Effect, Fiber, Layer } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { printPlanInputs } from "../../../src/plan/roundInputs";
@@ -1316,7 +1316,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     ).toStrictEqual([]);
   });
 
-  it("uses unique staging directories across writeInputs calls", async () => {
+  it("uses unique staging directories across writeInputs calls for identical content", async () => {
     const reviews = realpathSync(mkdtempSync(join(tmpdir(), "plan-review-folder-")));
     onTestFinished(() => rmSync(reviews, { recursive: true, force: true }));
     const live = PlanFiles.layer.pipe(Layer.provide(BunServices.layer));
@@ -1329,29 +1329,68 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
           ...files,
           ensurePrivateDirectory: (target) => {
             const name = Buffer.isBuffer(target) ? target.toString("latin1") : target;
-            if (name.includes(".part-")) staged.push(name);
+            if (name.includes(".part")) staged.push(name);
             return files.ensurePrivateDirectory(target);
           },
         });
       }),
     ).pipe(Layer.provide(live));
-    const write = (content: string) =>
+    const write = writeInputs(
+      reviews,
+      "plan-review",
+      7,
+      1,
+      ["review-inputs 1"],
+      [{ name: "export.md", bytes: Buffer.from(body()) }],
+      [],
+    ).pipe(Effect.provide(tracked));
+    const first = await Effect.runPromise(write);
+    rmSync(first, { recursive: true, force: true });
+    const second = await Effect.runPromise(write);
+    expect(second).toBe(first);
+    expect(staged).toHaveLength(2);
+    expect(staged[0]).not.toBe(staged[1]);
+    expect(staged[0]).toContain(`${first}.part-${process.pid}-`);
+    expect(staged[1]).toContain(`${first}.part-${process.pid}-`);
+    expect(readdirSync(reviews).filter((name) => name.includes(".part"))).toStrictEqual([]);
+  });
+
+  it("removes the staging folder when writeInputs is interrupted during staging", async () => {
+    const reviews = realpathSync(mkdtempSync(join(tmpdir(), "plan-review-folder-")));
+    onTestFinished(() => rmSync(reviews, { recursive: true, force: true }));
+    const live = PlanFiles.layer.pipe(Layer.provide(BunServices.layer));
+    const started = Deferred.makeUnsafe<void>();
+    const hold = Deferred.makeUnsafe<void>();
+    const pausingWrite = Layer.effect(
+      PlanFiles,
+      Effect.gen(function* () {
+        const files = yield* PlanFiles;
+        return PlanFiles.of({
+          ...files,
+          writeBytes: (target, data, mode) =>
+            files
+              .writeBytes(target, data, mode)
+              .pipe(
+                Effect.andThen(Deferred.succeed(started, undefined)),
+                Effect.andThen(Deferred.await(hold)),
+              ),
+        });
+      }),
+    ).pipe(Layer.provide(live));
+    const fiber = Effect.runFork(
       writeInputs(
         reviews,
         "plan-review",
         7,
         1,
         ["review-inputs 1"],
-        [{ name: "export.md", bytes: Buffer.from(content) }],
+        [{ name: "export.md", bytes: Buffer.from(body()) }],
         [],
-      ).pipe(Effect.provide(tracked));
-    const first = await Effect.runPromise(write(`${body()}\nfirst\n`));
-    const second = await Effect.runPromise(write(`${body()}\nsecond\n`));
-    expect(first).not.toBe(second);
-    expect(staged).toHaveLength(2);
-    expect(staged[0]).not.toBe(staged[1]);
-    expect(staged[0]).toContain(`.part-${process.pid}-`);
-    expect(staged[1]).toContain(`.part-${process.pid}-`);
+      ).pipe(Effect.provide(pausingWrite)),
+    );
+    await Effect.runPromise(Deferred.await(started));
+    expect(readdirSync(reviews).filter((name) => name.includes(".part-"))).toHaveLength(1);
+    await Effect.runPromise(Fiber.interrupt(fiber));
     expect(readdirSync(reviews).filter((name) => name.includes(".part"))).toStrictEqual([]);
   });
 
