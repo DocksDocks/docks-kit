@@ -58,7 +58,7 @@ const FORBIDDEN_JUDGE_FILES = new Set([
 ]);
 const STRIPPED_SNAPSHOT_RESULTS = '.agents/skills/review-benchmark/results.md';
 const STRIPPED_SNAPSHOT_CASES = '.agents/skills/review-benchmark/cases';
-const JSON_QUERY_SUFFIX = /\?q=.*$/s;
+const JSON_QUERY_SUFFIX = /\?(?:[^&]*&)*q=.*$/s;
 const LINE_HASH_SUFFIX = /#L\d+(?:-L?\d+)?$/i;
 
 const USAGE = [
@@ -591,7 +591,7 @@ function expandReadToolPaths(rawPath, realRoot) {
     }
   }
   const segments = hasSemiSplit ? [...semiParts] : [rawPath];
-  const queryHead = rawPath.replace(JSON_QUERY_SUFFIX, '');
+  const queryHead = rawPath.replace(/\?.*$/s, '');
   if (hasSemiSplit && queryHead !== rawPath && !queryHead.includes(';')) segments.push(queryHead);
   const expanded = new Set();
   for (const segment of segments) {
@@ -633,12 +633,7 @@ function expandReadToolPaths(rawPath, realRoot) {
         }
         if (!allCommaPartsKnown) {
           const quoteFallbackParts = comma.parts.filter(
-            (part) =>
-              !(
-                !/["']/.test(part) &&
-                existingLocalTargetPath(normalizeJudgeTargetInput(part), realRoot) !== null &&
-                /\s/.test(part)
-              ),
+            (part) => !(existingLocalTargetPath(stripEdgeQuotes(part), realRoot) !== null && /\s/.test(part)),
           );
           const quoteFallbackTarget = quoteFallbackParts.join(',');
           if (/["']/.test(quoteFallbackTarget)) {

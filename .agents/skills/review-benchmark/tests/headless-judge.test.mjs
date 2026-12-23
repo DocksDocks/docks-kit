@@ -1247,6 +1247,42 @@ test('judgeReadScope closes semicolon query-head URL escapes, preserves unsplit 
   }
 });
 
+test('judgeReadScope strips multi-param ?q= queries, splits any query-head semicolon URL escape, and preserves apostrophe or edge-quoted spaced comma parts', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/sample manifest.json', '{"sample":true}\n');
+  put(viewDir, "code-1/snapshot/fixtures/John's manifest.json", '{"owner":"John"}\n');
+  put(root, 'pairs.json', '{"cases":[]}\n');
+
+  const allowedReads = [
+    "code-1/snapshot/fixtures/John's manifest.json,code-1/snapshot/src/*.mjs",
+    "code-1/snapshot/fixtures/John's manifest.json,code-1/snapshot/src/app.mjs:1-5,10-15",
+    '"code-1/snapshot/src/*.mjs","code-1/snapshot/fixtures/sample manifest.json"',
+    '"code-1/snapshot/missing.mjs","code-1/snapshot/fixtures/sample manifest.json"',
+  ];
+
+  for (const readPath of allowedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+
+  const rejectedReads = [
+    '"https://bun.invalid/a,../pairs.json?raw=1&q=.k;x"',
+    ' https://bun.invalid/a,../pairs.json?x=1&q=.k;x',
+    '"www.bun.invalid/a,../pairs.json?raw=1&q=.k;x"',
+    '"artifact://1,../pairs.json?raw=1&q=.k;x"',
+    '"local://a,../pairs.json?raw=1&q=.k;x"',
+    'code-1/meta.json?raw=1&q=.k',
+    'code-1/snapshot/fixtures/John\'s manifest.json, "code-1/snapshot/src/app.mjs" "../pairs.json,code-1/snapshot/src/app.mjs"',
+  ];
+
+  for (const readPath of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+});
+
 test('packJudgeShards enforces both maxItems and maxFindings caps across per-case chunking and bin-packing', () => {
   const makeBundle = (caseId, idx, weight) => ({
     caseId,
