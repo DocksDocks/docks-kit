@@ -500,7 +500,7 @@ for `Redesigned`) naming every merged locator (round, lens, line), with every
 merged locator on at least one line. Separate defects at one location keep
 their own lines. Never alter posted lens blocks.
 
-A later round k is `delta` only when all hold:
+A later code round k is `delta` only when all hold:
 
 - Round k-1 completed (every reviewer returned a verdict block for that head,
   and none returned `blocked`).

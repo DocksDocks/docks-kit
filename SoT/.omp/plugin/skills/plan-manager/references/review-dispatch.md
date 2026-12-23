@@ -32,7 +32,8 @@ each panel lens and for each new dispatch of a round:
     after `Plan pass:`, or a code round after `Landing:`).
   - `repair-check`: a review of the repairs and rejections of the previous round.
   - `base-moved`: a code round because the default branch moved.
-  - `new-head`: a code round on a new head for another cause.
+  - `new-head`: a code round for another cause, such as a new head or a newer
+    plan pass.
 
 The line feeds `docks-kit telemetry` only; it changes no review.
 
