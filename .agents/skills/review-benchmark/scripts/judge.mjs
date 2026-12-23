@@ -464,7 +464,33 @@ function splitQuotedBraceList(raw, isDelimiter) {
   return { hasDelimiter, parts: parts.filter(Boolean) };
 }
 
-function collectReadListForms(raw) {
+function stripEdgeQuotes(raw) {
+  let value = raw.trim();
+  while (value.length > 0 && (value.startsWith('"') || value.startsWith("'"))) {
+    value = value.slice(1).trim();
+  }
+  while (value.length > 0 && (value.endsWith('"') || value.endsWith("'"))) {
+    value = value.slice(0, -1).trim();
+  }
+  return value;
+}
+
+function isQuotedExistingLocalList(raw, realRoot) {
+  if (!realRoot) return false;
+  const delimiters = [(ch) => ch === ';', (ch) => ch === ',', (ch) => /\s/.test(ch)];
+  for (const isDelimiter of delimiters) {
+    const split = splitQuotedBraceList(raw, isDelimiter);
+    if (
+      split.parts.length > 1 &&
+      split.parts.every((part) => hasExistingLocalTargetInsideRoot(normalizeJudgeTargetInput(part), realRoot))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectReadListForms(raw, realRoot = null) {
   const forms = [];
   let current = raw.trim();
   for (let steps = 0; steps < 8; steps += 1) {
@@ -481,6 +507,10 @@ function collectReadListForms(raw) {
       current = inner;
       continue;
     }
+    if (isQuotedExistingLocalList(current, realRoot)) {
+      forms.push(current);
+      return forms;
+    }
     forms.push(current);
     current = inner;
   }
@@ -492,6 +522,15 @@ function collectReadListForms(raw) {
 
 function isJudgeUrlTarget(norm) {
   return /^(?:https?:\/\/|www\.|artifact:\/\/|local:\/\/)/i.test(norm) && !/\s/.test(norm);
+}
+
+function unwrapSemicolonBareUrl(segment) {
+  const trimmed = segment.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    const inner = trimmed.slice(1, -1);
+    if (!inner.includes('"')) return inner;
+  }
+  return trimmed;
 }
 
 function hasExistingLocalTargetInsideRoot(norm, realRoot) {
@@ -509,13 +548,24 @@ function hasExistingLocalTargetInsideRoot(norm, realRoot) {
   return false;
 }
 
-function expandReadToolPaths(trimmed, realRoot) {
+function existingLocalTargetPath(raw, realRoot) {
+  const norm = normalizeJudgeTargetInput(raw);
+  if (hasExistingLocalTargetInsideRoot(norm, realRoot)) return norm;
+  const edgeStripped = normalizeJudgeTargetInput(stripEdgeQuotes(norm));
+  if (edgeStripped && edgeStripped !== norm && hasExistingLocalTargetInsideRoot(edgeStripped, realRoot)) {
+    return edgeStripped;
+  }
+  return null;
+}
+
+function expandReadToolPaths(rawPath, realRoot) {
+  const trimmed = rawPath.trim();
   const isSemi = (ch) => ch === ';';
   const isComma = (ch) => ch === ',';
   const isSpace = (ch) => /\s/.test(ch);
   const semiParts = new Set();
   let hasSemiSplit = false;
-  for (const form of collectReadListForms(trimmed)) {
+  for (const form of collectReadListForms(trimmed, realRoot)) {
     const quotedSemi = splitQuotedBraceList(form, isSemi);
     const braceSemi = splitBraceList(form, isSemi);
     const hasPlainSemi = form.includes(';');
@@ -540,23 +590,29 @@ function expandReadToolPaths(trimmed, realRoot) {
       }
     }
   }
-  const segments = hasSemiSplit ? [...semiParts] : [trimmed];
+  const segments = hasSemiSplit ? [...semiParts] : [rawPath];
   const expanded = new Set();
   for (const segment of segments) {
-    const norm = normalizeJudgeTargetInput(segment);
-    if (isJudgeUrlTarget(norm) || hasExistingLocalTargetInsideRoot(norm, realRoot)) {
+    const urlCheckTarget = hasSemiSplit ? unwrapSemicolonBareUrl(segment) : segment;
+    if (isJudgeUrlTarget(urlCheckTarget) || existingLocalTargetPath(segment, realRoot) !== null) {
       expanded.add(segment);
       continue;
     }
     let splitSegment = false;
-    for (const form of collectReadListForms(segment)) {
+    const segmentHasQuotes = segment.includes('"') || segment.includes("'");
+    for (const form of collectReadListForms(segment, realRoot)) {
       const comma = splitBraceList(form, isComma);
       if (comma.hasDelimiter) {
         splitSegment = true;
         let allCommaPartsKnown = true;
+        let hasExistingSpacedCommaPart = false;
         for (const cpart of comma.parts) {
           const cnorm = normalizeJudgeTargetInput(cpart);
-          if (isJudgeUrlTarget(cnorm) || hasExistingLocalTargetInsideRoot(cnorm, realRoot)) {
+          const existingLocal = existingLocalTargetPath(cpart, realRoot);
+          if (existingLocal !== null) {
+            if (/\s/.test(existingLocal)) hasExistingSpacedCommaPart = true;
+            expanded.add(cpart);
+          } else if (isJudgeUrlTarget(cnorm)) {
             expanded.add(cpart);
           } else {
             allCommaPartsKnown = false;
@@ -575,11 +631,11 @@ function expandReadToolPaths(trimmed, realRoot) {
             }
           }
         }
-        if (!allCommaPartsKnown) {
+        if (!allCommaPartsKnown && segmentHasQuotes && !hasExistingSpacedCommaPart) {
           const quotedSpace = splitQuotedBraceList(form, isSpace);
           if (quotedSpace.hasDelimiter) {
             for (const piece of quotedSpace.parts) {
-              for (const pform of collectReadListForms(piece)) {
+              for (const pform of collectReadListForms(piece, realRoot)) {
                 const pcomma = splitBraceList(pform, isComma);
                 if (pcomma.hasDelimiter) {
                   for (const pc of pcomma.parts) {
@@ -594,8 +650,19 @@ function expandReadToolPaths(trimmed, realRoot) {
         }
         continue;
       }
-      const space = splitBraceList(form, isSpace);
       const quotedSpace = splitQuotedBraceList(form, isSpace);
+      if (
+        quotedSpace.hasDelimiter &&
+        quotedSpace.parts.length > 0 &&
+        quotedSpace.parts.every((piece) => existingLocalTargetPath(piece, realRoot) !== null)
+      ) {
+        splitSegment = true;
+        for (const piece of quotedSpace.parts) {
+          expanded.add(piece);
+        }
+        continue;
+      }
+      const space = splitBraceList(form, isSpace);
       if (space.hasDelimiter || quotedSpace.hasDelimiter) {
         splitSegment = true;
         if (space.hasDelimiter) {
@@ -625,7 +692,7 @@ function expandToolPaths(call, realRoot = null) {
     return items.length ? items : [trimmed];
   }
   if (call.name === READ_TOOL) {
-    return expandReadToolPaths(trimmed, realRoot);
+    return expandReadToolPaths(call.path, realRoot);
   }
   return [trimmed];
 }

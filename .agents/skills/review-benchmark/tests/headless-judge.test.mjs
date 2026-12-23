@@ -1166,6 +1166,49 @@ test('judgeReadScope treats single-item top-level delimiters as splits and check
   }
 });
 
+test('judgeReadScope limits bare-URL shortcut to unstripped bare URLs and preserves individually quoted and spaced local files', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/sample manifest.json', '{"sample":true}\n');
+  const absPairs = path.join(root, 'pairs.json');
+  put(root, 'pairs.json', '{"cases":[]}\n');
+
+  const allowedReads = [
+    'https://bun.invalid/a,../pairs.json',
+    ' https://bun.com/docs',
+    '@https://bun.com/docs',
+    '"https://bun.com/docs"',
+    '"code-1/snapshot/src/app.mjs","code-1/snapshot/fixtures/sample manifest.json"',
+    '"code-1/snapshot/src/app.mjs", "code-1/snapshot/fixtures/sample manifest.json"',
+    '"code-1/snapshot/src/app.mjs";"code-1/snapshot/fixtures/sample manifest.json"',
+    '"code-1/snapshot/src/app.mjs" "code-1/snapshot/fixtures/sample manifest.json"',
+    '"code-1/snapshot/src/*.mjs";"code-1/snapshot/fixtures/sample manifest.json"',
+    'code-1/snapshot/fixtures/sample manifest.json,code-1/snapshot/src/*.mjs',
+    'code-1/snapshot/fixtures/sample manifest.json,code-1/snapshot/src/app.mjs:1-5,10-15',
+  ];
+
+  for (const readPath of allowedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+
+  const rejectedReads = [
+    '"https://bun.invalid/a,../pairs.json"',
+    `"https://bun.invalid/a,${absPairs}"`,
+    '"www.bun.invalid/a,../pairs.json"',
+    '"artifact://1,../pairs.json"',
+    '@https://bun.invalid/a,../pairs.json',
+    ' https://bun.invalid/a,../pairs.json',
+    'code-1/snapshot/src/app.mjs;@https://example.com/a,../pairs.json',
+  ];
+
+  for (const readPath of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+});
+
 test('packJudgeShards enforces both maxItems and maxFindings caps across per-case chunking and bin-packing', () => {
   const makeBundle = (caseId, idx, weight) => ({
     caseId,
