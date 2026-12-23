@@ -40,7 +40,7 @@ export default function reviewTelemetry(pi: ExtensionAPI): void {
   pi.on("before_subagent_spawn", async (event, ctx) => {
     const key = `${ctx.agent.id}\n${event.agent.toLowerCase()}`;
     spawnRoutes.delete(key);
-    spawnRoutes.set(key, event.patterns);
+    spawnRoutes.set(key, [...event.patterns]);
     while (spawnRoutes.size > MAX_SPAWN_ROUTES) {
       const oldest = spawnRoutes.keys().next().value;
       if (oldest === undefined) break;
@@ -75,9 +75,12 @@ export default function reviewTelemetry(pi: ExtensionAPI): void {
           sessionId: ctx.sessionManager.getSessionId(),
           agent: ctx.agent.name,
           startedAt: tracked.startedAt,
-          endedAt: Date.now(),
+          endedAt: Math.max(tracked.startedAt, Date.now()),
           messages: event.messages,
-          routes: getSpawnRoutes(`${ctx.agent.parentId}\n${ctx.agent.name.toLowerCase()}`),
+          routes:
+            ctx.agent.parentId === undefined
+              ? undefined
+              : getSpawnRoutes(`${ctx.agent.parentId}\n${ctx.agent.name.toLowerCase()}`),
           ompVersion: pi.pi.VERSION,
         }),
       );
