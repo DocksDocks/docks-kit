@@ -29,6 +29,7 @@
 // caseCommits), or on request (see preparePin).
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -100,6 +101,8 @@ import {
 import { baseBlobSync } from '../../../../cli/src/plan/checkout.ts';
 import { parentRowChildren, parsePlan } from '../../../../cli/src/plan/records.ts';
 import { belowFloor, isNewer } from '../../../../cli/src/toolchain/toolchain.ts';
+import { buildConfigs as buildSelectorConfigs, familyTiers, modelSlug as selectorModelSlug } from './lib/selectors.mjs';
+import { deepEquals, parseYaml, stringifyYaml } from './lib/yaml.mjs';
 
 const SCRIPT_PATH = fs.realpathSync(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.dirname(path.dirname(SCRIPT_PATH));
@@ -150,8 +153,6 @@ const GENERATED_PREFIX = 'review-bench-';
 // loop). `agents --bundled` writes `{ configs, bundled: { ompVersion }, ompVersion }`, with the omp release of the
 // vendored agents, which `case` records in the meta.json of each bundled run as `bundledOmp`.
 const CONFIGS_FILE = `${GENERATED_PREFIX}configs.json`;
-// The part of a configuration name that a tier adds. Every other tier adds `-<tier>`.
-const TIER_NAMES = { default: '', priority: '-fast' };
 // `case` and `probe` print the dispatch rule of omp.mjs DISPATCH_CAP.
 const DISPATCH_NOTE = `dispatch at most ${DISPATCH_CAP} agents at a time, so that every arm runs the same way`;
 // The probe is a case folder that score.mjs reads like a case: one run per configuration with one short prompt.
@@ -443,25 +444,10 @@ export function checkPreparationWorkspace(ws) {
   fromScore(() => checkPreparationRuns(ws, (kind, folder) => armSpec(kind, folder.split('-', 1)[0])?.side === BUNDLED));
 }
 
-// A short model name for configuration names: the last path segment of the selector, in lower case.
 export function modelSlug(model) {
-  return model
-    .split('/')
-    .pop()
-    .toLowerCase()
-    .replace(/[^a-z0-9.]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+  return selectorModelSlug(model);
 }
 
-// The tiers that omp takes for a model (see omp.mjs TIER_FAMILIES): the tiers of the tier family of its provider, the
-// text of the selector before the first `/`, or null for a provider in no family. The configurations, the fixer, and
-// the manager use this one test.
-function familyTiers(model) {
-  const family = tierFamily(model);
-  return family === null ? null : TIER_FAMILIES[family].tiers;
-}
-
-// Stops when the tier family of `model` does not take `tier`; `option` names the option of the tier in the message.
 function requireFamilyTier(option, model, tier) {
   const tiers = familyTiers(model);
   if (tiers !== null && !tiers.includes(tier)) {
@@ -469,34 +455,8 @@ function requireFamilyTier(option, model, tier) {
   }
 }
 
-// Every model at every effort with every tier. A name is the effort plus the part of the tier (`TIER_NAMES`; the tier
-// null adds nothing). With more than one model, the model slug comes first. The report uses the names as column
-// names, so the same lists always give the same names. Each tier must be a tier of the tier family of each model with
-// a family (see familyTiers). A model in no tier family gets the single tier null: no name part, no tier override,
-// and no served-tier check. `tiers` null (`agents --bundled` without `--tiers`) gives every model the tier null, so its
-// agents take the tier of the session, as the bundled agents do in ordinary dispatch.
 export function buildConfigs({ models, efforts, tiers }) {
-  const configs = [];
-  for (const model of models) {
-    let prefix = '';
-    if (models.length > 1) {
-      const slug = modelSlug(model);
-      if (!slug) fail(`model ${model} gives no name for its configurations`);
-      prefix = `${slug}-`;
-    }
-    for (const tier of tiers ?? []) requireFamilyTier('--tiers', model, tier);
-    const modelTiers = tiers === null || familyTiers(model) === null ? [null] : tiers;
-    for (const effort of efforts) {
-      for (const tier of modelTiers) {
-        const suffix = tier === null ? '' : (TIER_NAMES[tier] ?? `-${tier}`);
-        configs.push({ name: `${prefix}${effort}${suffix}`, model, effort, tier });
-      }
-    }
-  }
-  const names = configs.map((config) => config.name);
-  const twice = names.find((name, index) => names.indexOf(name) !== index);
-  if (twice) fail(`two models give the configuration name ${twice}; give models with different last path segments`);
-  return configs;
+  return buildSelectorConfigs({ models, efforts, tiers, onError: fail });
 }
 
 export function validateCase(caseData) {
@@ -845,7 +805,7 @@ function checkCopiedFrontmatter(source, copyText, removed, pins, body) {
   const expected = Object.fromEntries(kept(source));
   const actual = Object.fromEntries(kept(copy));
   const changed = [...new Set([...Object.keys(expected), ...Object.keys(actual)])].filter(
-    (key) => !Bun.deepEquals(expected[key], actual[key]),
+    (key) => !deepEquals(expected[key], actual[key]),
   );
   if (changed.length > 0) fail(`the agent copy changed the frontmatter entry ${changed.map(refusalField).join(', ')}`);
   if (copyParts.body !== body) fail('the agent copy changed the body that omp reads');
@@ -1055,22 +1015,134 @@ function writeFocusDiffs(repo, hidden, base, tree, paths, full) {
   }
 }
 
-// The text of the file `file` in the commit `commit`, or null when the commit has no blob there. The base-blob reader
-// resolves each symbolic link on the path, also a folder link; BLOB_ABSENT means absent. A git failure stops `case`,
-// so it is never an absent file; git prints its cause on stderr.
-function baseInstructionText(repo, commit, file) {
-  const blob = baseBlobSync(repo, commit, file);
-  if (blob === BLOB_ABSENT) return null;
-  if (blob === BLOB_FAILED) fail(`the base-blob reader failed on ${commit} ${file}; git printed the cause above`);
-  return git(repo, ['cat-file', 'blob', blob]);
+const MAX_SYMLINK_HOPS = 40;
+const COMMIT_HEX = /^[0-9a-f]{40,64}$/i;
+const COMMIT_TREE_CACHE_LIMIT = 128;
+const commitTreeResolvers = new Map();
+
+export function createCommitTreeResolver(repo, commit) {
+  let rootTreeOid;
+  let rootFailed = false;
+  const treeCache = new Map();
+  const blobCache = new Map();
+
+  const loadRoot = () => {
+    if (rootTreeOid !== undefined) return rootTreeOid;
+    if (rootFailed) return null;
+    const result = runGit(repo, ['cat-file', '--batch-check=%(objectname)'], { input: `${commit}^{tree}\n` });
+    const line = result.stdout.toString('latin1').replace(/\n+$/, '');
+    if (result.status !== 0 || !COMMIT_HEX.test(line)) {
+      if (result.stderr?.length) process.stderr.write(result.stderr);
+      rootFailed = true;
+      return null;
+    }
+    rootTreeOid = line;
+    return rootTreeOid;
+  };
+
+  const loadTree = (treeOid) => {
+    const cached = treeCache.get(treeOid);
+    if (cached !== undefined) return cached;
+    const result = runGit(repo, ['ls-tree', '-z', '--full-tree', treeOid]);
+    if (result.status !== 0) {
+      if (result.stderr?.length) process.stderr.write(result.stderr);
+      return null;
+    }
+    const entries = new Map();
+    for (const record of result.stdout.toString('utf8').split('\0')) {
+      const tab = record.indexOf('\t');
+      if (tab < 0) continue;
+      const [mode = '', , oid = ''] = record.slice(0, tab).split(' ');
+      entries.set(record.slice(tab + 1), { mode, oid });
+    }
+    treeCache.set(treeOid, entries);
+    return entries;
+  };
+
+  const readBlob = (oid) => {
+    const cached = blobCache.get(oid);
+    if (cached !== undefined) return cached;
+    const result = runGit(repo, ['cat-file', 'blob', oid]);
+    if (result.status !== 0) {
+      if (result.stderr?.length) process.stderr.write(result.stderr);
+      return null;
+    }
+    blobCache.set(oid, result.stdout);
+    return result.stdout;
+  };
+
+  const resolve = (target) => {
+    if (typeof target !== 'string') return baseBlobSync(repo, commit, target);
+    const root = loadRoot();
+    if (root === null) return BLOB_FAILED;
+    const trees = [];
+    let rest = target;
+    let links = 0;
+    while (rest !== '') {
+      let part;
+      const slash = rest.indexOf('/');
+      if (slash >= 0) {
+        part = rest.slice(0, slash);
+        rest = rest.slice(slash + 1) || '.';
+      } else {
+        part = rest;
+        rest = '';
+      }
+      if (part === '' || part === '.') continue;
+      if (part === '..') {
+        if (trees.length === 0) return BLOB_ABSENT;
+        trees.pop();
+        continue;
+      }
+      const entries = loadTree(trees.at(-1) ?? root);
+      if (entries === null) return BLOB_FAILED;
+      const entry = entries.get(part);
+      if (entry === undefined) return BLOB_ABSENT;
+      if (entry.mode === '040000') {
+        trees.push(entry.oid);
+      } else if (entry.mode === '120000') {
+        links += 1;
+        if (links > MAX_SYMLINK_HOPS) return BLOB_ABSENT;
+        const linkBuf = readBlob(entry.oid);
+        if (linkBuf === null) return BLOB_FAILED;
+        const linkTarget = linkBuf.toString('utf8');
+        if (linkTarget === '' || linkTarget.startsWith('/')) return BLOB_ABSENT;
+        rest = rest ? `${linkTarget}/${rest}` : linkTarget;
+      } else if (entry.mode === '100644' || entry.mode === '100755') {
+        if (rest) return BLOB_ABSENT;
+        return entry.oid;
+      } else {
+        return BLOB_ABSENT;
+      }
+    }
+    return BLOB_ABSENT;
+  };
+
+  return { resolve, readBlob };
 }
 
-// Writes the base-instructions folder of a review into `dir` (see the base-instructions contract in ../SKILL.md,
-// Workspace): for the repository root and each parent folder of a path that changes from `base` to `tree`, or from
-// `deltaFrom` to `tree` when the round has a delta, a copy of each instruction file (INSTRUCTION_FILES) that the
-// commit `base` holds, under its own path, and the file MANIFEST with one line per checked path, `copied <path>` or
-// `absent <path>`. The delta paths matter: a file that the branch added and a later repair deleted is in the delta
-// diff but not in the full diff. The changed paths leave out the paths of `hidden`, as the diffs do.
+function resolverForCommit(repo, commit) {
+  if (!COMMIT_HEX.test(commit)) return createCommitTreeResolver(repo, commit);
+  const key = `${path.resolve(repo)}\0${commit}`;
+  let resolver = commitTreeResolvers.get(key);
+  if (!resolver) {
+    if (commitTreeResolvers.size >= COMMIT_TREE_CACHE_LIMIT) commitTreeResolvers.clear();
+    resolver = createCommitTreeResolver(repo, commit);
+    commitTreeResolvers.set(key, resolver);
+  }
+  return resolver;
+}
+
+function baseInstructionText(repo, commit, file, resolver = null) {
+  const active = resolver ?? resolverForCommit(repo, commit);
+  const blob = active.resolve(file);
+  if (blob === BLOB_ABSENT) return null;
+  if (blob === BLOB_FAILED) fail(`the base-blob reader failed on ${commit} ${file}; git printed the cause above`);
+  const content = active.readBlob(blob);
+  if (content === null) fail(`the base-blob reader failed on ${commit} ${file}; git printed the cause above`);
+  return content;
+}
+
 function writeBaseInstructions(repo, hidden, base, tree, dir, deltaFrom = null) {
   const folders = new Set(['']);
   const changed = new Set(changedPaths(repo, hidden, base, tree));
@@ -1082,11 +1154,12 @@ function writeBaseInstructions(repo, hidden, base, tree, dir, deltaFrom = null) 
   const out = path.join(dir, BASE_INSTRUCTIONS);
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });
+  const resolver = resolverForCommit(repo, base);
   const manifest = [];
   for (const folder of [...folders].sort()) {
     for (const name of INSTRUCTION_FILES) {
       const file = folder ? `${folder}/${name}` : name;
-      const text = baseInstructionText(repo, base, file);
+      const text = baseInstructionText(repo, base, file, resolver);
       manifest.push(`${text === null ? 'absent' : 'copied'} ${file}`);
       if (text === null) continue;
       fs.mkdirSync(path.join(out, ...folder.split('/')), { recursive: true });
@@ -1096,14 +1169,64 @@ function writeBaseInstructions(repo, hidden, base, tree, dir, deltaFrom = null) 
   fs.writeFileSync(path.join(out, 'MANIFEST'), `${manifest.join('\n')}\n`);
 }
 
-// Writes the files of the index, except the paths that `hidden` leaves out, to `snapshotDir`.
-function checkoutSnapshot(repo, hidden, env, snapshotDir) {
+function copyTreeEntries(srcDir, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isSymbolicLink()) {
+      fs.symlinkSync(fs.readlinkSync(srcPath), destPath);
+    } else if (entry.isDirectory()) {
+      copyTreeEntries(srcPath, destPath);
+    } else {
+      const stat = fs.lstatSync(srcPath);
+      fs.copyFileSync(srcPath, destPath, fs.constants.COPYFILE_FICLONE);
+      fs.chmodSync(destPath, stat.mode & 0o777);
+    }
+  }
+}
+
+function checkoutSnapshotDirect(repo, hidden, env, snapshotDir) {
   const files = git(repo, ['ls-files', '-z', '--', ...hidden], { env })
     .toString()
     .split('\0')
     .filter(Boolean);
   const input = files.map((file) => `${file}\0`).join('');
   git(repo, ['checkout-index', '-f', `--prefix=${snapshotDir}${path.sep}`, '-z', '--stdin'], { env, input });
+}
+
+function checkoutSnapshot(repo, hidden, env, snapshotDir, { treeCacheDir = null, treeOid = null } = {}) {
+  if (treeCacheDir) {
+    const oid = treeOid ?? writeTree(repo, env);
+    const key = hidden.length
+      ? `${oid}-${createHash('sha256').update(hidden.join('\0')).digest('hex').slice(0, 16)}`
+      : oid;
+    const cachedDir = path.join(treeCacheDir, key);
+    const readyFile = path.join(treeCacheDir, `${key}.ready`);
+    if (!fs.existsSync(readyFile) || !fs.existsSync(cachedDir)) {
+      fs.mkdirSync(treeCacheDir, { recursive: true });
+      const tempDir = path.join(treeCacheDir, `.${key}.${process.pid}.${Date.now()}`);
+      fs.rmSync(tempDir, { recursive: true, force: true });
+      fs.mkdirSync(tempDir, { recursive: true });
+      try {
+        checkoutSnapshotDirect(repo, hidden, env, tempDir);
+        if (!fs.existsSync(readyFile)) {
+          fs.rmSync(cachedDir, { recursive: true, force: true });
+          fs.renameSync(tempDir, cachedDir);
+          fs.writeFileSync(readyFile, `${oid}\n`);
+        } else {
+          fs.rmSync(tempDir, { recursive: true, force: true });
+        }
+      } catch (error) {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+        throw error;
+      }
+    }
+    fs.rmSync(snapshotDir, { recursive: true, force: true });
+    copyTreeEntries(cachedDir, snapshotDir);
+    return;
+  }
+  checkoutSnapshotDirect(repo, hidden, env, snapshotDir);
 }
 
 // Runs `work` with a git index of its own in `dir`, so that the index of the repository stays unchanged.
@@ -1419,12 +1542,21 @@ function readReviewed(repo, env, { caseData, commits, sources }) {
 // the key folder lands there under its own name. A code case also gets its base-instructions folder from the case base
 // commit. For a code case, the result is the reviewed tree, else null.
 function buildCaseWorkspace({ repo, caseData, commits, hidden, casePath, sources, caseDir, paths }) {
+  let planDiffText = null;
+  if (caseData.kind === 'plan-delta') {
+    const noIndexFlags = ['--no-color', '--no-ext-diff', '--no-textconv'];
+    const result = runGit(repo, ['diff', '--no-index', ...noIndexFlags, sources.previous_body, sources.plan]);
+    if (result.status === 0) fail(`case ${caseData.id}: previous_body and plan are identical`);
+    if (result.status !== 1) fail(`git diff --no-index failed: ${escapeDisplay(result.stderr.toString().trim())}`);
+    planDiffText = relabelDiff(result.stdout.toString(), 'plan.md');
+  }
   fs.mkdirSync(caseDir, { recursive: true });
   fs.copyFileSync(casePath, paths.caseFile);
   fs.copyFileSync(sources.plan, paths.plan);
   if (sources.previous_review) fs.copyFileSync(sources.previous_review, paths.previousReview);
   if (sources.rejection) fs.copyFileSync(sources.rejection, paths.rejection);
 
+  const treeCacheDir = path.join(path.dirname(caseDir), '.trees');
   const reviewed = withIndex(caseDir, (env) => {
     readReviewed(repo, env, { caseData, commits, sources });
     let tree = null;
@@ -1433,25 +1565,204 @@ function buildCaseWorkspace({ repo, caseData, commits, hidden, casePath, sources
       const full = treeDiff(repo, hidden, commits.base, tree);
       fs.writeFileSync(paths.fullDiff, full);
       writeFocusDiffs(repo, hidden, commits.base, tree, paths, full);
-      // A code-delta case also takes the parent folders of the paths of its delta diff (commits.delta_base is set only
-      // for that kind).
       writeBaseInstructions(repo, hidden, commits.base, tree, caseDir, commits.delta_base);
       if (caseData.kind === 'code-delta') {
         fs.writeFileSync(paths.deltaDiff, treeDiff(repo, hidden, commits.delta_base, tree));
       }
     }
-    checkoutSnapshot(repo, hidden, env, paths.snapshot);
+    checkoutSnapshot(repo, hidden, env, paths.snapshot, { treeCacheDir, treeOid: tree });
     return tree;
   });
 
-  if (caseData.kind === 'plan-delta') {
-    const noIndexFlags = ['--no-color', '--no-ext-diff', '--no-textconv'];
-    const result = runGit(repo, ['diff', '--no-index', ...noIndexFlags, sources.previous_body, sources.plan]);
-    if (result.status === 0) fail(`case ${caseData.id}: previous_body and plan are identical`);
-    if (result.status !== 1) fail(`git diff --no-index failed: ${escapeDisplay(result.stderr.toString().trim())}`);
-    fs.writeFileSync(paths.planDiff, relabelDiff(result.stdout.toString(), 'plan.md'));
+  if (planDiffText !== null) {
+    fs.writeFileSync(paths.planDiff, planDiffText);
   }
   return reviewed;
+}
+
+function standaloneStagingDigest({ casePath, commits, hidden, sources }) {
+  const hash = createHash('sha256');
+  const feedFile = (label, file) => {
+    if (!file) return;
+    const bytes = fs.readFileSync(file);
+    hash.update(`${label}\0${bytes.length}\0`);
+    hash.update(bytes);
+    hash.update('\0');
+  };
+  feedFile('caseFile', casePath);
+  hash.update(`commits\0${JSON.stringify(commits)}\0hidden\0${hidden.join('\0')}\0`);
+  for (const key of Object.keys(sources).sort()) {
+    feedFile(`source:${key}`, sources[key]);
+  }
+  return hash.digest('hex');
+}
+
+function requiredCaseDiffPaths(caseData, paths) {
+  if (!isPlanKind(caseData.kind)) {
+    return [
+      paths.fullDiff,
+      ...Object.values(paths.focus ?? {}),
+      ...(caseData.kind === 'code-delta' ? [paths.deltaDiff] : []),
+    ];
+  }
+  return caseData.kind === 'plan-delta' ? [paths.planDiff] : [];
+}
+
+function isStandaloneCaseCurrent({ caseDir, caseData, paths, casePath, sources, digest }) {
+  const marker = path.join(caseDir, '.staged-digest');
+  if (!fs.existsSync(marker) || fs.readFileSync(marker, 'utf8').trim() !== digest) return false;
+  if (!fs.existsSync(paths.caseFile) || !fs.existsSync(paths.plan) || !fs.existsSync(paths.snapshot)) return false;
+  for (const diffFile of requiredCaseDiffPaths(caseData, paths)) {
+    if (!fs.existsSync(diffFile)) return false;
+  }
+  try {
+    if (!fs.statSync(paths.snapshot).isDirectory() || fs.readdirSync(paths.snapshot).length === 0) return false;
+    if (!isPlanKind(caseData.kind)) {
+      if (!fs.existsSync(paths.baseInstructions) || !fs.statSync(paths.baseInstructions).isDirectory()) return false;
+    }
+    if (!fs.readFileSync(paths.caseFile).equals(fs.readFileSync(casePath))) return false;
+    if (!fs.readFileSync(paths.plan).equals(fs.readFileSync(sources.plan))) return false;
+    if (sources.previous_review) {
+      if (!fs.existsSync(paths.previousReview) || !fs.readFileSync(paths.previousReview).equals(fs.readFileSync(sources.previous_review))) {
+        return false;
+      }
+    }
+    if (sources.rejection) {
+      if (!fs.existsSync(paths.rejection) || !fs.readFileSync(paths.rejection).equals(fs.readFileSync(sources.rejection))) {
+        return false;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function writeDigestAtomically(caseDir, digest) {
+  const marker = path.join(caseDir, '.staged-digest');
+  const temp = path.join(caseDir, `.staged-digest.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
+  fs.writeFileSync(temp, `${digest}\n`);
+  fs.renameSync(temp, marker);
+}
+
+function swapStagedCaseInputs(tempCaseDir, caseDir, digest) {
+  if (!fs.existsSync(caseDir)) {
+    writeDigestAtomically(tempCaseDir, digest);
+    fs.renameSync(tempCaseDir, caseDir);
+    return;
+  }
+  fs.writeFileSync(path.join(tempCaseDir, '.staged-digest'), `${digest}\n`);
+  const stageOrder = (name) => {
+    if (name === '.staged-digest') return 3;
+    if (name === 'case.json') return 2;
+    return 1;
+  };
+  const stagedNames = fs
+    .readdirSync(tempCaseDir)
+    .sort((left, right) => stageOrder(left) - stageOrder(right) || left.localeCompare(right));
+  const stagedSet = new Set(stagedNames);
+  const managedDirs = new Set(['snapshot', BASE_INSTRUCTIONS]);
+
+  const toBackup = [];
+  for (const entry of fs.readdirSync(caseDir, { withFileTypes: true })) {
+    const isManagedOptionalFile =
+      entry.isFile() &&
+      (entry.name.endsWith('.diff') || entry.name === 'previous-review.md' || entry.name === 'rejection.md');
+    const isManagedDir = entry.isDirectory() && managedDirs.has(entry.name);
+    if (stagedSet.has(entry.name) || isManagedDir || isManagedOptionalFile || entry.name === '.staged-digest') {
+      toBackup.push(entry.name);
+    }
+  }
+
+  const backupDir = path.join(
+    path.dirname(caseDir),
+    `.backup-${path.basename(caseDir)}-${process.pid}-${randomBytes(4).toString('hex')}`,
+  );
+  fs.mkdirSync(backupDir, { recursive: true });
+
+  const backedUp = [];
+  const installed = [];
+  try {
+    for (const name of toBackup) {
+      fs.renameSync(path.join(caseDir, name), path.join(backupDir, name));
+      backedUp.push(name);
+    }
+    for (const name of stagedNames) {
+      fs.renameSync(path.join(tempCaseDir, name), path.join(caseDir, name));
+      installed.push(name);
+    }
+  } catch (error) {
+    for (let index = installed.length - 1; index >= 0; index -= 1) {
+      const name = installed[index];
+      const destPath = path.join(caseDir, name);
+      if (fs.existsSync(destPath)) {
+        try {
+          fs.renameSync(destPath, path.join(tempCaseDir, name));
+        } catch {
+          fs.rmSync(destPath, { recursive: true, force: true });
+        }
+      }
+    }
+    for (let index = backedUp.length - 1; index >= 0; index -= 1) {
+      const name = backedUp[index];
+      const backupPath = path.join(backupDir, name);
+      const origPath = path.join(caseDir, name);
+      if (fs.existsSync(backupPath) && !fs.existsSync(origPath)) {
+        fs.renameSync(backupPath, origPath);
+      }
+    }
+    fs.rmSync(backupDir, { recursive: true, force: true });
+    throw error;
+  }
+
+  fs.rmSync(backupDir, { recursive: true, force: true });
+  fs.rmSync(tempCaseDir, { recursive: true, force: true });
+}
+
+export function prepareStandaloneCaseWorkspace({ repo, casePath, keys, ws }) {
+  const resolvedCase = path.resolve(casePath);
+  const caseData = validateCase(readJson(resolvedCase));
+  if (path.basename(resolvedCase) !== `${caseData.id}.json`) {
+    fail(`case file ${refusalField(resolvedCase)} must be named ${caseData.id}.json`);
+  }
+  const keyDir = keyFolder(caseData, keys);
+  const resolvedWs = path.resolve(ws);
+  const caseDir = path.join(resolvedWs, caseData.id);
+  const paths = workspacePaths(caseDir, caseData);
+  const sources = caseSources(caseData, path.dirname(resolvedCase), keyDir);
+  const commits = caseCommits(repo, caseData, resolvedCase);
+  const hidden = hiddenPathspec(repo, caseData);
+  const digest = standaloneStagingDigest({ casePath: resolvedCase, commits, hidden, sources });
+  if (!isStandaloneCaseCurrent({ caseDir, caseData, paths, casePath: resolvedCase, sources, digest })) {
+    fs.mkdirSync(resolvedWs, { recursive: true });
+    const tempCaseDir = path.join(resolvedWs, `.stage-${caseData.id}-${process.pid}-${randomBytes(4).toString('hex')}`);
+    const tempPaths = workspacePaths(tempCaseDir, caseData);
+    try {
+      buildCaseWorkspace({
+        repo,
+        caseData,
+        commits,
+        hidden,
+        casePath: resolvedCase,
+        sources,
+        caseDir: tempCaseDir,
+        paths: tempPaths,
+      });
+      if (!fs.existsSync(tempPaths.snapshot) || fs.readdirSync(tempPaths.snapshot).length === 0) {
+        fail(`staged snapshot for case ${caseData.id} is empty`);
+      }
+      for (const diffFile of requiredCaseDiffPaths(caseData, tempPaths)) {
+        if (!fs.existsSync(diffFile)) {
+          fail(`staged diff ${path.basename(diffFile)} for case ${caseData.id} is missing`);
+        }
+      }
+      swapStagedCaseInputs(tempCaseDir, caseDir, digest);
+    } catch (error) {
+      fs.rmSync(tempCaseDir, { recursive: true, force: true });
+      throw error;
+    }
+  }
+  return { caseData, caseDir, paths, commits };
 }
 
 // The lines that a one-file diff removes, without the blank lines: the text that the diff changes.
@@ -1920,6 +2231,8 @@ export function prepareCase(options, repo) {
   const loopModes = new Map();
   const overlays = new Map();
   const judgeContracts = path.join(path.dirname(caseDir), JUDGE_CONTRACTS);
+  const treeCacheDir = path.join(path.dirname(caseDir), '.trees');
+  const hadTreeCache = fs.existsSync(treeCacheDir);
   const judgeCopies = [];
   const managerConfig = manager ? { managerConfig: manager } : {};
   // With --extend or a new look, a code case folder of an earlier version has no base-instructions folder; this call
@@ -1997,6 +2310,7 @@ export function prepareCase(options, repo) {
     for (const dir of [...(extending ? added : [caseDir]), ...judgeCopies]) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+    if (!hadTreeCache) fs.rmSync(treeCacheDir, { recursive: true, force: true });
     removeIfEmpty(judgeContracts);
     throw error;
   }
@@ -2724,8 +3038,8 @@ function parseHelper(options, role, defaults) {
 // config.yml loses its comments.
 const PROJECT_CONFIG_FILE = {
   file: PROJECT_CONFIG,
-  parse: (text) => Bun.YAML.parse(text) ?? {},
-  format: (data) => `${Bun.YAML.stringify(data, null, 2).replace(/\n*$/, '')}\n`,
+  parse: (text) => parseYaml(text) ?? {},
+  format: (data) => stringifyYaml(data),
 };
 const LEGACY_SETTINGS_FILE = {
   file: LEGACY_PROJECT_SETTINGS,

@@ -1,0 +1,1506 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, test, vi } from 'vitest';
+import { spawnProcessGroup } from '../scripts/lib/process.mjs';
+import { prepareStandaloneCaseWorkspace } from '../scripts/prepare.mjs';
+import { parseRunArgs, runHeadlessBenchmark } from '../scripts/run.mjs';
+import * as score from '../scripts/score.mjs';
+import { gitIn, neutralScratch, put, readJson, SKILL_DIR, VERIFIED_OMP } from './helpers.mjs';
+
+const tempDirs = [];
+function makeTempRoot() {
+  const dir = neutralScratch();
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const CODE_BLOCK = [
+  '### Code review round 1',
+  '',
+  'Code-review: fixes-required',
+  '',
+  '## Standards',
+  '',
+  '- [HIGH] Bug - src/app.mjs:1 - returns wrong constant - return 2 instead of 1 - class: wrong return value',
+  '',
+  '## Spec',
+  '',
+  'None.',
+].join('\n');
+
+const PLAN_BLOCK = [
+  '### Plan review round 1',
+  '',
+  'Plan-review: pass',
+  '',
+  'None.',
+  '',
+  'Notes:',
+  '',
+  'None.',
+].join('\n');
+
+function createSyntheticRepo(root, { includePlanCase = false, includePlugin = false } = {}) {
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(repo, { recursive: true });
+  gitIn(repo, 'init', '-q', '-b', 'main');
+  put(repo, 'SoT/toolchain.json', {
+    tools: { omp: { floor: VERIFIED_OMP, verified: VERIFIED_OMP } },
+  });
+  put(repo, 'AGENTS.md', '# Root rules\n');
+  put(repo, 'src/app.mjs', 'export const value = 1;\n');
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'base');
+  const base = gitIn(repo, 'rev-parse', 'HEAD').trim();
+
+  put(repo, 'src/app.mjs', 'export const value = 2;\n');
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'head');
+  const head = gitIn(repo, 'rev-parse', 'HEAD').trim();
+
+  if (includePlugin) {
+    put(repo, 'SoT/.omp/plugin/agents/code-reviewer.md', '---\nname: code-reviewer\n---\n# Code Reviewer Agent\n');
+    put(repo, 'SoT/.omp/plugin/skills/code-reviewer/SKILL.md', '---\nname: code-reviewer\n---\n# Code Skill\n');
+    put(repo, 'SoT/.omp/plugin/skills/code-reviewer/references/correctness.md', 'LENS_CORRECTNESS_MARKER\n');
+    put(repo, 'SoT/.omp/plugin/skills/code-reviewer/references/spec-and-tests.md', 'LENS_SPEC_MARKER\n');
+    put(repo, 'SoT/.omp/plugin/skills/code-reviewer/references/text-and-safety.md', 'LENS_TEXT_SAFETY_MARKER\n');
+    put(repo, 'SoT/.omp/plugin/skills/code-reviewer/references/delta.md', 'CODE_DELTA_MARKER\n');
+    put(repo, 'SoT/.omp/plugin/agents/plan-reviewer.md', '---\nname: plan-reviewer\n---\n# Plan Reviewer Agent\n');
+    put(repo, 'SoT/.omp/plugin/skills/plan-reviewer/SKILL.md', '---\nname: plan-reviewer\n---\n# Plan Skill\n');
+    put(repo, 'SoT/.omp/plugin/skills/plan-reviewer/references/checklist.md', 'PLAN_CHECKLIST_MARKER\n');
+    put(repo, 'SoT/.omp/plugin/skills/plan-reviewer/references/delta.md', 'PLAN_DELTA_MARKER\n');
+  }
+
+  const casesDir = path.join(root, 'cases');
+  for (const [id, issue] of [
+    ['code-1', 101],
+    ['code-2', 102],
+  ]) {
+    put(casesDir, `dev/${id}-plan.md`, `# Plan ${issue}\n\n## Goal\nReturn 2.\n`);
+    put(casesDir, `dev/${id}.json`, {
+      id,
+      kind: 'code',
+      split: 'dev',
+      issue,
+      round: 1,
+      base,
+      head,
+      plan: `${id}-plan.md`,
+      known: [{ id: `D${issue}`, locator: 'src/app.mjs:1', severity: 'HIGH', title: 'wrong constant' }],
+    });
+  }
+  if (includePlanCase) {
+    put(
+      casesDir,
+      'dev/plan-1-plan.md',
+      [
+        '# Plan 201',
+        '',
+        '## Goal',
+        'Return 2.',
+        '',
+        '## Research',
+        'Check official docs.',
+        '',
+        '## Steps',
+        '| Id | Step | Task | Files | Depends | Effect | Status | Done when |',
+        '| --- | --- | --- | --- | --- | --- | --- | --- |',
+        '| S1 | 1 | Update value | `src/app.mjs` | - | code | planned | returns 2 |',
+        '',
+        '## Acceptance',
+        '- Check app.',
+        '',
+        '## Do not touch',
+        '- None.',
+        '',
+        '## Open questions',
+        '- None.',
+      ].join('\n') + '\n',
+    );
+    put(casesDir, 'dev/plan-1.json', {
+      id: 'plan-1',
+      kind: 'plan',
+      split: 'dev',
+      issue: 201,
+      round: 1,
+      repo_ref: head,
+      seeded: false,
+      plan: 'plan-1-plan.md',
+      known: [{ id: 'P201', locator: 'Steps', kind: 'goal_fit', title: 'missing check' }],
+    });
+  }
+  return { repo, casesDir, base, head };
+}
+
+function writeMockOmp(
+  root,
+  {
+    version = VERIFIED_OMP,
+    probeFail = false,
+    probeServedModel = null,
+    probeServedThinking = null,
+    probeServedTier = 'default',
+    probeOmitSession = false,
+    omitSession = false,
+    emptyReply = false,
+    preambleThenEmptyFinal = false,
+    grepPatterns = null,
+    readOutside = null,
+    webSearchUrl = null,
+    failAfterCount = null,
+    failErrorText = null,
+    delayMs = 0,
+    sleepAndSpawn = false,
+    logFile,
+    pidFile,
+    counterFile,
+  } = {},
+) {
+  const script = path.join(root, `mock-omp-${Math.random().toString(36).slice(2, 8)}.mjs`);
+  const code = `#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const version = ${JSON.stringify(version)};
+const probeFail = ${JSON.stringify(probeFail)};
+const probeServedModel = ${JSON.stringify(probeServedModel)};
+const probeServedThinking = ${JSON.stringify(probeServedThinking)};
+const probeServedTier = ${JSON.stringify(probeServedTier)};
+const probeOmitSession = ${JSON.stringify(probeOmitSession)};
+const omitSession = ${JSON.stringify(omitSession)};
+const emptyReply = ${JSON.stringify(emptyReply)};
+const preambleThenEmptyFinal = ${JSON.stringify(preambleThenEmptyFinal)};
+const grepPatterns = ${JSON.stringify(grepPatterns)};
+const readOutside = ${JSON.stringify(readOutside)};
+const webSearchUrl = ${JSON.stringify(webSearchUrl)};
+const failAfterCount = ${JSON.stringify(failAfterCount)};
+const failErrorText = ${JSON.stringify(failErrorText)};
+const delayMs = ${JSON.stringify(delayMs)};
+const sleepAndSpawn = ${JSON.stringify(sleepAndSpawn)};
+const logFile = ${JSON.stringify(logFile ?? null)};
+const pidFile = ${JSON.stringify(pidFile ?? null)};
+const counterFile = ${JSON.stringify(counterFile ?? null)};
+
+const VALUE_FLAGS = new Set([
+  '--model', '--thinking', '--tools', '--cwd', '--session-dir', '--mode', '--config',
+  '--approval-mode', '--max-time', '--max-cost', '--service-tier', '--system-prompt',
+  '--append-system-prompt', '--output-schema', '--output-schema-mode', '--warn-cost',
+  '--add-dir', '--session', '--session-id', '--provider', '--api-key', '--skills',
+  '--skill', '--only-mcp', '--hook', '--extension', '-e', '--plugin-dir', '--export',
+]);
+const SWITCH_FLAGS = new Set([
+  '-p', '--print', '--no-tools', '--no-extensions', '--no-skills', '--no-rules',
+  '--no-context-files', '--no-lsp', '--no-title', '--no-session', '--no-pty',
+  '--no-ui', '--auto-approve', '--version',
+]);
+const ALLOWED_BUILTIN_TOOLS = new Set([
+  'read', 'grep', 'glob', 'web_search', 'edit', 'write', 'bash', 'python', 'fetch',
+  'notebook', 'lsp', 'ast_grep', 'ast_edit', 'task', 'todo_write', 'ask', 'yield',
+  'calc', 'ssh', 'browser',
+]);
+
+if (args[0] === '--version') {
+  console.log('omp/' + version);
+  process.exit(0);
+}
+if (args[0] === 'models' && args[1] === 'find') {
+  const selector = args[2];
+  const slash = selector.indexOf('/');
+  console.log(JSON.stringify({
+    models: [{
+      selector,
+      provider: selector.slice(0, slash),
+      id: selector.slice(slash + 1),
+      thinking: ['low', 'medium', 'high'],
+    }],
+  }));
+  process.exit(0);
+}
+
+const parsed = {};
+const positionals = [];
+for (let i = 0; i < args.length; i += 1) {
+  const token = args[i];
+  if (SWITCH_FLAGS.has(token)) {
+    parsed[token] = true;
+    continue;
+  }
+  if (VALUE_FLAGS.has(token)) {
+    const val = args[i + 1];
+    if (val === undefined) {
+      console.error('Missing value for flag: ' + token);
+      process.exit(2);
+    }
+    parsed[token] = val;
+    i += 1;
+    continue;
+  }
+  if (token.startsWith('-')) {
+    console.error('Unknown flag: ' + token);
+    process.exit(2);
+  }
+  positionals.push(token);
+}
+
+if (parsed['--tools']) {
+  for (const tool of parsed['--tools'].split(',').map((t) => t.trim()).filter(Boolean)) {
+    if (!ALLOWED_BUILTIN_TOOLS.has(tool)) {
+      console.error('Built-in tool unavailable in this session: ' + tool + '.');
+      process.exit(2);
+    }
+  }
+}
+if (parsed['--max-time'] && !/^\\d+(?:\\.\\d+)?[smh]?$/.test(parsed['--max-time'])) {
+  console.error('Invalid --max-time: ' + parsed['--max-time']);
+  process.exit(2);
+}
+if (parsed['--approval-mode'] && !['always-ask', 'always-ask-cached', 'write', 'yolo'].includes(parsed['--approval-mode'])) {
+  console.error('Invalid --approval-mode: ' + parsed['--approval-mode']);
+  process.exit(2);
+}
+
+const modelSelector = parsed['--model'] ?? 'openai-codex/gpt-6.3-astra';
+const thinking = parsed['--thinking'] ?? 'medium';
+const sessionDir = parsed['--session-dir'];
+const cwd = parsed['--cwd'] ?? process.cwd();
+const toolsArg = parsed['--tools'] ?? null;
+const maxCostArg = parsed['--max-cost'] ?? null;
+const prompt = positionals[positionals.length - 1] ?? '';
+const isProbe = prompt.trim() === 'Reply with ok.';
+
+if (isProbe && probeFail) {
+  console.error('simulated probe failure');
+  process.exit(1);
+}
+
+if (sleepAndSpawn && !isProbe) {
+  const grandchild = spawn('sleep', ['30'], { stdio: 'ignore' });
+  if (pidFile) fs.writeFileSync(pidFile, String(grandchild.pid));
+  setTimeout(() => process.exit(0), 30000);
+} else {
+  const finish = () => {
+    let callNumber = 0;
+    if (!isProbe && counterFile) {
+      callNumber = fs.existsSync(counterFile) ? Number(fs.readFileSync(counterFile, 'utf8').trim()) : 0;
+      callNumber += 1;
+      fs.writeFileSync(counterFile, String(callNumber));
+    }
+    if (!isProbe && failAfterCount !== null && callNumber === failAfterCount) {
+      console.error(failErrorText ?? 'simulated task failure');
+      process.exit(1);
+    }
+
+    const workEntries = fs.existsSync(cwd) ? fs.readdirSync(cwd).sort() : [];
+    const caseDir = path.resolve(cwd, '../../..');
+    const wsDir = path.dirname(caseDir);
+    const manifestExists = fs.existsSync(path.join(wsDir, 'manifest.json'));
+    const caseId = path.basename(caseDir);
+    if (logFile) {
+      fs.appendFileSync(
+        logFile,
+        JSON.stringify({
+          isProbe,
+          caseId,
+          cwd,
+          workEntries,
+          toolsArg,
+          maxCostArg,
+          modelSelector,
+          thinking,
+          manifestExists,
+          promptLength: prompt.length,
+          hasCorrectnessLens: prompt.includes('LENS_CORRECTNESS_MARKER') || prompt.includes('correctness'),
+          hasSpecLens: prompt.includes('LENS_SPEC_MARKER') || prompt.includes('spec-and-tests'),
+          hasTextSafetyLens: prompt.includes('LENS_TEXT_SAFETY_MARKER') || prompt.includes('text-and-safety'),
+        }) + '\\n',
+      );
+    }
+
+    const effectiveModel = isProbe && probeServedModel ? probeServedModel : modelSelector;
+    const effectiveThinking = isProbe && probeServedThinking ? probeServedThinking : thinking;
+    const slash = effectiveModel.indexOf('/');
+    const provider = effectiveModel.slice(0, slash);
+    const modelId = effectiveModel.slice(slash + 1);
+    const isPlan = prompt.includes('Plan review of plan issue');
+    const replyText = isProbe ? 'ok' : emptyReply ? '' : isPlan ? ${JSON.stringify(PLAN_BLOCK)} : ${JSON.stringify(CODE_BLOCK)};
+
+    const toolCalls = [];
+    const toolResults = [];
+    if (!isProbe) {
+      toolCalls.push({ type: 'toolCall', id: 'tc1', name: 'read', arguments: { path: path.join(cwd, 'plan.md') } });
+      if (Array.isArray(grepPatterns)) {
+        for (const [idx, pattern] of grepPatterns.entries()) {
+          toolCalls.push({
+            type: 'toolCall',
+            id: 'tc-grep-' + idx,
+            name: 'grep',
+            arguments: { path: path.join(cwd, 'snapshot'), pattern },
+          });
+        }
+      }
+      if (readOutside) {
+        toolCalls.push({ type: 'toolCall', id: 'tc2', name: 'read', arguments: { path: readOutside } });
+      }
+      if (webSearchUrl) {
+        toolCalls.push({ type: 'toolCall', id: 'tc3', name: 'web_search', arguments: { query: 'node fs docs' } });
+        toolResults.push({
+          type: 'message',
+          timestamp: '2026-12-23T12:00:03.000Z',
+          runtime: { version },
+          message: {
+            role: 'toolResult',
+            toolCallId: 'tc3',
+            isError: false,
+            content: [{ type: 'text', text: 'Official docs: ' + webSearchUrl }],
+          },
+        });
+      }
+    }
+
+    const effectiveTier = isProbe ? probeServedTier : 'default';
+    let assistantEntries;
+    let stdoutMessages;
+    if (isProbe) {
+      const probeMsg = {
+        role: 'assistant',
+        provider,
+        model: modelId,
+        serviceTier: effectiveTier,
+        stopReason: 'stop',
+        usage: { input: 100, cacheRead: 0, cacheWrite: 0, output: 10, cost: { total: 0.001 } },
+        content: [{ type: 'text', text: replyText }],
+      };
+      assistantEntries = [
+        { type: 'message', timestamp: '2026-12-23T12:00:02.000Z', runtime: { version }, message: probeMsg },
+      ];
+      stdoutMessages = [probeMsg];
+    } else if (preambleThenEmptyFinal) {
+      const preambleMsg = {
+        role: 'assistant',
+        provider,
+        model: modelId,
+        serviceTier: effectiveTier,
+        stopReason: 'toolUse',
+        usage: { input: 300, cacheRead: 0, cacheWrite: 0, output: 20, cost: { total: 0.005 } },
+        content: [{ type: 'text', text: 'I will inspect the plan.' }, ...toolCalls],
+      };
+      const emptyDiscardedMsg = {
+        role: 'assistant',
+        provider,
+        model: modelId,
+        serviceTier: effectiveTier,
+        stopReason: 'stop',
+        usage: { input: 400, cacheRead: 100, cacheWrite: 0, output: 0, cost: { total: 0.01 } },
+        content: [],
+      };
+      assistantEntries = [
+        { type: 'message', timestamp: '2026-12-23T12:00:02.000Z', runtime: { version }, message: preambleMsg },
+        {
+          type: 'message',
+          timestamp: '2026-12-23T12:00:03.000Z',
+          runtime: { version },
+          message: {
+            role: 'toolResult',
+            toolCallId: 'tc1',
+            isError: false,
+            content: [{ type: 'text', text: '# Plan' }],
+          },
+        },
+        {
+          type: 'model_usage',
+          timestamp: '2026-12-23T12:00:04.000Z',
+          runtime: { version },
+          purpose: 'discarded-turn',
+          provider,
+          model: modelId,
+          usage: { input: 400, cacheRead: 100, cacheWrite: 0, output: 0, cost: { total: 0.01 } },
+        },
+      ];
+      stdoutMessages = [preambleMsg, emptyDiscardedMsg];
+    } else {
+      const toolTurnMsg = {
+        role: 'assistant',
+        provider,
+        model: modelId,
+        serviceTier: effectiveTier,
+        stopReason: 'toolUse',
+        usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 20, cost: { total: 0.005 } },
+        content: toolCalls,
+      };
+      const finalTurnMsg = {
+        role: 'assistant',
+        provider,
+        model: modelId,
+        serviceTier: effectiveTier,
+        stopReason: 'stop',
+        usage: { input: 200, cacheRead: 100, cacheWrite: 0, output: 100, cost: { total: 0.01 } },
+        content: replyText ? [{ type: 'text', text: replyText }] : [],
+      };
+      assistantEntries = [
+        { type: 'message', timestamp: '2026-12-23T12:00:02.000Z', runtime: { version }, message: toolTurnMsg },
+        {
+          type: 'message',
+          timestamp: '2026-12-23T12:00:03.000Z',
+          runtime: { version },
+          message: {
+            role: 'toolResult',
+            toolCallId: 'tc1',
+            isError: false,
+            content: [{ type: 'text', text: '# Plan' }],
+          },
+        },
+        ...toolResults,
+        { type: 'message', timestamp: '2026-12-23T12:00:04.000Z', runtime: { version }, message: finalTurnMsg },
+      ];
+      stdoutMessages = [toolTurnMsg, finalTurnMsg];
+    }
+
+    const entries = [
+      { type: 'session', version: 1 },
+      { type: 'model_change', model: effectiveModel, runtime: { version } },
+      { type: 'thinking_level_change', thinkingLevel: effectiveThinking, runtime: { version } },
+      {
+        type: 'message',
+        timestamp: '2026-12-23T12:00:00.000Z',
+        runtime: { version },
+        message: { role: 'user', content: prompt },
+      },
+      ...assistantEntries,
+    ];
+    const shouldWriteSession = isProbe ? !probeOmitSession : !omitSession;
+    if (sessionDir && shouldWriteSession) {
+      fs.mkdirSync(sessionDir, { recursive: true });
+      fs.writeFileSync(path.join(sessionDir, 'run.jsonl'), entries.map((item) => JSON.stringify(item)).join('\\n') + '\\n');
+    }
+    for (const message of stdoutMessages) {
+      console.log(JSON.stringify({ type: 'message_end', message }));
+    }
+    process.exit(0);
+  };
+  if (!isProbe && delayMs > 0) setTimeout(finish, delayMs);
+  else finish();
+}
+`;
+  fs.writeFileSync(script, code);
+  fs.chmodSync(script, 0o755);
+  return script;
+}
+
+test('run.mjs preflight fails fast on invalid concurrency, version mismatch, probe failures, missing keys, and --out-report without judgments', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root);
+  const ws = path.join(root, 'ws-preflight');
+
+  assert.throws(
+    () =>
+      parseRunArgs([
+        '--out',
+        ws,
+        '--configs',
+        'openai-codex/gpt-6.3-astra:medium',
+        '--cases',
+        'code-1',
+        '--concurrency',
+        '9',
+      ]),
+    /between 1 and 8/,
+  );
+
+  assert.throws(
+    () =>
+      parseRunArgs([
+        '--out',
+        ws,
+        '--configs',
+        'openai-codex/gpt-6.3-astra:medium',
+        '--cases',
+        'code-1',
+        '--judge-model',
+        'openai/gpt-5',
+        '--judge-effort',
+        'high',
+      ]),
+    /shares family openai/,
+  );
+
+  const missingKeysLog = path.join(root, 'missing-keys.log');
+  const missingKeysOmp = writeMockOmp(root, { logFile: missingKeysLog });
+  const missingKeysOpts = parseRunArgs([
+    '--out',
+    ws,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+    '--keys',
+    path.join(root, 'does-not-exist-keys'),
+  ]);
+  await assert.rejects(
+    () => runHeadlessBenchmark(missingKeysOpts, { repoRoot: repo, ompBin: missingKeysOmp }),
+    /--keys directory does not exist/,
+  );
+  assert.equal(fs.existsSync(missingKeysLog), false, 'missing --keys must fail before probe spend');
+  assert.equal(fs.existsSync(path.join(ws, 'manifest.json')), false);
+
+  const reportNoJudgeOpts = parseRunArgs([
+    '--out',
+    ws,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+    '--out-report',
+    path.join(root, 'out.md'),
+  ]);
+  await assert.rejects(
+    () => runHeadlessBenchmark(reportNoJudgeOpts, { repoRoot: repo, ompBin: missingKeysOmp }),
+    /requires an existing.*judgments\.json/,
+  );
+  assert.equal(fs.existsSync(missingKeysLog), false, '--out-report without judge/judgments must fail before probe');
+
+  const badVersionOmp = writeMockOmp(root, { version: '19.0.0' });
+  const badVersionOpts = parseRunArgs([
+    '--out',
+    ws,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+  ]);
+  await assert.rejects(
+    () => runHeadlessBenchmark(badVersionOpts, { repoRoot: repo, ompBin: badVersionOmp }),
+    /19\.0\.0/,
+  );
+  assert.equal(fs.existsSync(path.join(ws, 'manifest.json')), false);
+
+  const probeModelMismatchOmp = writeMockOmp(root, { probeServedModel: 'openai-codex/gpt-6.2-sol' });
+  await assert.rejects(
+    () => runHeadlessBenchmark(badVersionOpts, { repoRoot: repo, ompBin: probeModelMismatchOmp }),
+    /served model openai-codex\/gpt-6\.2-sol, expected openai-codex\/gpt-6\.3-astra/,
+  );
+
+  const probeEffortMismatchOmp = writeMockOmp(root, { probeServedThinking: 'low' });
+  await assert.rejects(
+    () => runHeadlessBenchmark(badVersionOpts, { repoRoot: repo, ompBin: probeEffortMismatchOmp }),
+    /served thinking level low, expected medium/,
+  );
+
+  const probeTierLog = path.join(root, 'probe-tier.log');
+  const probeTierMismatchOmp = writeMockOmp(root, { probeServedTier: 'default', logFile: probeTierLog });
+  const priorityTierOpts = parseRunArgs([
+    '--out',
+    ws,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium@priority',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+  ]);
+  await assert.rejects(
+    () => runHeadlessBenchmark(priorityTierOpts, { repoRoot: repo, ompBin: probeTierMismatchOmp }),
+    /served tier default, expected priority/,
+  );
+  const tierLogEntries = fs
+    .readFileSync(probeTierLog, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.equal(tierLogEntries.filter((entry) => !entry.isProbe).length, 0, 'tier mismatch must stop before review dispatch');
+
+  const probeMissingSessionOmp = writeMockOmp(root, { probeOmitSession: true });
+  await assert.rejects(
+    () => runHeadlessBenchmark(badVersionOpts, { repoRoot: repo, ompBin: probeMissingSessionOmp }),
+    /wrote no session transcript/,
+  );
+
+  const logFile = path.join(root, 'probe-fail.log');
+  const probeFailOmp = writeMockOmp(root, { probeFail: true, logFile });
+  await assert.rejects(
+    () => runHeadlessBenchmark(badVersionOpts, { repoRoot: repo, ompBin: probeFailOmp }),
+    /probe failed/,
+  );
+  assert.equal(fs.existsSync(logFile), false, 'no case dispatch may run after probe failure');
+  assert.equal(fs.existsSync(path.join(ws, 'manifest.json')), false, 'manifest must not be written before probe passes');
+});
+
+test('run.mjs uses isolated work cwd, exact tools (no find), injects full code lenses, interleaves configs, and invalidates cache on input/instruction edits', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root, { includePlanCase: true, includePlugin: true });
+  const ws = path.join(root, 'ws-run');
+  const secretKeysDir = path.join(root, 'super-secret-keys-dir');
+  fs.mkdirSync(secretKeysDir, { recursive: true });
+  const logFile = path.join(root, 'dispatch.log');
+  const mockOmp = writeMockOmp(root, { logFile, webSearchUrl: 'https://nodejs.org/api/fs.html' });
+
+  const options = parseRunArgs([
+    '--out',
+    ws,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium,openai-codex/gpt-6.2-sol:medium',
+    '--cases',
+    'code-1,plan-1',
+    '--cases-dir',
+    casesDir,
+    '--concurrency',
+    '1',
+    '--max-cost',
+    '0.5',
+    '--keys',
+    secretKeysDir,
+  ]);
+
+  const first = await runHeadlessBenchmark(options, { repoRoot: repo, ompBin: mockOmp });
+  assert.equal(first.status, 'completed');
+  assert.equal(first.summary.totalTasks, 4);
+  assert.equal(first.summary.freshTasks, 4);
+  assert.equal(first.summary.cachedTasks, 0);
+  assert.equal(first.summary.freshCostUsd, 0.06);
+  assert.equal(first.summary.cachedCostUsd, 0);
+  assert.equal(first.summary.totalCostUsd, 0.06);
+  assert.equal(fs.existsSync(path.join(repo, '.omp')), false, 'repo .omp must stay untouched');
+
+  const manifestRaw = fs.readFileSync(path.join(ws, 'manifest.json'), 'utf8');
+  assert.equal(manifestRaw.includes(secretKeysDir), false, 'manifest.json must never contain --keys path');
+  assert.equal(JSON.parse(manifestRaw).hasExternalKeys, true);
+
+  const entries = fs
+    .readFileSync(logFile, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const probes = entries.filter((item) => item.isProbe);
+  const dispatches = entries.filter((item) => !item.isProbe);
+  assert.equal(probes.length, 2);
+  for (const probe of probes) {
+    assert.equal(probe.toolsArg, 'read,grep,glob,web_search', 'probe must pass exact reviewer tools (no find)');
+  }
+  assert.equal(dispatches.length, 4);
+  assert.deepEqual(
+    dispatches.map((item) => `${item.caseId}:${item.modelSelector}`),
+    [
+      'code-1:openai-codex/gpt-6.3-astra',
+      'code-1:openai-codex/gpt-6.2-sol',
+      'plan-1:openai-codex/gpt-6.3-astra',
+      'plan-1:openai-codex/gpt-6.2-sol',
+    ],
+  );
+  for (const dispatch of dispatches) {
+    assert.equal(path.basename(dispatch.cwd), 'work', 'reviewer cwd must be isolated <run-dir>/work');
+    assert.equal(dispatch.workEntries.includes('case.json'), false, 'isolated work cwd must not contain case.json');
+    assert.equal(dispatch.workEntries.includes('meta.json'), false);
+    assert.equal(dispatch.workEntries.some((name) => name.startsWith('C1-') || name.startsWith('P1-')), false);
+    assert.equal(dispatch.workEntries.includes('snapshot'), true);
+    assert.equal(dispatch.workEntries.includes('plan.md'), true);
+    assert.equal(dispatch.maxCostArg, '0.5');
+    assert.equal(dispatch.manifestExists, true);
+  }
+  const codeDispatches = dispatches.filter((item) => item.caseId === 'code-1');
+  const planDispatches = dispatches.filter((item) => item.caseId === 'plan-1');
+  for (const d of codeDispatches) {
+    assert.equal(d.toolsArg, 'read,grep,glob', 'code reviewer must use read,grep,glob without find');
+    assert.equal(d.hasCorrectnessLens, true, 'code reviewer must receive correctness.md');
+    assert.equal(d.hasSpecLens, true, 'code reviewer must receive spec-and-tests.md');
+    assert.equal(d.hasTextSafetyLens, true, 'code reviewer must receive text-and-safety.md');
+  }
+  for (const d of planDispatches) {
+    assert.equal(d.toolsArg, 'read,grep,glob,web_search', 'plan reviewer must include web_search without find');
+  }
+
+  const planMeta = readJson(path.join(ws, 'plan-1', 'P1-gpt-6.3-astra-medium', 'run-1', 'meta.json'));
+  assert.deepEqual(planMeta.reviewers.plan.readScope.outside, [], 'official docs web_search must stay in scope');
+  assert.deepEqual(planMeta.reviewers.plan.readScope.queries, ['node fs docs']);
+
+  const second = await runHeadlessBenchmark(options, { repoRoot: repo, ompBin: mockOmp });
+  assert.equal(second.summary.cachedTasks, 4);
+  assert.equal(second.summary.freshTasks, 0);
+  assert.equal(second.summary.freshCostUsd, 0);
+  assert.equal(second.summary.cachedCostUsd, 0.06);
+
+  put(casesDir, 'dev/code-1-plan.md', '# Plan 101\n\n## Goal\nReturn 2 (updated).\n');
+  const afterPlanEdit = await runHeadlessBenchmark({ ...options, skipProbe: true }, { repoRoot: repo, ompBin: mockOmp });
+  assert.equal(afterPlanEdit.summary.freshTasks, 2, 'editing source plan.md must invalidate code-1 cache');
+  assert.equal(afterPlanEdit.summary.cachedTasks, 2);
+  assert.match(fs.readFileSync(path.join(ws, 'code-1', 'plan.md'), 'utf8'), /\(updated\)/);
+
+  put(repo, 'SoT/.omp/plugin/skills/code-reviewer/references/correctness.md', 'LENS_CORRECTNESS_V2\n');
+  const afterLensEdit = await runHeadlessBenchmark({ ...options, skipProbe: true }, { repoRoot: repo, ompBin: mockOmp });
+  assert.equal(afterLensEdit.summary.freshTasks, 2, 'editing lens reference must invalidate code-reviewer cache');
+  assert.equal(afterLensEdit.summary.cachedTasks, 2);
+
+  fs.rmSync(path.join(ws, 'code-1', 'snapshot'), { recursive: true, force: true });
+  fs.mkdirSync(path.join(ws, 'code-1', 'snapshot'), { recursive: true });
+  await runHeadlessBenchmark({ ...options, skipProbe: true }, { repoRoot: repo, ompBin: mockOmp });
+  assert.ok(fs.readdirSync(path.join(ws, 'code-1', 'snapshot')).length > 0, 'empty snapshot must be restaged');
+
+  fs.rmSync(path.join(ws, 'code-1', 'full.diff'), { force: true });
+  await runHeadlessBenchmark({ ...options, skipProbe: true }, { repoRoot: repo, ompBin: mockOmp });
+  assert.equal(fs.existsSync(path.join(ws, 'code-1', 'full.diff')), true, 'missing full.diff must trigger restaging');
+
+  put(ws, 'code-1/snapshot/src/app.mjs', 'export const value = 42;\n');
+  const afterSnapshotEdit = await runHeadlessBenchmark({ ...options, skipProbe: true }, { repoRoot: repo, ompBin: mockOmp });
+  assert.equal(afterSnapshotEdit.summary.freshTasks, 2, 'editing snapshot/ must invalidate code-1 run cache');
+  assert.equal(afterSnapshotEdit.summary.cachedTasks, 2);
+
+  put(ws, 'code-1/base-instructions/AGENTS.md', '# Updated base instructions\n');
+  const afterBaseInstEdit = await runHeadlessBenchmark({ ...options, skipProbe: true }, { repoRoot: repo, ompBin: mockOmp });
+  assert.equal(afterBaseInstEdit.summary.freshTasks, 2, 'editing base-instructions/ must invalidate code-1 run cache');
+  assert.equal(afterBaseInstEdit.summary.cachedTasks, 2);
+});
+
+test('run.mjs flags outside reads (case.json, ~), refuses to fabricate missing JSONL evidence, and rejects empty replies', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root);
+
+  const wsEscape = path.join(root, 'ws-escape');
+  const escapeOmp = writeMockOmp(root, { readOutside: '../../../case.json' });
+  await runHeadlessBenchmark(
+    parseRunArgs([
+      '--out',
+      wsEscape,
+      '--configs',
+      'openai-codex/gpt-6.3-astra:medium',
+      '--cases',
+      'code-1',
+      '--cases-dir',
+      casesDir,
+      '--skip-probe',
+    ]),
+    { repoRoot: repo, ompBin: escapeOmp },
+  );
+  const escapeMeta = readJson(path.join(wsEscape, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1', 'meta.json'));
+  assert.ok(escapeMeta.reviewers.full.readScope.outside.length > 0, 'reading ../../../case.json must be outside scope');
+  assert.equal(fs.existsSync(path.join(wsEscape, '.cache', 'runs')), false, 'run with outside read must never be cached');
+  const escapeFindings = score.findingsCommand(wsEscape);
+  score.pairsCommand(wsEscape, casesDir);
+  put(wsEscape, 'judgments.json', {
+    matches: [{ finding: escapeFindings.findings[0].blind, known: 'D101', verdict: 'match', reason: 'test' }],
+    adjudications: [],
+  });
+  score.reportCommand(wsEscape, { configs: ['gpt-6.3-astra-medium'] });
+  const escapeReport = fs.readFileSync(path.join(wsEscape, 'report.md'), 'utf8');
+  assert.match(escapeReport, /## Invalid runs/);
+  assert.match(escapeReport, /read outside its inputs/);
+
+  const wsHome = path.join(root, 'ws-home');
+  const homeOmp = writeMockOmp(root, { readOutside: '~/secret.txt' });
+  await runHeadlessBenchmark(
+    parseRunArgs([
+      '--out',
+      wsHome,
+      '--configs',
+      'openai-codex/gpt-6.3-astra:medium',
+      '--cases',
+      'code-1',
+      '--cases-dir',
+      casesDir,
+      '--skip-probe',
+    ]),
+    { repoRoot: repo, ompBin: homeOmp },
+  );
+  const homeMeta = readJson(path.join(wsHome, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1', 'meta.json'));
+  assert.ok(homeMeta.reviewers.full.readScope.outside.length > 0, 'reading ~/secret.txt must be outside scope');
+
+  const wsNoSession = path.join(root, 'ws-nosession');
+  const noSessionOmp = writeMockOmp(root, { omitSession: true });
+  await runHeadlessBenchmark(
+    parseRunArgs([
+      '--out',
+      wsNoSession,
+      '--configs',
+      'openai-codex/gpt-6.3-astra:medium',
+      '--cases',
+      'code-1',
+      '--cases-dir',
+      casesDir,
+      '--skip-probe',
+    ]),
+    { repoRoot: repo, ompBin: noSessionOmp },
+  );
+  const noSessionMeta = readJson(path.join(wsNoSession, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1', 'meta.json'));
+  assert.equal('messages' in noSessionMeta.reviewers.full, false, 'must not fabricate messages without session JSONL');
+  assert.equal('ompVersion' in noSessionMeta.reviewers.full, false, 'must not fabricate ompVersion without session JSONL');
+  assert.deepEqual(noSessionMeta.reviewers.full.readScope.outside, ['missing session transcript']);
+  assert.equal(fs.existsSync(path.join(wsNoSession, '.cache', 'runs')), false, 'must not cache run without session JSONL');
+
+  const wsEmpty = path.join(root, 'ws-empty');
+  const emptyOmp = writeMockOmp(root, { emptyReply: true });
+  await assert.rejects(
+    () =>
+      runHeadlessBenchmark(
+        parseRunArgs([
+          '--out',
+          wsEmpty,
+          '--configs',
+          'openai-codex/gpt-6.3-astra:medium',
+          '--cases',
+          'code-1',
+          '--cases-dir',
+          casesDir,
+          '--skip-probe',
+        ]),
+        { repoRoot: repo, ompBin: emptyOmp },
+      ),
+    /empty assistant reply/,
+  );
+  assert.equal(fs.existsSync(path.join(wsEmpty, '.cache', 'runs')), false, 'empty reply must never be cached');
+
+  const wsPreamble = path.join(root, 'ws-preamble-empty');
+  const preambleOmp = writeMockOmp(root, { preambleThenEmptyFinal: true });
+  await assert.rejects(
+    () =>
+      runHeadlessBenchmark(
+        parseRunArgs([
+          '--out',
+          wsPreamble,
+          '--configs',
+          'openai-codex/gpt-6.3-astra:medium',
+          '--cases',
+          'code-1',
+          '--cases-dir',
+          casesDir,
+          '--skip-probe',
+        ]),
+        { repoRoot: repo, ompBin: preambleOmp },
+      ),
+    /empty assistant reply/,
+  );
+  assert.equal(
+    fs.existsSync(path.join(wsPreamble, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1', 'blocks', 'full.md')),
+    false,
+    'tool-use preamble must not be saved as review block',
+  );
+  assert.equal(fs.existsSync(path.join(wsPreamble, '.cache', 'runs')), false, 'preamble-only turn must never be cached');
+  const preambleManifest = readJson(path.join(wsPreamble, 'manifest.json'));
+  assert.equal(preambleManifest.status, 'failed');
+  assert.equal(preambleManifest.summary.failedTasks, 1);
+  assert.equal(
+    preambleManifest.summary.freshCostUsd,
+    0.015,
+    'discarded-turn cost must be summed alongside preamble cost without double-counting',
+  );
+  assert.equal(preambleManifest.summary.totalCostUsd, 0.015);
+  const preambleSession = path.join(wsPreamble, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1', 'session', 'run.jsonl');
+  const preambleFacts = score.transcriptFacts(
+    score.transcriptEntries(fs.readFileSync(preambleSession, 'utf8'), preambleSession),
+  );
+  assert.equal(preambleFacts.costUsd, 0.015);
+});
+
+test('run.mjs cancels and drains pool on first failure, sanitizes --keys in manifest errors, and reports accurate summary', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root);
+  const ws = path.join(root, 'ws-fail-fast');
+  const secretKeysDir = path.join(root, 'top-secret-keys-vault');
+  fs.mkdirSync(secretKeysDir, { recursive: true });
+  const counterFile = path.join(root, 'fail.count');
+  const logFile = path.join(root, 'fail.log');
+  const failingOmp = writeMockOmp(root, {
+    failAfterCount: 2,
+    failErrorText: `fatal error reading ${secretKeysDir}/code-1.key.json`,
+    delayMs: 50,
+    counterFile,
+    logFile,
+  });
+
+  const options = parseRunArgs([
+    '--out',
+    ws,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium,openai-codex/gpt-6.2-sol:medium',
+    '--cases',
+    'code-1,code-2',
+    '--cases-dir',
+    casesDir,
+    '--runs',
+    '2',
+    '--concurrency',
+    '1',
+    '--keys',
+    secretKeysDir,
+    '--skip-probe',
+  ]);
+
+  await assert.rejects(() => runHeadlessBenchmark(options, { repoRoot: repo, ompBin: failingOmp }), /<redacted-keys-dir>/);
+
+  const manifestRaw = fs.readFileSync(path.join(ws, 'manifest.json'), 'utf8');
+  assert.equal(manifestRaw.includes(secretKeysDir), false, 'manifest.json must redact --keys path from error');
+  assert.match(manifestRaw, /<redacted-keys-dir>/);
+  const manifest = JSON.parse(manifestRaw);
+  assert.equal(manifest.status, 'failed');
+  assert.equal(manifest.summary.completedTasks, 1);
+  assert.equal(manifest.summary.failedTasks, 1);
+  assert.equal(manifest.summary.totalCostUsd, 0.015);
+  assert.equal(manifest.summary.freshCostUsd, 0.015);
+  assert.equal(Number(fs.readFileSync(counterFile, 'utf8').trim()), 2, 'pool must stop dequeuing remaining 6 tasks');
+});
+
+test('spawnProcessGroup kills SIGTERM-ignoring grandchild after grace even when direct child exits immediately on SIGTERM', async () => {
+  const root = makeTempRoot();
+  const pidFile = path.join(root, 'stubborn-grandchild.pid');
+  const grandchildScript = path.join(root, 'stubborn-grandchild.mjs');
+  fs.writeFileSync(
+    grandchildScript,
+    `#!/usr/bin/env node
+process.on('SIGTERM', () => {});
+setInterval(() => {}, 10000);
+`,
+  );
+  fs.chmodSync(grandchildScript, 0o755);
+
+  const parentScript = path.join(root, 'parent-exits-fast.mjs');
+  fs.writeFileSync(
+    parentScript,
+    `#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+const grandchild = spawn(process.execPath, [${JSON.stringify(grandchildScript)}], { stdio: 'ignore' });
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(grandchild.pid));
+process.on('SIGTERM', () => process.exit(0));
+setInterval(() => {}, 10000);
+`,
+  );
+  fs.chmodSync(parentScript, 0o755);
+
+  const result = await spawnProcessGroup(process.execPath, [parentScript], {
+    timeoutMs: 250,
+    terminationGraceMs: 150,
+  });
+  assert.equal(result.timedOut, true);
+  assert.equal(fs.existsSync(pidFile), true);
+  const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+  assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  let alive = true;
+  try {
+    process.kill(grandchildPid, 0);
+  } catch {
+    alive = false;
+  }
+  assert.equal(alive, false, 'SIGTERM-ignoring grandchild must be killed by SIGKILL after grace');
+
+  const { repo, casesDir } = createSyntheticRepo(root);
+  const ws = path.join(root, 'ws-timeout');
+  const timeoutPidFile = path.join(root, 'run-grandchild.pid');
+  const slowOmp = writeMockOmp(root, { sleepAndSpawn: true, pidFile: timeoutPidFile });
+  const options = parseRunArgs([
+    '--out',
+    ws,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+    '--timeout',
+    '0.3',
+    '--skip-probe',
+  ]);
+  await assert.rejects(() => runHeadlessBenchmark(options, { repoRoot: repo, ompBin: slowOmp }), /timed out/);
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  if (fs.existsSync(timeoutPidFile)) {
+    const pid = Number(fs.readFileSync(timeoutPidFile, 'utf8').trim());
+    let stillAlive = true;
+    try {
+      process.kill(pid, 0);
+    } catch {
+      stillAlive = false;
+    }
+    assert.equal(stillAlive, false, 'grandchild spawned by headless omp must not survive timeout');
+  }
+});
+
+test('run.mjs refuses --out inside tracked working tree but allows <git-common-dir>/docks-review/', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root);
+
+  const insideOptions = parseRunArgs([
+    '--out',
+    path.join(SKILL_DIR, 'tmp-inside-ws'),
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium',
+    '--preset',
+    'dev-smoke-code-8',
+    '--skip-probe',
+  ]);
+  await assert.rejects(() => runHeadlessBenchmark(insideOptions), /must be outside the repository checkout/);
+
+  const gitReviewWs = path.join(repo, '.git', 'docks-review', 'bench-test');
+  const mockOmp = writeMockOmp(root);
+  const gitReviewOpts = parseRunArgs([
+    '--out',
+    gitReviewWs,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+    '--skip-probe',
+  ]);
+  const manifest = await runHeadlessBenchmark(gitReviewOpts, { repoRoot: repo, ompBin: mockOmp });
+  assert.equal(manifest.status, 'completed');
+
+  const findingsDoc = score.findingsCommand(gitReviewWs);
+  score.pairsCommand(gitReviewWs, casesDir);
+  put(gitReviewWs, 'judgments.json', {
+    matches: [{ finding: findingsDoc.findings[0].blind, known: 'D101', verdict: 'match', reason: 'matched' }],
+    adjudications: [],
+  });
+  fs.rmSync(path.join(gitReviewWs, 'findings.json'), { force: true });
+  const outReportFile = path.join(root, 'standalone-report.md');
+  const reportOnlyOpts = parseRunArgs([
+    '--out',
+    gitReviewWs,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+    '--skip-probe',
+    '--out-report',
+    outReportFile,
+  ]);
+  await runHeadlessBenchmark(reportOnlyOpts, { repoRoot: repo, ompBin: mockOmp });
+  assert.equal(fs.existsSync(path.join(gitReviewWs, 'findings.json')), true);
+  assert.equal(fs.existsSync(outReportFile), true);
+  assert.match(fs.readFileSync(outReportFile, 'utf8'), /Cost USD total/);
+});
+
+test('evaluateHeadlessReadScope allows grep regex patterns (a..b, relative imports, ~/, absolute paths) while flagging grep glob escapes', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root);
+  const ws = path.join(root, 'ws-grep-patterns');
+  const grepOmp = writeMockOmp(root, {
+    grepPatterns: ['a..b', "from '../lib", '~/.claude', '/usr/bin/env bash'],
+  });
+  await runHeadlessBenchmark(
+    parseRunArgs([
+      '--out',
+      ws,
+      '--configs',
+      'openai-codex/gpt-6.3-astra:medium',
+      '--cases',
+      'code-1',
+      '--cases-dir',
+      casesDir,
+      '--skip-probe',
+    ]),
+    { repoRoot: repo, ompBin: grepOmp },
+  );
+  const meta = readJson(path.join(ws, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1', 'meta.json'));
+  assert.deepEqual(meta.reviewers.full.readScope.outside, []);
+
+  const runDir = path.join(ws, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1');
+  const workDir = path.join(runDir, 'work');
+  const badEntries = [
+    { type: 'session', version: 1, cwd: workDir },
+    {
+      type: 'message',
+      timestamp: '2026-12-23T12:00:01.000Z',
+      runtime: { version: VERIFIED_OMP },
+      message: {
+        role: 'assistant',
+        provider: 'openai-codex',
+        model: 'gpt-6.3-astra',
+        usage: { input: 10, cacheRead: 0, cacheWrite: 0, output: 10 },
+        content: [
+          { type: 'toolCall', id: 'g1', name: 'grep', arguments: { path: path.join(workDir, 'snapshot'), glob: '../secret/*' } },
+          { type: 'toolCall', id: 'g2', name: 'glob', arguments: { path: path.join(workDir, 'snapshot'), pattern: '../secret/*' } },
+        ],
+      },
+    },
+  ];
+  const badScope = score.evaluateHeadlessReadScope(badEntries, {
+    runDir,
+    workDir,
+    caseDir: path.join(ws, 'code-1'),
+    family: 'code',
+    sessionFile: null,
+  });
+  assert.ok(badScope.outside.some((entry) => entry.includes('grep glob: ../secret/*')));
+  assert.ok(badScope.outside.some((entry) => entry.includes('glob pattern: ../secret/*')));
+});
+
+test('run.mjs validates held-out --keys before probe spend and does not corrupt manifest strings for --keys .', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir, base, head } = createSyntheticRepo(root);
+  put(casesDir, 'heldout/held-1-plan.md', '# Plan 301\n\n## Goal\nReturn 2.\n');
+  put(casesDir, 'heldout/held-1.json', {
+    id: 'held-1',
+    kind: 'code',
+    split: 'heldout',
+    issue: 301,
+    round: 1,
+    base,
+    head,
+    plan: 'held-1-plan.md',
+  });
+
+  const emptyKeysDir = path.join(root, 'empty-keys');
+  fs.mkdirSync(emptyKeysDir, { recursive: true });
+  const wsEmptyKeys = path.join(root, 'ws-empty-keys');
+  const probeLog = path.join(root, 'heldout-empty.log');
+  const mockOmp = writeMockOmp(root, { logFile: probeLog });
+
+  const emptyKeysOpts = parseRunArgs([
+    '--out',
+    wsEmptyKeys,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium',
+    '--cases',
+    'held-1',
+    '--cases-dir',
+    casesDir,
+    '--keys',
+    emptyKeysDir,
+  ]);
+  await assert.rejects(
+    () => runHeadlessBenchmark(emptyKeysOpts, { repoRoot: repo, ompBin: mockOmp }),
+    /missing key file/,
+  );
+  assert.equal(fs.existsSync(probeLog), false, 'empty --keys dir must fail before probe with 0 probes/reviews dispatched');
+  assert.equal(fs.existsSync(path.join(wsEmptyKeys, 'manifest.json')), false);
+
+  const wsDotKeys = path.join(root, 'ws-dot-keys');
+  const dotKeysOpts = parseRunArgs([
+    '--out',
+    wsDotKeys,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+    '--keys',
+    '.',
+    '--skip-probe',
+  ]);
+  const manifest = await runHeadlessBenchmark(dotKeysOpts, { repoRoot: repo, ompBin: mockOmp });
+  assert.equal(manifest.ompVersion, VERIFIED_OMP, '--keys . must not corrupt dots in ompVersion');
+  assert.equal(manifest.configs[0].model, 'openai-codex/gpt-6.3-astra', '--keys . must not corrupt dots in model name');
+  assert.equal(manifest.cases[0].split, 'dev');
+  const rawManifest = fs.readFileSync(path.join(wsDotKeys, 'manifest.json'), 'utf8');
+  assert.equal(rawManifest.includes('<redacted-keys-dir>'), false, '--keys . must not corrupt unrelated manifest text');
+});
+
+test('run.mjs prunes stale runs, configs, and dropped managed cases while preserving arbitrary user directories', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root);
+  const ws = path.join(root, 'ws-prune-runs');
+  const mockOmp = writeMockOmp(root);
+
+  await runHeadlessBenchmark(
+    parseRunArgs([
+      '--out',
+      ws,
+      '--configs',
+      'openai-codex/gpt-6.3-astra:medium,openai-codex/gpt-6.2-sol:medium',
+      '--cases',
+      'code-1,code-2',
+      '--cases-dir',
+      casesDir,
+      '--runs',
+      '2',
+      '--skip-probe',
+    ]),
+    { repoRoot: repo, ompBin: mockOmp },
+  );
+  assert.equal(fs.existsSync(path.join(ws, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-2')), true);
+  assert.equal(fs.existsSync(path.join(ws, 'code-1', 'C1-gpt-6.2-sol-medium', 'run-1')), true);
+  assert.equal(fs.existsSync(path.join(ws, 'code-2', 'case.json')), true);
+  assert.equal(fs.existsSync(path.join(ws, 'code-2', '.staged-digest')), true);
+
+  put(ws, 'code-1/notes/keep.txt', 'user notes inside case\n');
+  put(ws, 'code-1/C1-user-notes/keep.txt', 'user folder with arm-like prefix\n');
+  put(ws, 'user-scratch/keep.txt', 'user folder in workspace root\n');
+
+  await runHeadlessBenchmark(
+    parseRunArgs([
+      '--out',
+      ws,
+      '--configs',
+      'openai-codex/gpt-6.3-astra:medium',
+      '--cases',
+      'code-1',
+      '--cases-dir',
+      casesDir,
+      '--runs',
+      '1',
+      '--skip-probe',
+    ]),
+    { repoRoot: repo, ompBin: mockOmp },
+  );
+  assert.equal(fs.existsSync(path.join(ws, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-2')), false, 'stale run-2 must be pruned');
+  assert.equal(fs.existsSync(path.join(ws, 'code-1', 'C1-gpt-6.2-sol-medium')), false, 'stale dropped config must be pruned');
+  assert.equal(fs.existsSync(path.join(ws, 'code-2')), false, 'dropped managed case code-2 must be pruned');
+  assert.equal(fs.readFileSync(path.join(ws, 'code-1', 'notes', 'keep.txt'), 'utf8'), 'user notes inside case\n');
+  assert.equal(
+    fs.readFileSync(path.join(ws, 'code-1', 'C1-user-notes', 'keep.txt'), 'utf8'),
+    'user folder with arm-like prefix\n',
+  );
+  assert.equal(fs.readFileSync(path.join(ws, 'user-scratch', 'keep.txt'), 'utf8'), 'user folder in workspace root\n');
+
+  const findingsDoc = score.findingsCommand(ws);
+  score.pairsCommand(ws, casesDir);
+  put(ws, 'judgments.json', {
+    matches: findingsDoc.findings.map((finding) => ({
+      finding: finding.blind,
+      known: 'D101',
+      verdict: 'match',
+      reason: 'matched',
+    })),
+    adjudications: [],
+  });
+  const scores = score.reportCommand(ws, { configs: ['gpt-6.3-astra-medium'] });
+  assert.equal(scores.runs.length, 1, 'report after --runs 2 then --runs 1 must have exactly 1 run');
+  const report = fs.readFileSync(path.join(ws, 'report.md'), 'utf8');
+  assert.match(report, /\| Runs \| 1 \|/);
+});
+
+test('prepareStandaloneCaseWorkspace rolls back cleanly when rename fails at case.json during restaging', () => {
+  const root = makeTempRoot();
+  const { repo, casesDir, base } = createSyntheticRepo(root);
+  const ws = path.join(root, 'ws-rollback');
+  const casePath = path.join(casesDir, 'dev', 'code-1.json');
+
+  const initial = prepareStandaloneCaseWorkspace({ repo, casePath, keys: null, ws });
+  const caseDir = initial.caseDir;
+  const origSnapshot = fs.readFileSync(path.join(caseDir, 'snapshot', 'src', 'app.mjs'), 'utf8');
+  const origDiff = fs.readFileSync(path.join(caseDir, 'full.diff'), 'utf8');
+  const origPlan = fs.readFileSync(path.join(caseDir, 'plan.md'), 'utf8');
+  const origCaseJson = fs.readFileSync(path.join(caseDir, 'case.json'), 'utf8');
+  const origDigest = fs.readFileSync(path.join(caseDir, '.staged-digest'), 'utf8');
+
+  put(repo, 'src/app.mjs', 'export const value = 99;\n');
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'head-v2');
+  const headV2 = gitIn(repo, 'rev-parse', 'HEAD').trim();
+  put(casesDir, 'dev/code-1-plan.md', '# Plan 101\n\n## Goal\nReturn 99.\n');
+  put(casesDir, 'dev/code-1.json', {
+    id: 'code-1',
+    kind: 'code',
+    split: 'dev',
+    issue: 101,
+    round: 1,
+    base,
+    head: headV2,
+    plan: 'code-1-plan.md',
+    known: [{ id: 'D101', locator: 'src/app.mjs:1', severity: 'HIGH', title: 'wrong constant' }],
+  });
+
+  const realRenameSync = fs.renameSync.bind(fs);
+  const targetCaseJson = path.join(caseDir, 'case.json');
+  const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+    if (String(oldPath).includes('.stage-') && path.resolve(String(newPath)) === path.resolve(targetCaseJson)) {
+      throw new Error('EACCES: injected rename failure at case.json');
+    }
+    return realRenameSync(oldPath, newPath);
+  });
+
+  try {
+    assert.throws(
+      () => prepareStandaloneCaseWorkspace({ repo, casePath, keys: null, ws }),
+      /injected rename failure at case\.json/,
+    );
+  } finally {
+    renameSpy.mockRestore();
+  }
+
+  assert.equal(fs.readFileSync(path.join(caseDir, 'snapshot', 'src', 'app.mjs'), 'utf8'), origSnapshot);
+  assert.equal(fs.readFileSync(path.join(caseDir, 'full.diff'), 'utf8'), origDiff);
+  assert.equal(fs.readFileSync(path.join(caseDir, 'plan.md'), 'utf8'), origPlan);
+  assert.equal(fs.readFileSync(path.join(caseDir, 'case.json'), 'utf8'), origCaseJson);
+  assert.equal(fs.readFileSync(path.join(caseDir, '.staged-digest'), 'utf8'), origDigest);
+  const wsEntries = fs.readdirSync(ws);
+  assert.equal(
+    wsEntries.some((name) => name.startsWith('.stage-') || name.startsWith('.backup-')),
+    false,
+    'rollback must leave no temporary stage or backup directories behind',
+  );
+});
+
+test('run.mjs includes judgeCostUsd alongside reviewer spend in manifest summary when chained judge runs', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root);
+  const ws = path.join(root, 'ws-chained-eval');
+  const outReport = path.join(root, 'chained-report.md');
+
+  const dualScript = path.join(root, 'mock-omp-dual.mjs');
+  fs.writeFileSync(
+    dualScript,
+    `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const version = ${JSON.stringify(VERIFIED_OMP)};
+if (args[0] === '--version') {
+  console.log('omp/' + version);
+  process.exit(0);
+}
+if (args[0] === 'models' && args[1] === 'find') {
+  const selector = args[2];
+  const slash = selector.indexOf('/');
+  console.log(JSON.stringify({
+    models: [{ selector, provider: selector.slice(0, slash), id: selector.slice(slash + 1), thinking: ['medium', 'high'] }],
+  }));
+  process.exit(0);
+}
+const getFlag = (flag) => {
+  const idx = args.indexOf(flag);
+  return idx >= 0 ? args[idx + 1] : null;
+};
+const modelSelector = getFlag('--model') ?? 'openai-codex/gpt-6.3-astra';
+const thinking = getFlag('--thinking') ?? 'medium';
+const sessionDir = getFlag('--session-dir');
+const cwd = getFlag('--cwd') ?? process.cwd();
+const prompt = args[args.length - 1] ?? '';
+const slash = modelSelector.indexOf('/');
+const provider = modelSelector.slice(0, slash);
+const modelId = modelSelector.slice(slash + 1);
+
+const shardMatch = /Shard input file: ([^\\n]+)/.exec(prompt);
+let replyText;
+let costTotal;
+if (shardMatch) {
+  const shard = JSON.parse(fs.readFileSync(path.join(cwd, shardMatch[1].trim()), 'utf8'));
+  const matches = [];
+  for (const c of shard.cases) {
+    for (const r of c.runs) {
+      for (const pair of r.pairs) {
+        matches.push({ finding: pair.finding, known: pair.known, verdict: 'match', reason: 'matched defect' });
+      }
+    }
+  }
+  replyText = JSON.stringify({ matches, reargued: [], adjudications: [] });
+  costTotal = 0.025;
+} else {
+  replyText = ${JSON.stringify(CODE_BLOCK)};
+  costTotal = 0.015;
+}
+
+const entries = [
+  { type: 'session', version: 1 },
+  { type: 'model_change', model: modelSelector, runtime: { version } },
+  { type: 'thinking_level_change', thinkingLevel: thinking, runtime: { version } },
+  { type: 'message', timestamp: '2026-12-23T12:00:00.000Z', runtime: { version }, message: { role: 'user', content: 'go' } },
+  {
+    type: 'message',
+    timestamp: '2026-12-23T12:00:02.000Z',
+    runtime: { version },
+    message: {
+      role: 'assistant',
+      provider,
+      model: modelId,
+      serviceTier: 'default',
+      usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 50, cost: { total: costTotal } },
+      content: [{ type: 'text', text: replyText }],
+    },
+  },
+];
+if (sessionDir) {
+  fs.mkdirSync(sessionDir, { recursive: true });
+  fs.writeFileSync(path.join(sessionDir, 'run.jsonl'), entries.map((e) => JSON.stringify(e)).join('\\n') + '\\n');
+}
+console.log(JSON.stringify({ type: 'message_end', message: entries[4].message }));
+`,
+  );
+  fs.chmodSync(dualScript, 0o755);
+
+  const manifest = await runHeadlessBenchmark(
+    parseRunArgs([
+      '--out',
+      ws,
+      '--configs',
+      'openai-codex/gpt-6.3-astra:medium',
+      '--cases',
+      'code-1',
+      '--cases-dir',
+      casesDir,
+      '--skip-probe',
+      '--judge-model',
+      'anthropic/claude-opus-5-6',
+      '--judge-effort',
+      'high',
+      '--out-report',
+      outReport,
+    ]),
+    { repoRoot: repo, ompBin: dualScript },
+  );
+  assert.equal(manifest.status, 'completed');
+  assert.equal(manifest.summary.reviewerCostUsd, 0.015);
+  assert.equal(manifest.summary.judgeCostUsd, 0.025);
+  assert.equal(manifest.summary.totalCostUsd, 0.04);
+  assert.equal(fs.existsSync(outReport), true);
+});
+
+test('spawnProcessGroup kills SIGTERM-ignoring grandchild cleanly under standalone Node and Bun without premature exit 13', async () => {
+  const root = makeTempRoot();
+  const processModuleUrl = pathToFileURL(path.join(SKILL_DIR, 'scripts/lib/process.mjs')).href;
+  const grandchildScript = path.join(root, 'stubborn-gc.mjs');
+  fs.writeFileSync(grandchildScript, "process.on('SIGTERM', () => {}); setInterval(() => {}, 10000);\n");
+  const parentScript = path.join(root, 'fast-parent.mjs');
+  fs.writeFileSync(
+    parentScript,
+    `import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+const pidFile = process.argv[2];
+const gc = spawn(process.execPath, [${JSON.stringify(grandchildScript)}], { stdio: 'ignore' });
+fs.writeFileSync(pidFile, String(gc.pid));
+process.on('SIGTERM', () => process.exit(0));
+setInterval(() => {}, 10000);
+`,
+  );
+
+  for (const [label, runtimeBin] of [
+    ['node', 'node'],
+    ['bun', 'bun'],
+  ]) {
+    const pidFile = path.join(root, `${label}-gc.pid`);
+    const harnessScript = path.join(root, `harness-${label}.mjs`);
+    fs.writeFileSync(
+      harnessScript,
+      `import { spawnProcessGroup } from ${JSON.stringify(processModuleUrl)};
+const res = await spawnProcessGroup(process.execPath, [${JSON.stringify(parentScript)}, ${JSON.stringify(pidFile)}], {
+  timeoutMs: 200,
+  terminationGraceMs: 150,
+});
+console.log(JSON.stringify({ timedOut: res.timedOut }));
+`,
+    );
+    const run = spawnSync(runtimeBin, [harnessScript], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(run.status, 0, `${label} exited with ${run.status}: ${run.stderr}`);
+    const parsed = JSON.parse(run.stdout.trim().split('\n').pop());
+    assert.equal(parsed.timedOut, true);
+    const gcPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    assert.ok(Number.isInteger(gcPid) && gcPid > 0);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    let alive = true;
+    try {
+      process.kill(gcPid, 0);
+    } catch {
+      alive = false;
+    }
+    assert.equal(alive, false, `${label}: SIGTERM-ignoring grandchild must be dead after grace`);
+  }
+});

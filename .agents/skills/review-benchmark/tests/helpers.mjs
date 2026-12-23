@@ -144,13 +144,15 @@ export function copyScripts(repo, names = COPIED_SCRIPTS) {
   const scripts = path.join(repo, '.agents/skills/review-benchmark/scripts');
   fs.mkdirSync(scripts, { recursive: true });
   for (const name of names) fs.copyFileSync(path.join(SCRIPTS_DIR, name), path.join(scripts, name));
+  const libDest = path.join(scripts, 'lib');
+  if (!fs.existsSync(libDest)) fs.symlinkSync(path.join(SCRIPTS_DIR, 'lib'), libDest);
   fs.mkdirSync(path.join(repo, 'cli'), { recursive: true });
   fs.symlinkSync(path.join(REPO_ROOT, 'cli', 'src'), path.join(repo, 'cli', 'src'));
   put(repo, 'SoT/toolchain.json', readText(path.join(REPO_ROOT, 'SoT', 'toolchain.json')));
   const exclude = path.join(repo, '.git', 'info', 'exclude');
   assert.ok(fs.existsSync(path.join(repo, '.git')), `copyScripts needs a git repository at ${repo}`);
   fs.mkdirSync(path.dirname(exclude), { recursive: true });
-  fs.appendFileSync(exclude, '/cli/\n/SoT/toolchain.json\n');
+  fs.appendFileSync(exclude, '/cli/\n/SoT/toolchain.json\n/.agents/skills/review-benchmark/scripts/lib\n');
   return path.join(scripts, 'prepare.mjs');
 }
 

@@ -1,0 +1,808 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, test } from 'vitest';
+import {
+  buildJudgeView,
+  judgeReadScope,
+  parseJudgeArgs,
+  runHeadlessJudge,
+  validateShardJudgment,
+} from '../scripts/judge.mjs';
+import { createManifest, writeManifest } from '../scripts/lib/manifest.mjs';
+import { neutralScratch, put, readJson, VERIFIED_OMP } from './helpers.mjs';
+
+const tempDirs = [];
+function makeTempRoot() {
+  const dir = neutralScratch();
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const BLOCK_WITH_FINDING = [
+  '### Code review round 1',
+  '',
+  'Code-review: fixes-required',
+  '',
+  '## Standards',
+  '',
+  '- [HIGH] Bug - src/app.mjs:1 - returns wrong constant - return 2 instead of 1 - class: wrong return value',
+  '- [MEDIUM] Bug - src/other.mjs:5 - extra observation - check input - class: missing check',
+  '',
+  '## Spec',
+  '',
+  'None.',
+].join('\n');
+
+function buildJudgableWorkspace(root) {
+  const ws = path.join(root, 'ws');
+  const casesDir = path.join(root, 'cases');
+  put(casesDir, 'dev/code-1-plan.md', '# Plan 101\n\n## Goal\nReturn 2.\n');
+  put(casesDir, 'dev/code-1.json', {
+    id: 'code-1',
+    kind: 'code',
+    split: 'dev',
+    issue: 101,
+    round: 1,
+    known: [{ id: 'D1', locator: 'src/app.mjs:1', severity: 'HIGH', title: 'wrong constant' }],
+    protected: [{ id: 'U1', section: 'Goal', summary: 'Keep single module layout.' }],
+  });
+
+  put(ws, 'code-1/case.json', { id: 'code-1', kind: 'code', split: 'dev' });
+  put(ws, 'code-1/plan.md', '# Plan 101\n\n## Goal\nReturn 2.\n');
+  put(ws, 'code-1/full.diff', 'diff --git a/src/app.mjs b/src/app.mjs\n');
+  put(ws, 'code-1/snapshot/src/app.mjs', 'export const value = 1;\n');
+  put(ws, 'code-1/snapshot/fixtures/manifest.json', '{"fixture":true}\n');
+  put(ws, 'code-1/snapshot/.agents/skills/review-benchmark/SKILL.md', '# Benchmark skill\n');
+  put(ws, 'code-1/snapshot/.agents/skills/review-benchmark/results.md', '# Historical arm leak\n');
+  put(ws, 'code-1/snapshot/.agents/skills/review-benchmark/cases/dev/secret.json', '{"known":[]}\n');
+  fs.mkdirSync(path.join(ws, 'code-1/snapshot/.claude/skills'), { recursive: true });
+  fs.symlinkSync(
+    '../../.agents/skills/review-benchmark',
+    path.join(ws, 'code-1/snapshot/.claude/skills/review-benchmark'),
+  );
+  put(ws, 'trees/R-deadbeef/src/app.mjs', 'export const value = 2;\n');
+  put(ws, 'trees/R-deadbeef/.agents/skills/review-benchmark/SKILL.md', '# Tree skill\n');
+  put(ws, 'trees/R-deadbeef/.agents/skills/review-benchmark/results.md', '# Tree historical leak\n');
+  put(ws, 'trees/R-deadbeef/.agents/skills/review-benchmark/cases/dev/secret.json', '{"known":[]}\n');
+  fs.mkdirSync(path.join(ws, 'trees/R-deadbeef/.claude/skills'), { recursive: true });
+  fs.symlinkSync(
+    '../../.agents/skills/review-benchmark',
+    path.join(ws, 'trees/R-deadbeef/.claude/skills/review-benchmark'),
+  );
+  put(ws, 'code-1/base-instructions/MANIFEST', 'absent AGENTS.md\n');
+
+  const outsideSecret = path.join(root, 'outside-secret.txt');
+  fs.writeFileSync(outsideSecret, 'TOP SECRET\n');
+  fs.symlinkSync(outsideSecret, path.join(ws, 'code-1/snapshot/escape-link.txt'));
+  fs.symlinkSync('src/app.mjs', path.join(ws, 'code-1/snapshot/internal-link.mjs'));
+
+  const configs = [
+    { name: 'gpt-6.3-astra-medium', model: 'openai-codex/gpt-6.3-astra', effort: 'medium', tier: null },
+    { name: 'gpt-6.2-sol-medium', model: 'openai-codex/gpt-6.2-sol', effort: 'medium', tier: null },
+  ];
+  for (const [index, config] of configs.entries()) {
+    const dir = `code-1/C1-${config.name}/run-1`;
+    put(ws, `${dir}/prompts/full.txt`, `agent: test-${config.name}\n\nReview.\n`);
+    put(ws, `${dir}/blocks/full.md`, BLOCK_WITH_FINDING);
+    put(ws, `${dir}/meta.json`, {
+      config,
+      reviewers: {
+        full: {
+          seconds: 10 + index * 2,
+          tokens: 1000 + index * 200,
+          costUsd: 0.02 + index * 0.01,
+          requestedTier: null,
+          messages: [{ model: config.model, effort: config.effort, servedTier: 'default' }],
+          sideCalls: [],
+          ompVersion: VERIFIED_OMP,
+          readScope: { outside: [], missing: [] },
+        },
+      },
+    });
+  }
+  writeManifest(
+    ws,
+    createManifest({
+      repoCommit: '0'.repeat(40),
+      ompVersion: VERIFIED_OMP,
+      preset: null,
+      cases: [{ id: 'code-1', arm: 'C1', kind: 'code', split: 'dev' }],
+      configs,
+    }),
+  );
+  return { ws, casesDir };
+}
+
+function writeMockJudgeOmp(
+  root,
+  { mode = 'valid', servedFallbackModel = null, logFile, counterFile } = {},
+) {
+  const script = path.join(root, `mock-judge-omp-${Math.random().toString(36).slice(2, 8)}.mjs`);
+  const code = `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const mode = ${JSON.stringify(mode)};
+const servedFallbackModel = ${JSON.stringify(servedFallbackModel)};
+const logFile = ${JSON.stringify(logFile ?? null)};
+const counterFile = ${JSON.stringify(counterFile ?? null)};
+const version = ${JSON.stringify(VERIFIED_OMP)};
+
+const VALUE_FLAGS = new Set([
+  '--model', '--thinking', '--tools', '--cwd', '--session-dir', '--mode', '--config',
+  '--approval-mode', '--max-time', '--max-cost', '--service-tier', '--system-prompt',
+  '--append-system-prompt', '--output-schema', '--output-schema-mode', '--warn-cost',
+]);
+const SWITCH_FLAGS = new Set([
+  '-p', '--print', '--no-tools', '--no-extensions', '--no-skills', '--no-rules',
+  '--no-context-files', '--no-lsp', '--no-title', '--no-session', '--auto-approve',
+]);
+const ALLOWED_BUILTIN_TOOLS = new Set(['read', 'grep', 'glob', 'web_search']);
+
+const parsed = {};
+const positionals = [];
+for (let i = 0; i < args.length; i += 1) {
+  const token = args[i];
+  if (SWITCH_FLAGS.has(token)) {
+    parsed[token] = true;
+    continue;
+  }
+  if (VALUE_FLAGS.has(token)) {
+    const val = args[i + 1];
+    if (val === undefined) {
+      console.error('Missing value for ' + token);
+      process.exit(2);
+    }
+    parsed[token] = val;
+    i += 1;
+    continue;
+  }
+  if (token.startsWith('-')) {
+    console.error('Unknown flag: ' + token);
+    process.exit(2);
+  }
+  positionals.push(token);
+}
+
+if (parsed['--tools']) {
+  for (const tool of parsed['--tools'].split(',').map((t) => t.trim()).filter(Boolean)) {
+    if (!ALLOWED_BUILTIN_TOOLS.has(tool)) {
+      console.error('Built-in tool unavailable in this session: ' + tool + '.');
+      process.exit(2);
+    }
+  }
+}
+
+const modelSelector = parsed['--model'] ?? 'anthropic/claude-opus-5-6';
+const thinking = parsed['--thinking'] ?? 'high';
+const sessionDir = parsed['--session-dir'];
+const cwd = parsed['--cwd'] ?? process.cwd();
+const toolsArg = parsed['--tools'] ?? null;
+const prompt = positionals[positionals.length - 1] ?? '';
+
+let count = 0;
+if (counterFile) {
+  count = fs.existsSync(counterFile) ? Number(fs.readFileSync(counterFile, 'utf8').trim()) : 0;
+  count += 1;
+  fs.writeFileSync(counterFile, String(count));
+}
+if (logFile) {
+  fs.appendFileSync(logFile, JSON.stringify({ cwd, modelSelector, thinking, toolsArg, count }) + '\\n');
+}
+
+const shardMatch = /Shard input file: ([^\\n]+)/.exec(prompt);
+const shardPath = path.join(cwd, shardMatch[1].trim());
+const shard = JSON.parse(fs.readFileSync(shardPath, 'utf8'));
+
+const matches = [];
+const reargued = [];
+const adjudications = [];
+for (const c of shard.cases) {
+  for (const r of c.runs) {
+    const matched = new Set();
+    for (const pair of r.pairs) {
+      const f = r.findings.find((item) => item.finding === pair.finding);
+      const isMatch = f && f.locator.includes('src/app.mjs');
+      matches.push({
+        finding: pair.finding,
+        known: pair.known,
+        verdict: isMatch ? 'match' : 'no',
+        reason: isMatch ? 'Same constant bug in src/app.mjs.' : 'Different location.',
+      });
+      if (isMatch) matched.add(pair.finding);
+    }
+    for (const pair of r.protectedPairs ?? []) {
+      reargued.push({
+        finding: pair.finding,
+        protected: pair.protected,
+        verdict: 'no',
+        reason: 'Does not challenge Goal layout.',
+      });
+    }
+    for (const f of r.findings) {
+      if (!matched.has(f.finding)) {
+        adjudications.push({
+          finding: f.finding,
+          rating: 'wrong',
+          reason: 'src/other.mjs does not exist in snapshot.',
+        });
+      }
+    }
+  }
+}
+
+let replyText = JSON.stringify({ matches, reargued, adjudications });
+if (mode === 'malformed-once' && count === 1) {
+  replyText = 'not valid json {{{';
+}
+
+const toolCalls =
+  mode === 'scope-escape'
+    ? [{ type: 'toolCall', id: 'tc1', name: 'read', arguments: { path: '../findings.json:raw' } }]
+    : mode === 'glob-escape'
+      ? [{ type: 'toolCall', id: 'tc1', name: 'glob', arguments: { pattern: '{c,../..}/**', path: '.' } }]
+      : [
+          { type: 'toolCall', id: 'tc1', name: 'read', arguments: { path: 'code-1/snapshot/src/app.mjs:1+5' } },
+          { type: 'toolCall', id: 'tc2', name: 'grep', arguments: { path: 'code-1/snapshot' } },
+        ];
+
+const toolResults =
+  mode === 'scope-escape' || mode === 'glob-escape'
+    ? []
+    : [
+        {
+          type: 'message',
+          timestamp: '2026-12-23T12:10:02.000Z',
+          runtime: { version },
+          message: {
+            role: 'toolResult',
+            toolCallId: 'tc2',
+            isError: false,
+            details: {
+              cwd,
+              files: ['code-1/snapshot/src/app.mjs', 'code-1/snapshot/fixtures/manifest.json'],
+            },
+            content: [{ type: 'text', text: 'matched' }],
+          },
+        },
+      ];
+
+const slash = modelSelector.indexOf('/');
+const provider = modelSelector.slice(0, slash);
+const modelId = modelSelector.slice(slash + 1);
+
+const extraFallbackTurn = servedFallbackModel
+  ? (() => {
+      const fbSlash = servedFallbackModel.indexOf('/');
+      return [
+        {
+          type: 'message',
+          timestamp: '2026-12-23T12:10:02.500Z',
+          runtime: { version },
+          message: {
+            role: 'assistant',
+            provider: servedFallbackModel.slice(0, fbSlash),
+            model: servedFallbackModel.slice(fbSlash + 1),
+            serviceTier: 'default',
+            usage: { input: 100, cacheRead: 0, cacheWrite: 0, output: 20, cost: { total: 0.005 } },
+            content: [{ type: 'text', text: 'intermediate fallback turn' }],
+          },
+        },
+      ];
+    })()
+  : [];
+
+const isPreambleEmpty = mode === 'preamble-empty-final' || (mode === 'preamble-empty-once' && count === 1);
+
+let assistantEntries;
+let stdoutMessages;
+if (isPreambleEmpty) {
+  const preambleMsg = {
+    role: 'assistant',
+    provider,
+    model: modelId,
+    serviceTier: 'default',
+    stopReason: 'toolUse',
+    usage: { input: 300, cacheRead: 0, cacheWrite: 0, output: 50, cost: { total: 0.005 } },
+    content: [{ type: 'text', text: replyText }, ...toolCalls],
+  };
+  const emptyDiscardedMsg = {
+    role: 'assistant',
+    provider,
+    model: modelId,
+    serviceTier: 'default',
+    stopReason: 'stop',
+    usage: { input: 500, cacheRead: 0, cacheWrite: 0, output: 0, cost: { total: 0.01 } },
+    content: [],
+  };
+  assistantEntries = [
+    { type: 'message', timestamp: '2026-12-23T12:10:02.000Z', runtime: { version }, message: preambleMsg },
+    ...toolResults,
+    {
+      type: 'model_usage',
+      timestamp: '2026-12-23T12:10:03.000Z',
+      runtime: { version },
+      purpose: 'discarded-turn',
+      provider,
+      model: modelId,
+      usage: { input: 500, cacheRead: 0, cacheWrite: 0, output: 0, cost: { total: 0.01 } },
+    },
+  ];
+  stdoutMessages = [preambleMsg, emptyDiscardedMsg];
+} else {
+  const toolTurnMsg = {
+    role: 'assistant',
+    provider,
+    model: modelId,
+    serviceTier: 'default',
+    stopReason: 'toolUse',
+    usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 30, cost: { total: 0.005 } },
+    content: toolCalls,
+  };
+  const finalTurnMsg = {
+    role: 'assistant',
+    provider,
+    model: modelId,
+    serviceTier: 'default',
+    stopReason: 'stop',
+    usage: { input: 300, cacheRead: 0, cacheWrite: 0, output: 120, cost: { total: 0.02 } },
+    content: [{ type: 'text', text: replyText }],
+  };
+  assistantEntries = [
+    { type: 'message', timestamp: '2026-12-23T12:10:02.000Z', runtime: { version }, message: toolTurnMsg },
+    ...toolResults,
+    { type: 'message', timestamp: '2026-12-23T12:10:03.000Z', runtime: { version }, message: finalTurnMsg },
+  ];
+  stdoutMessages = [toolTurnMsg, finalTurnMsg];
+}
+
+const entries = [
+  { type: 'session', version: 1 },
+  { type: 'model_change', model: modelSelector, runtime: { version } },
+  { type: 'thinking_level_change', thinkingLevel: thinking, runtime: { version } },
+  {
+    type: 'message',
+    timestamp: '2026-12-23T12:10:00.000Z',
+    runtime: { version },
+    message: { role: 'user', content: 'judge' },
+  },
+  ...extraFallbackTurn,
+  ...assistantEntries,
+];
+if (sessionDir) {
+  fs.mkdirSync(sessionDir, { recursive: true });
+  fs.writeFileSync(path.join(sessionDir, 'judge.jsonl'), entries.map((item) => JSON.stringify(item)).join('\\n') + '\\n');
+}
+for (const message of stdoutMessages) {
+  console.log(JSON.stringify({ type: 'message_end', message }));
+}
+process.exit(0);
+`;
+  fs.writeFileSync(script, code);
+  fs.chmodSync(script, 0o755);
+  return script;
+}
+
+test('judge.mjs refuses same-family judge before spawning omp AND rejects same-family fallback on any assistant turn', async () => {
+  const root = makeTempRoot();
+  const { ws, casesDir } = buildJudgableWorkspace(root);
+  const logFile = path.join(root, 'judge-same-family.log');
+  const mockOmp = writeMockJudgeOmp(root, { logFile });
+
+  const sameFamilyOpts = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'azure-openai/gpt-5',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+  ]);
+
+  await assert.rejects(() => runHeadlessJudge(sameFamilyOpts, { ompBin: mockOmp }), /shares model family "openai"/);
+  assert.equal(fs.existsSync(logFile), false, 'judge omp must never be spawned for same-family judge');
+
+  const fallbackCounter = path.join(root, 'fallback.count');
+  const fallbackOmp = writeMockJudgeOmp(root, {
+    servedFallbackModel: 'openai-codex/gpt-6.2-sol',
+    counterFile: fallbackCounter,
+  });
+  const crossFamilyOpts = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+  ]);
+  await assert.rejects(
+    () => runHeadlessJudge(crossFamilyOpts, { ompBin: fallbackOmp }),
+    /shares model family "openai"/,
+  );
+  assert.equal(Number(fs.readFileSync(fallbackCounter, 'utf8').trim()), 1, 'same-family fallback must fail immediately without retry');
+  assert.equal(fs.existsSync(path.join(ws, '.cache', 'judgments')), false, 'same-family fallback must never be cached');
+});
+
+test('judgeReadScope rejects home paths, full omp selector escapes, brace globs, search-result escapes, and disallowed tools while allowing snapshot reads/greps', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/manifest.json', '{"ok":true}\n');
+  put(root, 'findings.json', '{}');
+
+  const ok = judgeReadScope(
+    [
+      { name: 'read', path: 'code-1/snapshot/src/app.mjs:raw' },
+      { name: 'read', path: 'code-1/snapshot/src/app.mjs:1+5' },
+      { name: 'read', path: 'code-1/snapshot/src/app.mjs:1-20' },
+      { name: 'read', path: '@code-1/snapshot/src/app.mjs:raw' },
+      {
+        name: 'grep',
+        path: 'code-1/snapshot',
+        pattern: 'a..b',
+        resultFiles: ['code-1/snapshot/src/app.mjs', 'code-1/snapshot/fixtures/manifest.json'],
+      },
+      { name: 'grep', path: 'code-1/snapshot', pattern: "from '../lib" },
+      { name: 'grep', path: 'code-1/snapshot', pattern: '~/.claude' },
+      { name: 'grep', path: 'code-1/snapshot', pattern: '/usr/bin/env bash' },
+      { name: 'glob', path: 'code-1/snapshot', pattern: '**/*.{js,mjs,ts}' },
+    ],
+    viewDir,
+  );
+  assert.deepEqual(ok.outside, []);
+
+  const bad = judgeReadScope(
+    [
+      { name: 'read', path: '../findings.json:raw' },
+      { name: 'read', path: '../findings.json:1+5' },
+      { name: 'read', path: '@../findings.json' },
+      { name: 'read', path: '~/secret.txt' },
+      { name: 'glob', path: '{c,../..}/**' },
+      { name: 'glob', path: '.', pattern: '{c,../..}/**' },
+      { name: 'glob', path: '{snapshot,/etc}' },
+      { name: 'glob', path: '{snapshot,~/x}' },
+      { name: 'glob', path: '.', pattern: '{snapshot,/etc}/**' },
+      { name: 'grep', path: 'code-1/snapshot', glob: '{snapshot,~/x}/*' },
+      { name: 'grep', path: 'code-1/snapshot', glob: '../secret/*' },
+      { name: 'grep', path: 'code-1/snapshot', resultFiles: ['../findings.json'] },
+      { name: 'read', path: 'code-1/snapshot/.agents/skills/review-benchmark/results.md' },
+      { name: 'find', path: 'code-1/snapshot' },
+      { name: 'bash', path: null },
+      { name: 'read', path: path.join(root, 'outside.txt') },
+    ],
+    viewDir,
+  );
+  assert.equal(bad.outside.length, 16);
+});
+
+test('validateShardJudgment rejects invalid verdict and rating enum values', () => {
+  const shard = {
+    bundles: [
+      {
+        caseEntry: {
+          known: [{ id: 'D1' }],
+          protected: [{ id: 'U1' }],
+        },
+        finding: { finding: 'F-1' },
+        pairs: [{ finding: 'F-1', known: 'D1' }],
+        protectedPairs: [{ finding: 'F-1', protected: 'U1' }],
+      },
+    ],
+  };
+
+  assert.throws(
+    () =>
+      validateShardJudgment(
+        {
+          matches: [{ finding: 'F-1', known: 'D1', verdict: 'maybe', reason: 'unsure' }],
+          reargued: [{ finding: 'F-1', protected: 'U1', verdict: 'no', reason: 'ok' }],
+          adjudications: [{ finding: 'F-1', rating: 'valid', reason: 'ok' }],
+        },
+        shard,
+      ),
+    /invalid verdict maybe/,
+  );
+
+  assert.throws(
+    () =>
+      validateShardJudgment(
+        {
+          matches: [{ finding: 'F-1', known: 'D1', verdict: 'partial', reason: 'half' }],
+          reargued: [{ finding: 'F-1', protected: 'U1', verdict: 'no', reason: 'ok' }],
+          adjudications: [{ finding: 'F-1', rating: 'valid', reason: 'ok' }],
+        },
+        shard,
+      ),
+    /invalid verdict partial/,
+  );
+
+  assert.throws(
+    () =>
+      validateShardJudgment(
+        {
+          matches: [{ finding: 'F-1', known: 'D1', verdict: 'no', reason: 'diff' }],
+          reargued: [{ finding: 'F-1', protected: 'U1', verdict: 'no', reason: 'ok' }],
+          adjudications: [{ finding: 'F-1', rating: 'plausible', reason: 'invalid enum' }],
+        },
+        shard,
+      ),
+    /invalid rating plausible/,
+  );
+});
+
+test('judge.mjs builds symlink-free blinded .judge-view without results.md/cases, retries malformed JSON, records servedModels, and invalidates cache on snapshot edit', async () => {
+  const root = makeTempRoot();
+  const { ws, casesDir } = buildJudgableWorkspace(root);
+  const logFile = path.join(root, 'judge.log');
+  const counterFile = path.join(root, 'judge.count');
+  const outReport = path.join(root, 'final-report.md');
+  const mockOmp = writeMockJudgeOmp(root, { mode: 'malformed-once', logFile, counterFile });
+
+  const options = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+    '--concurrency',
+    '2',
+    '--out-report',
+    outReport,
+  ]);
+
+  const meta = await runHeadlessJudge(options, { ompBin: mockOmp });
+  assert.equal(meta.family, 'anthropic');
+  assert.deepEqual(meta.servedModels, ['anthropic/claude-opus-5-6']);
+  assert.deepEqual(meta.servedEfforts, ['high']);
+  assert.equal(meta.retries, 1);
+  assert.equal(meta.cachedBundles, 0);
+  assert.equal(meta.freshBundles, 4);
+  assert.ok(meta.costUsd > 0);
+
+  const logs = fs
+    .readFileSync(logFile, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.equal(logs[0].toolsArg, 'read,grep,glob', 'judge must pass read,grep,glob without find');
+
+  const viewDir = path.join(ws, '.judge-view');
+  const viewEntries = fs.readdirSync(viewDir, { recursive: true, encoding: 'utf8' });
+  for (const entry of viewEntries) {
+    assert.equal(entry.includes('findings.json'), false, `leaked findings.json: ${entry}`);
+    assert.equal(entry.includes('meta.json'), false, `leaked meta.json: ${entry}`);
+    assert.equal(entry.includes('report.md'), false, `leaked report.md: ${entry}`);
+    assert.equal(entry.includes('case.json'), false, `leaked case.json: ${entry}`);
+    assert.equal(entry.includes('results.md'), false, `leaked historical results.md: ${entry}`);
+    assert.equal(entry.includes('review-benchmark/cases'), false, `leaked benchmark cases/: ${entry}`);
+    assert.equal(entry.includes('C1-'), false, `leaked arm folder: ${entry}`);
+    assert.equal(entry.includes('escape-link.txt'), false, `escaping symlink must be stripped: ${entry}`);
+    const full = path.join(viewDir, entry);
+    assert.equal(fs.lstatSync(full).isSymbolicLink(), false, `.judge-view must not contain symlinks: ${entry}`);
+  }
+  assert.equal(fs.existsSync(path.join(viewDir, 'code-1', 'snapshot', 'src', 'app.mjs')), true);
+  assert.equal(fs.existsSync(path.join(viewDir, 'code-1', 'snapshot', 'internal-link.mjs')), true);
+  assert.equal(
+    fs.existsSync(path.join(viewDir, 'code-1', 'snapshot', '.claude', 'skills', 'review-benchmark', 'SKILL.md')),
+    true,
+  );
+  assert.equal(
+    fs.existsSync(path.join(viewDir, 'code-1', 'snapshot', '.claude', 'skills', 'review-benchmark', 'results.md')),
+    false,
+    'symlink alias .claude/skills/review-benchmark must strip results.md',
+  );
+  assert.equal(
+    fs.existsSync(path.join(viewDir, 'code-1', 'snapshot', '.claude', 'skills', 'review-benchmark', 'cases')),
+    false,
+    'symlink alias .claude/skills/review-benchmark must strip cases/',
+  );
+  assert.equal(fs.existsSync(path.join(viewDir, 'trees', 'R-deadbeef', 'src', 'app.mjs')), true);
+  assert.equal(
+    fs.existsSync(path.join(viewDir, 'trees', 'R-deadbeef', '.agents', 'skills', 'review-benchmark', 'results.md')),
+    false,
+    'trees/<run-label>/ must strip results.md',
+  );
+  assert.equal(
+    fs.existsSync(path.join(viewDir, 'trees', 'R-deadbeef', '.agents', 'skills', 'review-benchmark', 'cases')),
+    false,
+    'trees/<run-label>/ must strip cases/',
+  );
+  assert.equal(
+    fs.existsSync(path.join(viewDir, 'trees', 'R-deadbeef', '.claude', 'skills', 'review-benchmark', 'results.md')),
+    false,
+    'trees/<run-label>/ symlink alias must strip results.md',
+  );
+  assert.equal(
+    fs.existsSync(path.join(viewDir, 'trees', 'R-deadbeef', '.claude', 'skills', 'review-benchmark', 'cases')),
+    false,
+    'trees/<run-label>/ symlink alias must strip cases/',
+  );
+  assert.equal(fs.existsSync(path.join(viewDir, 'code-1', 'plan.md')), true);
+
+  const judgments = readJson(path.join(ws, 'judgments.json'));
+  assert.equal(judgments.matches.length, 2);
+  assert.equal(judgments.reargued.length, 4);
+  assert.equal(judgments.adjudications.length, 2);
+
+  const judgeMeta = readJson(path.join(ws, 'judge-meta.json'));
+  assert.equal(judgeMeta.model, 'anthropic/claude-opus-5-6');
+  assert.deepEqual(judgeMeta.servedModels, ['anthropic/claude-opus-5-6']);
+  assert.ok(judgeMeta.tokens > 0);
+
+  const report = fs.readFileSync(path.join(ws, 'report.md'), 'utf8');
+  assert.match(report, /Cost USD total/);
+  assert.match(report, /\$0\.0200/);
+  assert.match(report, /\$0\.0300/);
+  assert.equal(fs.readFileSync(outReport, 'utf8'), report);
+
+  const callsBeforeSecond = Number(fs.readFileSync(counterFile, 'utf8').trim());
+  const cachedMeta = await runHeadlessJudge(options, { ompBin: mockOmp });
+  assert.equal(cachedMeta.cachedBundles, 4);
+  assert.equal(cachedMeta.freshBundles, 0);
+  assert.deepEqual(cachedMeta.servedModels, ['anthropic/claude-opus-5-6']);
+  assert.deepEqual(cachedMeta.servedEfforts, ['high']);
+  assert.equal(Number(fs.readFileSync(counterFile, 'utf8').trim()), callsBeforeSecond);
+
+  put(ws, 'code-1/snapshot/src/app.mjs', 'export const value = 999;\n');
+  const afterSnapshotEdit = await runHeadlessJudge(options, { ompBin: mockOmp });
+  assert.equal(afterSnapshotEdit.cachedBundles, 0, 'snapshot edit must invalidate judgment cache');
+  assert.equal(afterSnapshotEdit.freshBundles, 4);
+
+  const uncachedMeta = await runHeadlessJudge({ ...options, noCache: true }, { ompBin: mockOmp });
+  assert.equal(uncachedMeta.cachedBundles, 0);
+  assert.equal(uncachedMeta.freshBundles, 4);
+});
+
+test('judge.mjs fails immediately when judge escapes .judge-view via selector or brace glob', async () => {
+  const root = makeTempRoot();
+  const { ws, casesDir } = buildJudgableWorkspace(root);
+  const counterFile = path.join(root, 'escape.count');
+  const escapeOmp = writeMockJudgeOmp(root, { mode: 'scope-escape', counterFile });
+
+  const options = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'google/gemini-3-pro',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+  ]);
+
+  await assert.rejects(() => runHeadlessJudge(options, { ompBin: escapeOmp }), /violated read scope/);
+  assert.equal(Number(fs.readFileSync(counterFile, 'utf8').trim()), 1, 'read-scope violation must not retry');
+
+  const globCounter = path.join(root, 'glob-escape.count');
+  const globEscapeOmp = writeMockJudgeOmp(root, { mode: 'glob-escape', counterFile: globCounter });
+  await assert.rejects(() => runHeadlessJudge(options, { ompBin: globEscapeOmp }), /violated read scope/);
+  assert.equal(Number(fs.readFileSync(globCounter, 'utf8').trim()), 1);
+
+  const viewDir = buildJudgeView(ws, ['code-1']);
+  assert.equal(fs.existsSync(path.join(viewDir, 'code-1/snapshot/escape-link.txt')), false);
+});
+
+test('judge.mjs rejects cached judgment bundle whose servedModels shares a family with a newly added reviewer', async () => {
+  const root = makeTempRoot();
+  const { ws, casesDir } = buildJudgableWorkspace(root);
+  const counterFile = path.join(root, 'gemini-cache.count');
+  const firstOmp = writeMockJudgeOmp(root, {
+    servedFallbackModel: 'google/gemini-3-pro',
+    counterFile,
+  });
+
+  const options = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+  ]);
+
+  const firstMeta = await runHeadlessJudge(options, { ompBin: firstOmp });
+  assert.equal(firstMeta.cachedBundles, 0);
+  assert.equal(firstMeta.freshBundles, 4);
+  assert.deepEqual(firstMeta.servedModels, ['anthropic/claude-opus-5-6', 'google/gemini-3-pro']);
+
+  const cacheDir = path.join(ws, '.cache', 'judgments');
+  const cacheFiles = fs.readdirSync(cacheDir).filter((name) => name.endsWith('.json'));
+  assert.ok(cacheFiles.length >= 2);
+  const sampleCached = readJson(path.join(cacheDir, cacheFiles[0]));
+  assert.deepEqual(sampleCached.servedModels, ['anthropic/claude-opus-5-6', 'google/gemini-3-pro']);
+
+  const geminiConfig = {
+    name: 'gemini-2.5-pro-medium',
+    model: 'google/gemini-2.5-pro',
+    effort: 'medium',
+    tier: null,
+  };
+  const geminiRunDir = 'code-1/C1-gemini-2.5-pro-medium/run-1';
+  put(ws, `${geminiRunDir}/prompts/full.txt`, 'agent: test-gemini\n\nReview.\n');
+  put(ws, `${geminiRunDir}/blocks/full.md`, BLOCK_WITH_FINDING);
+  put(ws, `${geminiRunDir}/meta.json`, {
+    config: geminiConfig,
+    reviewers: {
+      full: {
+        seconds: 9,
+        tokens: 900,
+        costUsd: 0.01,
+        requestedTier: null,
+        messages: [{ model: geminiConfig.model, effort: geminiConfig.effort, servedTier: 'default' }],
+        sideCalls: [],
+        ompVersion: VERIFIED_OMP,
+        readScope: { outside: [], missing: [] },
+      },
+    },
+  });
+
+  const secondCounter = path.join(root, 'anthropic-rejudge.count');
+  const anthropicOmp = writeMockJudgeOmp(root, { counterFile: secondCounter });
+  const secondMeta = await runHeadlessJudge(options, { ompBin: anthropicOmp });
+  assert.equal(
+    secondMeta.cachedBundles,
+    0,
+    'cached bundles served by Gemini must be invalidated once a Gemini reviewer is in the workspace',
+  );
+  assert.equal(secondMeta.freshBundles, 6);
+  assert.deepEqual(secondMeta.servedModels, ['anthropic/claude-opus-5-6']);
+  assert.ok(Number(fs.readFileSync(secondCounter, 'utf8').trim()) >= 1);
+
+  const missingServedFile = path.join(cacheDir, cacheFiles[0]);
+  const stripped = readJson(missingServedFile);
+  delete stripped.servedModels;
+  fs.writeFileSync(missingServedFile, `${JSON.stringify(stripped, null, 2)}\n`);
+  const thirdMeta = await runHeadlessJudge(options, { ompBin: anthropicOmp });
+  assert.ok(thirdMeta.freshBundles >= 1, 'cached entry missing servedModels must be treated as a cache miss');
+});
+
+test('judge.mjs rejects tool-use preamble followed by empty discarded-turn and rolls up discarded-turn cost on retry', async () => {
+  const root = makeTempRoot();
+  const { ws, casesDir } = buildJudgableWorkspace(root);
+  const alwaysEmptyOmp = writeMockJudgeOmp(root, { mode: 'preamble-empty-final' });
+
+  const options = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+  ]);
+
+  await assert.rejects(() => runHeadlessJudge(options, { ompBin: alwaysEmptyOmp }), /empty assistant reply/);
+  assert.equal(fs.existsSync(path.join(ws, '.cache', 'judgments')), false, 'preamble-only turn must never be cached');
+  assert.equal(fs.existsSync(path.join(ws, 'judgments.json')), false, 'failed shard must not write judgments.json');
+
+  const retryCounter = path.join(root, 'preamble-retry.count');
+  const emptyOnceOmp = writeMockJudgeOmp(root, { mode: 'preamble-empty-once', counterFile: retryCounter });
+  const recoveredMeta = await runHeadlessJudge(options, { ompBin: emptyOnceOmp });
+  assert.equal(recoveredMeta.retries, 1);
+  assert.equal(Number(fs.readFileSync(retryCounter, 'utf8').trim()), 2);
+  assert.equal(
+    recoveredMeta.costUsd,
+    0.04,
+    'judge-meta costUsd must roll up preamble (0.005) + discarded-turn (0.01) + retry success (0.025)',
+  );
+  const judgeMetaFile = readJson(path.join(ws, 'judge-meta.json'));
+  assert.equal(judgeMetaFile.costUsd, 0.04);
+});
