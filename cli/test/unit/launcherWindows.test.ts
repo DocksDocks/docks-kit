@@ -368,6 +368,30 @@ describe.skipIf(!WINDOWS_LAUNCHER_APPLIES || pwshExecutable === null)(launcherSu
     expect(existsSync(join(fixture.root, "bun-install.log"))).toBe(false);
   });
 
+  it("fails with a clear [docks-kit] error when the install stamp path is a directory", () => {
+    const fixture = launcherFixture({
+      binaryName: "docks-kit-windows-x64.exe",
+      checkoutVersion: "checkout-version",
+      binary: "bun",
+    });
+    const stampPath = join(fixture.root, INSTALL_STAMP);
+    rmSync(stampPath);
+    mkdirSync(stampPath);
+
+    const result = runLauncher(fixture, { native: "AMD64" }, ["probe"]);
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("[docks-kit]");
+    expect(result.stderr).toContain("directory");
+    expect(readdirSync(stampPath)).toEqual([]);
+    expect(
+      readdirSync(join(fixture.root, "node_modules")).filter((name) =>
+        name.startsWith(".docks-kit-bun.lock."),
+      ),
+    ).toEqual([]);
+  });
+
   it("cleans up the temporary stamp file in node_modules if atomic rename fails", () => {
     const fixture = launcherFixture({
       binaryName: "docks-kit-windows-x64.exe",
@@ -378,11 +402,13 @@ describe.skipIf(!WINDOWS_LAUNCHER_APPLIES || pwshExecutable === null)(launcherSu
     rmSync(stampPath);
 
     const result = runLauncher(fixture, { native: "AMD64" }, ["probe"], {
-      prelude: ["function Move-Item { throw 'simulated rename failure' }"],
+      prelude: [
+        "function Test-Path { param([string]$LiteralPath, [string]$PathType); if ($PathType -eq 'Leaf' -and $LiteralPath.EndsWith('\\node_modules\\.docks-kit-bun.lock', [StringComparison]::OrdinalIgnoreCase)) { $dir = Split-Path -Parent $LiteralPath; if (@(Get-ChildItem -LiteralPath $dir -Filter '.docks-kit-bun.lock.*.tmp' -Force -ErrorAction SilentlyContinue).Count -gt 0) { [IO.File]::WriteAllText($LiteralPath, 'concurrent'); return $false } }; return (Microsoft.PowerShell.Management\\Test-Path @PSBoundParameters) }",
+      ],
     });
 
     expect(result.status).not.toBe(0);
-    expect(existsSync(stampPath)).toBe(false);
+    expect(readFileSync(stampPath, "utf8")).toBe("concurrent");
     expect(
       readdirSync(join(fixture.root, "node_modules")).filter((name) =>
         name.startsWith(".docks-kit-bun.lock."),

@@ -99,9 +99,11 @@ jobs:
             package.json
             cli/scripts/build-bundle.ts
             cli/scripts/bundleLicenses.ts
+            cli/src/omp/ompRemovals.ts
             cli/src/omp/ompYaml.ts
             cli/src/payload.ts
             cli/src/payloadSource.ts
+            cli/src/runtime/errorText.ts
             cli/src/runtime/jq.ts
             cli/src/runtime/sharedTypes.d.ts
             cli/scripts/build-talk.ts

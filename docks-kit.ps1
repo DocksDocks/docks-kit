@@ -198,6 +198,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -Pat
     [Console]::Error.WriteLine('[docks-kit] bun.lock changed during the install; run docks-kit again to install it.')
     exit 1
   }
+  if (Test-Path -LiteralPath $InstallStamp -PathType Container) {
+    [Console]::Error.WriteLine("[docks-kit] Install stamp path '$InstallStamp' is a directory; remove it and run docks-kit again.")
+    exit 1
+  }
   $NodeModulesDir = Join-Path $RepoDir 'node_modules'
   if (-not (Test-Path -LiteralPath $NodeModulesDir -PathType Container)) {
     New-Item -ItemType Directory -Path $NodeModulesDir -Force | Out-Null
@@ -205,7 +209,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -Pat
   $TempStamp = Join-Path $NodeModulesDir ".docks-kit-bun.lock.$([Guid]::NewGuid().ToString('N')).tmp"
   try {
     [IO.File]::WriteAllBytes($TempStamp, $LockSnapshot)
-    Move-Item -LiteralPath $TempStamp -Destination $InstallStamp -Force
+    if (Test-Path -LiteralPath $InstallStamp -PathType Leaf) {
+      Remove-Item -LiteralPath $InstallStamp -Force
+    }
+    [IO.File]::Move($TempStamp, $InstallStamp)
   } finally {
     if (Test-Path -LiteralPath $TempStamp -PathType Leaf) {
       Remove-Item -LiteralPath $TempStamp -Force -ErrorAction SilentlyContinue

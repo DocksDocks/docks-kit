@@ -269,7 +269,17 @@ try {
 }
 if ($KitExit -ne 0) {
   foreach ($Line in $KitProbeOutput) {
-    $Text = [string]$Line
+    $Text = if ($Line -is [System.Management.Automation.ErrorRecord]) {
+      if ($null -ne $Line.ErrorDetails -and -not [string]::IsNullOrWhiteSpace($Line.ErrorDetails.Message)) {
+        $Line.ErrorDetails.Message
+      } elseif ($null -ne $Line.Exception) {
+        [string]$Line.Exception.Message
+      } else {
+        ''
+      }
+    } else {
+      [string]$Line
+    }
     if (-not [string]::IsNullOrWhiteSpace($Text)) {
       [Console]::Error.WriteLine($Text)
     }

@@ -1089,7 +1089,7 @@ describe("SDK check cache", () => {
     {
       job: "build",
       step: "Prove the release build inputs are the tag's content",
-      sha256: "317a59db0131048f58b283718abf113820b023ee219bee81215f079f5c92c547",
+      sha256: "f550b0d1e55153e2543d3b35016a8de4eacc1d12dd1dcefacc28cdb8b8003369",
     },
     {
       job: "build",
@@ -1607,12 +1607,20 @@ describe("docks-kit-omp release", () => {
       changed: "cli/scripts/bundleLicenses.ts",
     },
     {
+      label: "refuses a cli/src/omp/ompRemovals.ts that differs from the tag",
+      changed: "cli/src/omp/ompRemovals.ts",
+    },
+    {
       label: "refuses a cli/src/omp/ompYaml.ts that differs from the tag",
       changed: "cli/src/omp/ompYaml.ts",
     },
     {
       label: "refuses a cli/src/payload.ts that differs from the tag",
       changed: "cli/src/payload.ts",
+    },
+    {
+      label: "refuses a cli/src/runtime/errorText.ts that differs from the tag",
+      changed: "cli/src/runtime/errorText.ts",
     },
     {
       label: "refuses a cli/src/runtime/jq.ts that differs from the tag",
@@ -1635,8 +1643,10 @@ describe("docks-kit-omp release", () => {
       "SoT/toolchain.json",
       "package.json",
       "cli/scripts/bundleLicenses.ts",
+      "cli/src/omp/ompRemovals.ts",
       "cli/src/omp/ompYaml.ts",
       "cli/src/payload.ts",
+      "cli/src/runtime/errorText.ts",
       "cli/src/runtime/jq.ts",
       "cli/src/runtime/sharedTypes.d.ts",
     ];

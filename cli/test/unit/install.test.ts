@@ -491,10 +491,79 @@ cp '${downloadedInstaller}' "$out"
       expect(stripVTControlCharacters(result.stderr)).toContain("Bun install failed");
     });
 
-    it("resolves a relative BUN path to an absolute symlink target and probe PATH entry", () => {
+    it("normalizes a relative BUN_INSTALL to an absolute path and exports it to bun", () => {
       const root = mkdtempSync(join(tmpdir(), "docks-install-rel-bun-"));
       roots.push(root);
-      const relBunDir = join(root, "rel-bun", "bin");
+      const relBunRoot = join(root, "rel-bun");
+      const relBunDir = join(relBunRoot, "bin");
+      const globalBin = join(root, "global-bin");
+      const probePathLog = join(root, "probe-path.log");
+      const bunInstallLog = join(root, "bun-install.log");
+      mkdirSync(relBunDir, { recursive: true });
+      mkdirSync(globalBin, { recursive: true });
+
+      const bun = join(relBunDir, "bun");
+      writeFileSync(
+        bun,
+        `#!/bin/bash
+if [[ -n "\${BUN_INSTALL:-}" && "$BUN_INSTALL" != /* ]]; then
+  printf 'error: BUN_INSTALL is not an absolute path: %s\\n' "$BUN_INSTALL" >&2
+  exit 1
+fi
+if [[ -n "\${BUN_INSTALL:-}" ]]; then
+  printf '%s\\n' "$BUN_INSTALL" >> '${bunInstallLog}'
+fi
+case "\${1:-}" in
+  add) exit 0 ;;
+  pm) printf '%s\\n' '${globalBin}' ;;
+  --version) printf '%s\\n' '${BUN_FLOOR}' ;;
+  *) exit 2 ;;
+esac
+`,
+      );
+      chmodSync(bun, 0o755);
+
+      const cli = join(globalBin, "docks-kit");
+      writeFileSync(cli, `#!/bin/bash\nprintf '%s\\n' "$PATH" > '${probePathLog}'\n`);
+      chmodSync(cli, 0o755);
+
+      const installer = join(root, "install.sh");
+      writeFileSync(installer, readFileSync(join(REPO_DIR, "install.sh")));
+
+      const result = spawnSync("/bin/bash", [installer], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: root,
+          PATH: "/usr/bin:/bin",
+          BUN_INSTALL: "rel-bun",
+          CDPATH: ".",
+        },
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      const recordedInstalls = readFileSync(bunInstallLog, "utf8").trim().split("\n");
+      expect(recordedInstalls.length).toBeGreaterThan(0);
+      for (const recorded of recordedInstalls) {
+        expect(isAbsolute(recorded)).toBe(true);
+        expect(recorded).toBe(relBunRoot);
+      }
+      const bunLink = join(root, ".local", "bin", "bun");
+      const linkTarget = readlinkSync(bunLink);
+      expect(isAbsolute(linkTarget)).toBe(true);
+      expect(linkTarget).toBe(bun);
+      const probePathHead = readFileSync(probePathLog, "utf8").trim().split(delimiter)[0];
+      expect(probePathHead).toBe(relBunDir);
+      const linkedRun = spawnSync(bunLink, ["--version"], { cwd: tmpdir(), encoding: "utf8" });
+      expect(linkedRun.status, linkedRun.stderr).toBe(0);
+      expect(linkedRun.stdout.trim()).toBe(BUN_FLOOR);
+    });
+
+    it("resolves a relative PATH bun entry to a clean single-line absolute symlink when CDPATH is set", () => {
+      const root = mkdtempSync(join(tmpdir(), "docks-install-rel-path-bun-"));
+      roots.push(root);
+      const relBunDir = join(root, "rel-path-bun", "bin");
       const globalBin = join(root, "global-bin");
       const probePathLog = join(root, "probe-path.log");
       mkdirSync(relBunDir, { recursive: true });
@@ -527,14 +596,16 @@ esac
         env: {
           ...process.env,
           HOME: root,
-          PATH: "/usr/bin:/bin",
-          BUN_INSTALL: "rel-bun",
+          PATH: "rel-path-bun/bin:/usr/bin:/bin",
+          BUN_INSTALL: join(root, ".bun"),
+          CDPATH: ".",
         },
       });
 
       expect(result.status, result.stderr).toBe(0);
       const bunLink = join(root, ".local", "bin", "bun");
       const linkTarget = readlinkSync(bunLink);
+      expect(linkTarget).not.toContain("\n");
       expect(isAbsolute(linkTarget)).toBe(true);
       expect(linkTarget).toBe(bun);
       const probePathHead = readFileSync(probePathLog, "utf8").trim().split(delimiter)[0];
@@ -797,7 +868,7 @@ esac
       );
       writeFileSync(
         join(globalBin, "docks-kit.cmd"),
-        ["@echo off", "echo probe failure detail 1>&2", "exit /b 9", ""].join("\r\n"),
+        ["@echo off", "1>&2 echo.", "echo probe failure detail 1>&2", "exit /b 9", ""].join("\r\n"),
       );
       const installer = join(root, "install.ps1");
       copyFileSync(join(REPO_DIR, "install.ps1"), installer);
@@ -829,6 +900,7 @@ esac
 
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("probe failure detail");
+      expect(result.stderr).not.toContain("RemoteException");
       expect(result.stderr).toContain("did not run.");
       expect(result.stderr).not.toContain("docks-kit ready");
       expect(readFileSync(afterPathFile, "utf8")).toBe(readFileSync(beforePathFile, "utf8"));
