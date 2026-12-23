@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { Effect, Exit } from "effect";
 
+import { rawPlatform } from "../runtime/os";
 import {
   DISPOSITIONS_REFUSED,
   dispositionsRefusal,
@@ -82,10 +83,7 @@ const checkWorkTree = Effect.fn("plan.checkoutProof.checkWorkTree")(function* (
         oid = gitBlobId(target, format);
       } else if (entry.mode === "100644" || entry.mode === "100755") {
         if (!stat.isFile) return yield* differs(file);
-        if (
-          process.platform !== "win32" &&
-          ((stat.mode & 0o100) !== 0) !== (entry.mode === "100755")
-        )
+        if (rawPlatform() !== "win32" && ((stat.mode & 0o100) !== 0) !== (entry.mode === "100755"))
           return yield* differs(file);
         const computed = yield* files.fileBlobId(at(file), format);
         if (computed === undefined) return yield* differs(file);

@@ -22,8 +22,8 @@ import { Effect, Layer } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { printPlanInputs } from "../../../src/plan/roundInputs";
-import { writeInputs } from "../../../src/plan/roundRecord";
-import { PlanFiles } from "../../../src/plan/services";
+import { instructionFiles, writeInputs } from "../../../src/plan/roundRecord";
+import { PlanFiles, PlanProcess } from "../../../src/plan/services";
 import { FileError } from "../../../src/fileOperation";
 
 import {
@@ -1310,7 +1310,100 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     writeFileSync(join(folder, "extra"), "x\n");
     const error = await Effect.runPromise(write.pipe(Effect.flip, Effect.provide(refusedRename)));
     expect(error).toMatchObject({ _tag: "FileError", message: "rename refused" });
-    expect(existsSync(`${folder}.part`), "no staged review input").toBe(false);
+    expect(
+      readdirSync(reviews).filter((name) => name.includes(".part")),
+      "no staged review input",
+    ).toStrictEqual([]);
+  });
+
+  it("uses unique staging directories across writeInputs calls", async () => {
+    const reviews = realpathSync(mkdtempSync(join(tmpdir(), "plan-review-folder-")));
+    onTestFinished(() => rmSync(reviews, { recursive: true, force: true }));
+    const live = PlanFiles.layer.pipe(Layer.provide(BunServices.layer));
+    const staged: Array<string> = [];
+    const tracked = Layer.effect(
+      PlanFiles,
+      Effect.gen(function* () {
+        const files = yield* PlanFiles;
+        return PlanFiles.of({
+          ...files,
+          ensurePrivateDirectory: (target) => {
+            const name = Buffer.isBuffer(target) ? target.toString("latin1") : target;
+            if (name.includes(".part-")) staged.push(name);
+            return files.ensurePrivateDirectory(target);
+          },
+        });
+      }),
+    ).pipe(Layer.provide(live));
+    const write = (content: string) =>
+      writeInputs(
+        reviews,
+        "plan-review",
+        7,
+        1,
+        ["review-inputs 1"],
+        [{ name: "export.md", bytes: Buffer.from(content) }],
+        [],
+      ).pipe(Effect.provide(tracked));
+    const first = await Effect.runPromise(write(`${body()}\nfirst\n`));
+    const second = await Effect.runPromise(write(`${body()}\nsecond\n`));
+    expect(first).not.toBe(second);
+    expect(staged).toHaveLength(2);
+    expect(staged[0]).not.toBe(staged[1]);
+    expect(staged[0]).toContain(`.part-${process.pid}-`);
+    expect(staged[1]).toContain(`.part-${process.pid}-`);
+    expect(readdirSync(reviews).filter((name) => name.includes(".part"))).toStrictEqual([]);
+  });
+
+  it("reads instruction files via regularFileBytes and reports TOCTOU swaps as changed", async () => {
+    const reviews = realpathSync(mkdtempSync(join(tmpdir(), "plan-instr-toctou-")));
+    onTestFinished(() => rmSync(reviews, { recursive: true, force: true }));
+    const folder = join(reviews, "code-review-7-round-1-base-instructions.Ab12Cd");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "MANIFEST"), "AGENTS.md\n");
+    writeFileSync(join(folder, "AGENTS.md"), "# Rules\n");
+    const calls: Array<string> = [];
+    const mockProcess = Layer.succeed(
+      PlanProcess,
+      PlanProcess.of({
+        run: () =>
+          Effect.succeed({ status: 0, stdout: `${reviews}\n`, stderr: "", error: undefined }),
+        runAsync: () => Effect.die(new Error("unused")),
+        runTimed: () => Effect.die(new Error("unused")),
+        runStartingBy: () => Effect.die(new Error("unused")),
+        setDeadline: () => Effect.void,
+        setWindow: () => Effect.void,
+        windowClosed: () => Effect.succeed(false),
+      }),
+    );
+    const mockFiles = Layer.succeed(
+      PlanFiles,
+      PlanFiles.of({
+        ...PlanFiles.direct,
+        readBytes: (target) => {
+          const name = Buffer.isBuffer(target) ? target.toString("latin1") : target;
+          calls.push(`readBytes:${name}`);
+          return PlanFiles.direct.readBytes(target);
+        },
+        regularFileBytes: (target) => {
+          const name = Buffer.isBuffer(target) ? target.toString("latin1") : target;
+          calls.push(`regularFileBytes:${name}`);
+          if (name.endsWith("AGENTS.md")) return Effect.undefined;
+          return PlanFiles.direct.regularFileBytes(target);
+        },
+      }),
+    );
+    const result = await Effect.runPromise(
+      instructionFiles(REFUSED, folder, folder, 7, 1).pipe(
+        Effect.provide(Layer.merge(mockProcess, mockFiles)),
+      ),
+    );
+    expect(result).toStrictEqual({
+      ok: false,
+      cause: `--instructions ${folder} changed while it was read`,
+    });
+    expect(calls.some((entry) => entry.startsWith("readBytes:"))).toBe(false);
+    expect(calls.some((entry) => entry.startsWith("regularFileBytes:"))).toBe(true);
   });
 
   // A plan inputs folder written in a fresh review folder, and a rerun of the same write on the file service `files`,

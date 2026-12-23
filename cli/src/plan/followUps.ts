@@ -4,7 +4,7 @@ import { parseOptions } from "./args";
 import { commentDoc, type CommentDocument } from "./commentDoc";
 import { chunksOf, REPOSITORY_NAME } from "./core";
 import { ghResultAsync, parseJson } from "./ghClient";
-import { classifyGraphqlBatch } from "./graphqlBatch";
+import { classifyGraphqlBatch, graphqlErrorMessage } from "./graphqlBatch";
 import { blankFencedRegions, closingReferences } from "./markdown";
 import { printLine } from "./output";
 import { listedPlans, PLAN_LIST_LIMIT } from "./planListing";
@@ -151,7 +151,18 @@ const readStates = Effect.fn("plan.followUps.readStates")(function* (
         : classifyGraphqlBatch(response, {
             aliases: new Set(chunk.map((number) => `i${number}`)),
           });
-    const failure = result.stderr.trim() || `the state read exited ${result.status}`;
+    const clean = (value: string | undefined): string | undefined => {
+      const normalized = value?.replace(/\s+/g, " ").trim();
+      return normalized === undefined || normalized === "" ? undefined : normalized;
+    };
+    const globalFailure =
+      classified?.malformedErrors === true
+        ? "malformed errors"
+        : classified !== undefined && classified.globalErrors.length > 0
+          ? clean(graphqlErrorMessage(classified.globalErrors[0]))
+          : undefined;
+    const failure =
+      globalFailure ?? clean(result.stderr) ?? `the state read exited ${result.status}`;
     for (const number of chunk) {
       const alias = `i${number}`;
       const state = text(at(classified?.repo, alias, "state"));
@@ -161,7 +172,7 @@ const readStates = Effect.fn("plan.followUps.readStates")(function* (
         state === undefined
           ? {
               kind: "unread",
-              reason: (text(field(error, "message")) ?? failure).replace(/\s+/g, " ").trim(),
+              reason: clean(text(field(error, "message"))) ?? failure,
             }
           : { kind: "read", state: state.toLowerCase() },
       );

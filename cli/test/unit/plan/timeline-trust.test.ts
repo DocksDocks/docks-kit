@@ -18,9 +18,14 @@ const comment = (id: number, login: string, body: string, createdAt: string) => 
 
 function page(
   nodes: ReadonlyArray<unknown>,
-  options: { readonly login?: string; readonly hasNextPage?: boolean; readonly url?: string } = {},
+  options: {
+    readonly login?: string;
+    readonly hasNextPage?: boolean;
+    readonly url?: string;
+    readonly errors?: unknown;
+  } = {},
 ): string {
-  return JSON.stringify({
+  const payload: Record<string, unknown> = {
     data: {
       repository: {
         issue: {
@@ -33,7 +38,9 @@ function page(
         },
       },
     },
-  });
+  };
+  if ("errors" in options) payload["errors"] = options.errors;
+  return JSON.stringify(payload);
 }
 
 const failure = (trust: TimelineTrust): string | undefined =>
@@ -88,5 +95,50 @@ describe("timelineTrust", () => {
       comment(1, OWNER, ROUND, "2026-01-01T00:00:01Z"),
     ]);
     expect(timelineTrust(output, ISSUE, READ).kind).toBe("trusted");
+  });
+
+  it("refuses non-array errors and accepts empty errors array", () => {
+    for (const bad of ["boom", null, 42, { message: "x" }]) {
+      const trust = timelineTrust(page([], { errors: bad }), ISSUE, READ);
+      expect(failure(trust)).toBe("read-errors");
+    }
+    expect(timelineTrust(page([], { errors: [] }), ISSUE, READ).kind).toBe("trusted");
+  });
+
+  it("fails closed in non-strict mode when owner-change or first-round timestamps are NaN", () => {
+    const badEvent = page([
+      { __typename: "AssignedEvent", createdAt: "not-a-date" },
+      comment(1, OWNER, ROUND, "2026-01-01T00:00:01Z"),
+    ]);
+    expect(failure(timelineTrust(badEvent, ISSUE, READ))).toBe("owner-changed");
+
+    const missingEventTime = page([
+      { __typename: "UnassignedEvent" },
+      comment(1, OWNER, ROUND, "2026-01-01T00:00:01Z"),
+    ]);
+    expect(failure(timelineTrust(missingEventTime, ISSUE, READ))).toBe("owner-changed");
+
+    const badRoundTime = page([
+      { __typename: "AssignedEvent", createdAt: "2026-01-01T00:00:00Z" },
+      comment(1, OWNER, ROUND, "not-a-date"),
+    ]);
+    expect(failure(timelineTrust(badRoundTime, ISSUE, READ))).toBe("owner-changed");
+  });
+
+  it("refuses invalid fullDatabaseId in both strict and non-strict modes", () => {
+    for (const badId of [undefined, null, "", "0", "abc", 42]) {
+      const output = page([
+        {
+          __typename: "IssueComment",
+          fullDatabaseId: badId,
+          author: { login: OWNER },
+          createdAt: "2026-01-01T00:00:00Z",
+          lastEditedAt: null,
+          body: ROUND,
+        },
+      ]);
+      expect(failure(timelineTrust(output, ISSUE, READ, { strict: true }))).toBe("invalid-entry");
+      expect(failure(timelineTrust(output, ISSUE, READ))).toBe("invalid-entry");
+    }
   });
 });

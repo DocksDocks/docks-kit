@@ -18,7 +18,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { Effect, Layer } from "effect";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+
+import { checkoutState } from "../../../src/plan/checkout";
+import { PlanOutput } from "../../../src/plan/output";
+import { PlanFiles, PlanProcess, type ProcessOptions } from "../../../src/plan/services";
 
 import {
   PATHS_ARE_BYTES,
@@ -610,4 +615,56 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("checkout state", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it("preserves CHECKOUT_GIT_ENV overrides instead of clobbering them with process.env", async () => {
+    vi.stubEnv("GIT_LITERAL_PATHSPECS", "1");
+    vi.stubEnv("GIT_GLOB_PATHSPECS", "1");
+    vi.stubEnv("GIT_NO_REPLACE_OBJECTS", "0");
+    vi.stubEnv("GIT_OPTIONAL_LOCKS", "1");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const seenEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+    const processes = Layer.succeed(
+      PlanProcess,
+      PlanProcess.of({
+        run: (_command, args, options?: ProcessOptions) => {
+          seenEnvs.push(options?.env);
+          if (args.includes("--show-toplevel"))
+            return Effect.succeed({ status: 0, stdout: "/repo\n", stderr: "", error: undefined });
+          return Effect.succeed({ status: 0, stdout: "", stderr: "", error: undefined });
+        },
+        runAsync: () => Effect.die(new Error("unused")),
+        runTimed: () => Effect.die(new Error("unused")),
+        runStartingBy: () => Effect.die(new Error("unused")),
+        setDeadline: () => Effect.void,
+        setWindow: () => Effect.void,
+        windowClosed: () => Effect.succeed(false),
+      }),
+    );
+    const out: Array<string> = [];
+    const err: Array<string> = [];
+    const code = await Effect.runPromise(
+      checkoutState(["/repo"]).pipe(
+        Effect.provide(Layer.merge(processes, Layer.succeed(PlanFiles, PlanFiles.direct))),
+        Effect.provideService(PlanOutput, {
+          writeOut: (chunk) => {
+            out.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("latin1"));
+          },
+          writeError: (chunk) => {
+            err.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("latin1"));
+          },
+        }),
+      ),
+    );
+    expect(code, err.join("")).toBe(0);
+    expect(seenEnvs).toHaveLength(2);
+    for (const env of seenEnvs) {
+      expect(env?.["LC_ALL"]).toBe("C");
+      expect(env?.["GIT_NO_REPLACE_OBJECTS"]).toBe("1");
+      expect(env?.["GIT_OPTIONAL_LOCKS"]).toBe("0");
+      expect(env?.["GIT_LITERAL_PATHSPECS"]).toBeUndefined();
+      expect(env?.["GIT_GLOB_PATHSPECS"]).toBeUndefined();
+    }
+  });
 });

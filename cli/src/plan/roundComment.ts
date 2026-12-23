@@ -340,18 +340,20 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
       );
 
     if (reviewed !== undefined) {
-      yield* processes.setWindow(window);
-      const mismatch = yield* publicationStateMismatch(PREFIX, reviewed).pipe(
-        Effect.catch((error) =>
-          Effect.flatMap(processes.windowClosed(window), (closedNow) =>
-            Effect.fail(closedNow ? closed : error),
+      yield* Effect.gen(function* () {
+        yield* processes.setWindow(window);
+        const mismatch = yield* publicationStateMismatch(PREFIX, reviewed).pipe(
+          Effect.catch((error) =>
+            Effect.flatMap(processes.windowClosed(window), (closedNow) =>
+              Effect.fail(closedNow ? closed : error),
+            ),
           ),
-        ),
-      );
-      if (yield* processes.windowClosed(window)) return yield* closed;
-      if (mismatch !== undefined)
-        return yield* refusedInWindow(localRefusal(mismatch, reviewed.head));
-      yield* processes.setWindow(undefined);
+        );
+        if (yield* processes.windowClosed(window)) return yield* closed;
+        if (mismatch !== undefined)
+          return yield* refusedInWindow(localRefusal(mismatch, reviewed.head));
+        return undefined;
+      }).pipe(Effect.ensuring(processes.setWindow(undefined)));
     }
 
     const unknown = new UnknownPostError({

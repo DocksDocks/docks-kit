@@ -5,6 +5,7 @@ import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { baseBlob } from "../../../src/plan/checkout";
+import { runPlanWithServices } from "../../../src/plan/commands";
 import {
   BRANCH_NAME,
   chunksOf,
@@ -30,6 +31,8 @@ import type { ReceiptCandidate } from "../../../src/plan/reviews";
 import {
   PlanFiles,
   PlanProcess,
+  PlanRepository,
+  PlanWaits,
   type ProcessOptions,
   type ProcessResult,
 } from "../../../src/plan/services";
@@ -522,5 +525,47 @@ describe("shared git wrapper, cat-file batch framing, and PlanOutput", () => {
     expect(exit).toBe(2);
     expect(out.join("")).toBe("line\nraw");
     expect(err.join("")).toBe("err-line\nerr-rawusage: docks-kit plan base-blob <commit> <path>\n");
+  });
+
+  it("runs plan commands in process via runPlanWithServices without requiring FileSystem", async () => {
+    const out: Array<string> = [];
+    const err: Array<string> = [];
+    const capture = {
+      writeOut: (chunk: string | Uint8Array) => {
+        out.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      },
+      writeError: (chunk: string | Uint8Array) => {
+        err.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      },
+    };
+    const services = Layer.mergeAll(
+      mockProcessLayer((command, args) => {
+        if (command === "git" && args.includes("ls-tree"))
+          return okProcess(`100644 blob ${HEAD}\tREADME.md\0`);
+        return okProcess("");
+      }),
+      Layer.succeed(PlanFiles, PlanFiles.direct),
+      PlanWaits.layer,
+      PlanRepository.layer,
+    );
+
+    const okCode = await Effect.runPromise(
+      runPlanWithServices(["base-blob", BASE, "README.md"]).pipe(
+        Effect.provide(services),
+        Effect.provideService(PlanOutput, capture),
+      ),
+    );
+    expect(okCode).toBe(0);
+    expect(out.join("")).toBe(`${HEAD}\n`);
+    expect(err.join("")).toBe("");
+
+    const badCode = await Effect.runPromise(
+      runPlanWithServices(["no-such-command"]).pipe(
+        Effect.provide(services),
+        Effect.provideService(PlanOutput, capture),
+      ),
+    );
+    expect(badCode).toBe(1);
+    expect(err.join("")).toContain("usage: docks-kit plan <");
   });
 });

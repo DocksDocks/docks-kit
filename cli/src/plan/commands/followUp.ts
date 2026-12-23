@@ -5,8 +5,10 @@ import {
   parseOptions,
   parseRepoTarget,
   ROUND_NUMBER,
+  valuesAt,
   type FlagRules,
 } from "../args";
+import { argumentBytes, asBytes } from "../bytes";
 import { gateReason, isCalendarTime } from "../core";
 import { planRoundReceipt } from "../dispositionRecords";
 import { GH_MISSING } from "../ghClient";
@@ -44,6 +46,7 @@ export const FOLLOW_UP_FLAGS: FlagRules = {
 };
 
 const FILING_WINDOW_MS = 10 * 60 * 1000;
+const BODY_FILE_LIMIT = 262_144;
 
 const secondsIso = (time: number): string => new Date(time).toISOString().replace(/\.\d{3}Z$/, "Z");
 
@@ -125,6 +128,12 @@ export const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: Readonl
     return yield* refuse(`--phase plan requires --reviewed-blob <oid>, not ${reviewedBlob}`);
   if (phase === "code" && reviewedBlob !== "-")
     return yield* refuse(`--phase code requires --reviewed-blob -, not ${reviewedBlob}`);
+  const flagBytes = yield* argumentBytes(flags);
+  if (!flagBytes.ok) return yield* refuse(`${flagBytes.cause}; no issue created`);
+  const bodyFileBytes = Buffer.from(
+    valuesAt(parsed, flagBytes.value).values.get("--body-file") ?? asBytes(bodyFile),
+    "latin1",
+  );
   const noIssueCreated = <A, E, R>(
     effect: Effect.Effect<A, E | PlanRefusal, R>,
   ): Effect.Effect<A, E | PlanRefusal, R> =>
@@ -239,7 +248,25 @@ export const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: Readonl
     return match;
   });
 
-  const body = locked ? yield* (yield* PlanFiles).readFile(bodyFile) : "";
+  const readBody = Effect.fn("plan.follow-up.readBody")(function* () {
+    const bounded = yield* (yield* PlanFiles)
+      .readBounded(bodyFileBytes, BODY_FILE_LIMIT)
+      .pipe(
+        Effect.mapError((error) =>
+          refuse(`cannot read ${bodyFile}: ${error.message}; no issue created`),
+        ),
+      );
+    if (bounded.kind === "not-file")
+      return yield* refuse(`${bodyFile} is not a regular file; no issue created`);
+    if (bounded.kind === "too-large")
+      return yield* refuse(
+        bounded.size === undefined
+          ? `${bodyFile} holds more than ${BODY_FILE_LIMIT} bytes; no issue created`
+          : `${bodyFile} holds ${bounded.size} bytes, more than ${BODY_FILE_LIMIT}; no issue created`,
+      );
+    return bounded.bytes.toString("utf8");
+  });
+  const body = locked ? yield* readBody() : "";
   const current =
     phase === "plan" && locked && !reuseOnly ? yield* bodyBlobId(read.body) : reviewedBlob;
   const lock = locked ? yield* noIssueCreated(lockFiling(pinned, pending, login)) : undefined;

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 import { Effect } from "effect";
@@ -89,7 +90,7 @@ export const instructionFiles = Effect.fn("plan.roundRecord.instructionFiles")(f
           const failure = yield* walk(inner);
           if (failure !== undefined) return failure;
         } else if (entry.isFile) {
-          const bytes = yield* files.readBytes(full);
+          const bytes = yield* files.regularFileBytes(full);
           if (bytes === undefined) return changedMessage;
           found.push({ path: inner, digest: sha256Hex(bytes) });
         } else
@@ -192,15 +193,14 @@ export const writeInputs = Effect.fn("plan.roundRecord.writeInputs")(function* (
     if (same) same = (yield* entriesOf(target, held)) === all.length;
   }
   if (same) return folder;
-  const part = Buffer.from(`${folder}.part`, "latin1");
-  yield* files.removeFolder(part);
+  const staging = `${folder}.part-${process.pid}-${randomUUID()}`;
+  const part = Buffer.from(staging, "latin1");
   yield* Effect.gen(function* () {
     yield* files.ensurePrivateDirectory(part);
-    for (const file of all)
-      yield* files.writeBytes(at(`${folder}.part`, file.name), file.bytes, 0o600);
-    yield* files.removeFolder(Buffer.from(folder, "latin1"));
-    yield* files.rename(part, Buffer.from(folder, "latin1"));
-  }).pipe(Effect.tapError(() => files.removeFolder(part).pipe(Effect.ignore)));
+    for (const file of all) yield* files.writeBytes(at(staging, file.name), file.bytes, 0o600);
+    yield* files.removeFolder(target);
+    yield* files.rename(part, target);
+  }).pipe(Effect.onError(() => files.removeFolder(part).pipe(Effect.ignore)));
   return folder;
 });
 
