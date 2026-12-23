@@ -15,21 +15,18 @@ import { Effect, FileSystem } from "effect";
 import { systemError } from "effect/PlatformError";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { HostProcess } from "../../src/engine-native/exec";
+import { planTidy } from "../../src/tidy/plan";
+import { defaultTidyHost } from "../../src/tidy/processes";
+import { buildTidyReport, type TidyReportSection } from "../../src/tidy/report";
+import { measureTempDirectorySizes } from "../../src/tidy/report/shared";
 import {
   createTidyCache,
-  defaultTidyHost,
-  planTidy,
   type DockerAccess,
   type ProcessRow,
   type TidyHost,
   type TidyInputs,
-} from "../../src/engine-native/tidy";
-import { HostProcess } from "../../src/engine-native/exec";
-import {
-  buildTidyReport,
-  measureTempDirectorySizes,
-  type TidyReportSection,
-} from "../../src/engine-native/tidyReport";
+} from "../../src/tidy/types";
 import { createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
 
 const HOUR_MS = 3_600_000;

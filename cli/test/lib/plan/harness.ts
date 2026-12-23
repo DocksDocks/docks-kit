@@ -35,6 +35,7 @@ import {
   parseStubState,
 } from "../../fixtures/gh-stub/state.ts";
 import { BUN_RUNTIME, GH_STUB_ENTRY_ENV, GH_STUB_SOURCE, cliEntry } from "../cliEntry";
+import { shellQuote } from "../cliHarness";
 import { gitEnv as fixtureGitEnv, git as runGit } from "../gitFixture";
 import { createCachedGitTemplate } from "../gitSandbox";
 import { temporaryDirIn } from "../goldenResources";
@@ -54,10 +55,7 @@ const FIXTURE_GH_STUB_DIR = resolve(import.meta.dirname, "..", "..", "fixtures",
  */
 export const PLAN_CLI_HOST_SUPPORTED = process.platform !== "win32";
 
-/** `word` as one shell word in single quotes, for a fixture's shell text such as a git command option. */
-export function shellQuote(word: string): string {
-  return `'${word.replaceAll("'", `'\\''`)}'`;
-}
+export { shellQuote };
 
 function safeStubTempBase(preferredBase: string): string {
   const candidates =

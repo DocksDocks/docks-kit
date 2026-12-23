@@ -1,6 +1,6 @@
 import { describe, it } from "vitest";
 
-import { IS_ROOT, expectRun, fixture } from "../../lib/agentDocs/harness";
+import { IS_ROOT, expectRun, fixture } from "../../lib/cliHarness";
 import { GUARD_USAGE, SKILL_USAGE } from "../../lib/skills/entry";
 import {
   RECENT,

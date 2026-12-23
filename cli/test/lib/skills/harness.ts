@@ -9,7 +9,7 @@ import { expect } from "vitest";
 
 import { runSkill } from "../../../src/skills/commands";
 import { SkillFiles } from "../../../src/skills/files";
-import { type Fixture, captureInProcess, output } from "../agentDocs/harness";
+import { type Fixture, captureInProcess, output } from "../cliHarness";
 import { type CliResult, runCli } from "../cliEntry";
 import { type SkillCommand, runtimeStderr as entryRuntimeStderr } from "./entry";
 

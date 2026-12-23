@@ -4,8 +4,19 @@ import { describe, expect, it } from "vitest";
 
 import { ISSUE_SUMMARY_FIELDS, issueConnectionSelection } from "../../../src/plan/github";
 import { MERGED_EVENT_QUERY } from "../../../src/plan/landing";
-import { PLAN_LABELS } from "../../../src/plan/records";
 import type { StubChange } from "../../fixtures/gh-stub/state";
+import {
+  CLOSED_EVENT_IDENTITY_FIELDS,
+  EXTRA_BOTS,
+  EXTRA_LABELS,
+  closedIssueReply,
+  closedSnapshotReply,
+  commitAssociatedPrsPageArgs,
+  graphqlIssueArgs,
+  mergedPrNode,
+  preWriteIssueQuery,
+  snapshotQuery,
+} from "../../lib/plan/closureFixtures";
 import {
   PLAN_CLI_HOST_SUPPORTED,
   type LandedPlan,
@@ -486,8 +497,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  const extraLabels = Array.from({ length: 99 }, (_, index) => `topic:${index}`);
-  const extraBots = Array.from({ length: 100 }, (_, index) => `bot-${index}`);
   it.each([
     [
       "body edit",
@@ -515,13 +524,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
     ],
     [
       "labels growing past 100 with phase label #101 changing to plan:blocked",
-      () => ({ labels: ["plan", ...extraLabels, "plan:blocked"] }),
+      () => ({ labels: ["plan", ...EXTRA_LABELS, "plan:blocked"] }),
       () => "plan issue changed remotely; re-read and retry",
       75,
     ],
     [
       "assignedActors growing past 100 on final parent read",
-      () => ({ botAssignees: extraBots }),
+      () => ({ botAssignees: [...EXTRA_BOTS] }),
       (number: number) =>
         `plan #${number} has more than 100 assignees and cannot be verified in a single GraphQL read before write; reduce them to 100 or fewer and retry`,
       71,
@@ -580,31 +589,31 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
   it.each([
     [
       "label #101 changing to plan:blocked before the last read",
-      ["plan", ...extraLabels, "plan:ongoing"],
+      ["plan", ...EXTRA_LABELS, "plan:ongoing"],
       72,
-      { labels: ["plan", ...extraLabels, "plan:blocked"] },
+      { labels: ["plan", ...EXTRA_LABELS, "plan:blocked"] },
       () => "plan issue changed remotely; re-read and retry",
       73,
     ],
     [
       "phase label #2 changing to plan:blocked immediately before the final page-2 read",
-      ["plan", "plan:ongoing", ...extraLabels],
+      ["plan", "plan:ongoing", ...EXTRA_LABELS],
       72,
-      { labels: ["plan", "plan:blocked", ...extraLabels] },
+      { labels: ["plan", "plan:blocked", ...EXTRA_LABELS] },
       () => "plan issue changed remotely; re-read and retry",
       73,
     ],
     [
       "label #101 changing to plan:blocked before the second-to-last read",
-      ["plan", ...extraLabels, "plan:ongoing"],
+      ["plan", ...EXTRA_LABELS, "plan:ongoing"],
       71,
-      { labels: ["plan", ...extraLabels, "plan:blocked"] },
+      { labels: ["plan", ...EXTRA_LABELS, "plan:blocked"] },
       () => "plan issue changed remotely; re-read and retry",
       73,
     ],
     [
       "foreign bot addition before pass 1 of 101-label pagination",
-      ["plan", ...extraLabels, "plan:ongoing"],
+      ["plan", ...EXTRA_LABELS, "plan:ongoing"],
       69,
       { botAssignees: ["review-bot"] },
       (number: number) => `plan #${number} is owned by review-bot`,
@@ -612,7 +621,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
     ],
     [
       "foreign bot addition before the last read of 101-label pagination",
-      ["plan", ...extraLabels, "plan:ongoing"],
+      ["plan", ...EXTRA_LABELS, "plan:ongoing"],
       72,
       { botAssignees: ["review-bot"] },
       () => "plan issue changed remotely; re-read and retry",
@@ -622,7 +631,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       "more than 100 assignedActors",
       ["plan", "plan:ongoing"],
       34,
-      { botAssignees: extraBots },
+      { botAssignees: [...EXTRA_BOTS] },
       (number: number) =>
         `plan #${number} has more than 100 assignees and cannot be verified in a single GraphQL read before write; reduce them to 100 or fewer and retry`,
       35,
@@ -661,14 +670,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       const context = planCliContext();
       const plan = landedWith(context, TWO, { path: "unattended", confirmed: {} });
       context.updateIssue(plan.number, (entry) => {
-        entry.labels = ["plan", ...extraLabels, "plan:ongoing"];
+        entry.labels = ["plan", ...EXTRA_LABELS, "plan:ongoing"];
         entry.assignees = ["plan-agent"];
       });
       const result = archive(context, plan);
       expectSuccess(result, "archive unchanged 101-label plan");
       expect(result.stdout).toBe(`plan #${plan.number} finished (closed by ${plan.closer.url})\n`);
       expect(context.issue(plan.number).state).toBe("CLOSED");
-      expect(context.issue(plan.number).labels).toStrictEqual(["plan", ...extraLabels]);
+      expect(context.issue(plan.number).labels).toStrictEqual(["plan", ...EXTRA_LABELS]);
       expect(
         context.loadState().calls.some((call) => call[0] === "issue" && call[1] === "view"),
       ).toBe(false);
@@ -680,23 +689,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
     "archive on a closed plan and compensating reopen with an open child skip nested associatedPullRequests reads when page 2 fails",
     () => {
       const closingOid = "c0ffee0000000000000000000000000000000201";
-      const associatedPage2Query =
-        "query($owner:String!,$name:String!,$oid:String!,$after:String!){repository(owner:$owner,name:$name){commit:object(expression:$oid){... on Commit{associatedPullRequests(first:100,after:$after){nodes{number url state mergedAt baseRefName repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}}";
       const page2Failure = {
-        args: [
-          "api",
-          "graphql",
-          "-f",
-          `query=${associatedPage2Query}`,
-          "-f",
-          "owner=DocksDocks",
-          "-f",
-          "name=fixture",
-          "-f",
-          `oid=${closingOid}`,
-          "-f",
-          "after=associatedPullRequests:100",
-        ],
+        args: commitAssociatedPrsPageArgs(closingOid),
         stderr: "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)\n",
         status: 1,
       };
@@ -838,27 +832,18 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
     "archive compensation with an open child skips commit associatedPullRequests and ignores mutable PR metadata %s",
     (timing) => {
       const closingOid = "c0ffee0000000000000000000000000000000202";
-      const closedEventIdentityFields =
-        "... on ClosedEvent{id createdAt closer{__typename ... on PullRequest{number url state mergedAt baseRefName repository{nameWithOwner}} ... on Commit{oid}}}";
-      const repositoryLabels = PLAN_LABELS.map(
-        (name) => `${name.split(":").at(-1)}:label(name:"${name}"){name id}`,
-      ).join(" ");
       const archiveIssueFields = [
         "number title body state stateReason url createdAt updatedAt",
         issueConnectionSelection("labels", "name id"),
         issueConnectionSelection("assignedActors", "... on Actor{login}"),
         issueConnectionSelection("comments", "fullDatabaseId body createdAt author{login}"),
         "",
-        `latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventIdentityFields}}}`,
+        `latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${CLOSED_EVENT_IDENTITY_FIELDS}}}`,
         issueConnectionSelection("subIssues", ISSUE_SUMMARY_FIELDS),
         "",
       ].join(" ");
-      const archiveSnapshotQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login id} repository(owner:$owner,name:$name){nameWithOwner visibility  ${repositoryLabels} issue(number:$number){${archiveIssueFields}}}}`;
-      const preWriteQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventIdentityFields}}}}}}`;
-      const labelNode = (name: string) => ({
-        name,
-        id: `LA_${Buffer.from(name.toLowerCase(), "utf8").toString("base64url")}`,
-      });
+      const archiveSnapshotQuery = snapshotQuery(archiveIssueFields);
+      const preWriteQuery = preWriteIssueQuery(CLOSED_EVENT_IDENTITY_FIELDS);
       const commitContext = planCliContext();
       const commitPlan = landedWith(commitContext, TWO, { path: "unattended", confirmed: {} });
       const commitChildNumber = 703;
@@ -919,12 +904,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       const body = prContext.issue(prPlan.number).body;
       const initialCloser = {
         __typename: "PullRequest",
-        number: prPlan.pr,
-        url: prPlan.closer.url,
-        state: "MERGED",
-        mergedAt: "2026-08-21T00:00:00Z",
-        baseRefName: "main",
-        repository: { nameWithOwner: "DocksDocks/fixture" },
+        ...mergedPrNode(prPlan.pr, { url: prPlan.closer.url }),
       };
       const mutatedCloser = {
         ...initialCloser,
@@ -932,120 +912,50 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         mergedAt: null,
         baseRefName: "release",
       };
+      const closureId = `CE_${prPlan.number}_2`;
       const snapshotReply = (closer: Record<string, unknown>): string =>
-        `${JSON.stringify({
-          data: {
-            viewer: { login: "plan-agent", id: "U_plan-agent" },
-            repository: {
-              nameWithOwner: "DocksDocks/fixture",
-              visibility: "PUBLIC",
-              ...Object.fromEntries(
-                PLAN_LABELS.map((name) => [name.split(":").at(-1) ?? name, labelNode(name)]),
-              ),
-              issue: {
-                number: prPlan.number,
-                title: "landing files",
-                body,
-                state: "CLOSED",
-                stateReason: "COMPLETED",
-                url: `https://github.com/DocksDocks/fixture/issues/${prPlan.number}`,
-                createdAt: "2026-08-20T20:00:00Z",
-                updatedAt: "2026-08-21T00:00:02Z",
-                labels: {
-                  nodes: [labelNode("plan"), labelNode("plan:ongoing")],
-                  pageInfo: { hasNextPage: false, endCursor: null },
+        closedSnapshotReply({
+          issueNumber: prPlan.number,
+          title: "landing files",
+          body,
+          createdAt: "2026-08-20T20:00:00Z",
+          updatedAt: "2026-08-21T00:00:02Z",
+          labels: ["plan", "plan:ongoing"],
+          closer,
+          closureId,
+          extraIssueFields: {
+            comments: {
+              nodes: [],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+            subIssues: {
+              nodes: [
+                {
+                  number: prChildNumber,
+                  title: "child reopened after close",
+                  state: "OPEN",
+                  stateReason: "REOPENED",
+                  labels: {
+                    nodes: [{ name: "plan" }, { name: "plan:ongoing" }],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
                 },
-                assignedActors: {
-                  nodes: [{ login: "plan-agent" }],
-                  pageInfo: { hasNextPage: false, endCursor: null },
-                },
-                comments: {
-                  nodes: [],
-                  pageInfo: { hasNextPage: false, endCursor: null },
-                },
-                latestClosure: {
-                  nodes: [
-                    {
-                      id: `CE_${prPlan.number}_2`,
-                      createdAt: "2026-08-21T00:00:02Z",
-                      closer,
-                    },
-                  ],
-                },
-                subIssues: {
-                  nodes: [
-                    {
-                      number: prChildNumber,
-                      title: "child reopened after close",
-                      state: "OPEN",
-                      stateReason: "REOPENED",
-                      labels: {
-                        nodes: [{ name: "plan" }, { name: "plan:ongoing" }],
-                        pageInfo: { hasNextPage: false, endCursor: null },
-                      },
-                    },
-                  ],
-                  pageInfo: { hasNextPage: false, endCursor: null },
-                },
-              },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
-        })}\n`;
+        });
       const preWriteReply = (closer: Record<string, unknown>): string =>
-        `${JSON.stringify({
-          data: {
-            viewer: { login: "plan-agent" },
-            repository: {
-              issue: {
-                id: `I_${prPlan.number}`,
-                body,
-                state: "CLOSED",
-                stateReason: "COMPLETED",
-                labels: {
-                  nodes: [{ name: "plan" }, { name: "plan:ongoing" }],
-                  pageInfo: { hasNextPage: false, endCursor: null },
-                },
-                assignedActors: {
-                  nodes: [{ id: "U_plan-agent", login: "plan-agent" }],
-                  pageInfo: { hasNextPage: false, endCursor: null },
-                },
-                latestClosure: {
-                  nodes: [
-                    {
-                      id: `CE_${prPlan.number}_2`,
-                      createdAt: "2026-08-21T00:00:02Z",
-                      closer,
-                    },
-                  ],
-                },
-              },
-            },
-          },
-        })}\n`;
-      const snapshotArgs = [
-        "api",
-        "graphql",
-        "-f",
-        `query=${archiveSnapshotQuery}`,
-        "-f",
-        "owner=DocksDocks",
-        "-f",
-        "name=fixture",
-        "-F",
-        `number=${prPlan.number}`,
-      ];
-      const preWriteArgs = [
-        "api",
-        "graphql",
-        "-f",
-        `query=${preWriteQuery}`,
-        "-f",
-        "owner=DocksDocks",
-        "-f",
-        "name=fixture",
-        "-F",
-        `number=${prPlan.number}`,
-      ];
+        closedIssueReply({
+          issueNumber: prPlan.number,
+          body,
+          labelNodes: [{ name: "plan" }, { name: "plan:ongoing" }],
+          closer,
+          includeViewer: true,
+          closureId,
+        });
+      const snapshotArgs = graphqlIssueArgs(archiveSnapshotQuery, prPlan.number);
+      const preWriteArgs = graphqlIssueArgs(preWriteQuery, prPlan.number);
       prContext.updateState((state) => {
         state.issues.push({
           number: prChildNumber,
