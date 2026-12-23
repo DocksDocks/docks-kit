@@ -2,7 +2,7 @@
 name: plan-manager
 description: "Use when a goal may need the six-phase plan flow (decide, draft, research, plan review, implement, code review), an issue-backed plan, the one-PR change path, lifecycle-only plan handling, or manager-owned agent dispatch for internal plan or code review. Not for workspace setup (use plan-workspace), ad hoc code review (use code-review), standalone plan-review agent work, or code-review agent work."
 metadata:
-  updated: "2026-12-22"
+  updated: "2026-12-23"
 ---
 
 # Plan Manager
