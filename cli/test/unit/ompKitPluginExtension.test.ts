@@ -97,19 +97,20 @@ vi.mock("node:child_process", async () => {
 });
 
 import {
-  claimSweep,
   cleanupCommand,
   creationReminder,
   detectResources,
+  stopReminder,
+  type HygieneResource,
+} from "../../../SoT/.omp/plugin/extensions/hygiene-core.ts";
+import {
   matchesTrigger,
   QUOTED_OR_ESCAPED,
   splitShellSegments,
-  stopReminder,
-  sweepDue,
   TRIGGER,
   type DockerTarget,
-  type HygieneResource,
-} from "../../../SoT/.omp/plugin/extensions/hygiene-core.ts";
+} from "../../../SoT/.omp/plugin/extensions/hygiene-shell-core.ts";
+import { claimSweep, sweepDue } from "../../../SoT/.omp/plugin/extensions/hygiene-sweep-core.ts";
 import {
   cliVersionNotice,
   npmInstallVersion,
@@ -127,7 +128,7 @@ import {
 import { createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
-const HYGIENE_CORE = join(EXTENSIONS_DIR, "hygiene-core.ts");
+const HYGIENE_SWEEP_CORE = join(EXTENSIONS_DIR, "hygiene-sweep-core.ts");
 const SOT_DIR = resolve(EXTENSIONS_DIR, "..", "..", "..");
 const NON_PRODUCTION_LISTS = [
   {
@@ -1076,7 +1077,9 @@ describe("sweep scheduling", () => {
     const script = join(sandbox(), "claim-child.mjs");
     writeFileSync(script, CHILD_SOURCE);
     const children = Array.from({ length: count }, () =>
-      spawn(BUN_RUNTIME, [script, HYGIENE_CORE, cacheDir], { stdio: ["pipe", "pipe", "inherit"] }),
+      spawn(BUN_RUNTIME, [script, HYGIENE_SWEEP_CORE, cacheDir], {
+        stdio: ["pipe", "pipe", "inherit"],
+      }),
     );
     try {
       const outputs = children.map(() => "");
@@ -2832,7 +2835,13 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
 
   function pluginCopy(root: string, version: string): string {
     mkdirSync(join(root, "extensions"), { recursive: true });
-    for (const file of ["hygiene.ts", "hygiene-core.ts", "docks-kit-cli-core.ts"]) {
+    for (const file of [
+      "hygiene.ts",
+      "hygiene-core.ts",
+      "hygiene-shell-core.ts",
+      "hygiene-sweep-core.ts",
+      "docks-kit-cli-core.ts",
+    ]) {
       writeFileSync(join(root, "extensions", file), readFileSync(join(EXTENSIONS_DIR, file)));
     }
     writeFileSync(
