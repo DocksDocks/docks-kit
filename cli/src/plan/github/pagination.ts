@@ -106,7 +106,7 @@ export function pinnedFields(
   ];
 }
 
-const graphqlFieldsFor = (
+export const graphqlFieldsFor = (
   repository: {
     readonly target: { readonly host: string; readonly nameWithOwner: string } | undefined;
     readonly current: RepositoryInfo | undefined;

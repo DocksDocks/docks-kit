@@ -19,7 +19,7 @@ import { BunServices } from "@effect/platform-bun";
 import { Clock, Effect, Layer, Schema } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import type { PinnedIssue, PinnedRepository } from "../../../src/plan/github";
+import type { PinnedIssue, PinnedRepository } from "../../../src/plan/github/pinnedRead";
 import { PlanOutput } from "../../../src/plan/output";
 import { checkBlock, checkResponse, roundCommentBody } from "../../../src/plan/roundBlocks";
 import { roundComment as runRoundComment } from "../../../src/plan/roundComment";
