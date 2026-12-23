@@ -58,7 +58,7 @@ const FORBIDDEN_JUDGE_FILES = new Set([
 ]);
 const STRIPPED_SNAPSHOT_RESULTS = '.agents/skills/review-benchmark/results.md';
 const STRIPPED_SNAPSHOT_CASES = '.agents/skills/review-benchmark/cases';
-const JSON_QUERY_SUFFIX = /\?(?:[^&]*&)*q=.*$/s;
+const JSON_QUERY_SUFFIX = /\?(?:[^&,;\s?]*&)*q=.*$/s;
 const LINE_HASH_SUFFIX = /#L\d+(?:-L?\d+)?$/i;
 
 const USAGE = [
@@ -812,6 +812,10 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null) {
   }
 
   const candidates = stripJudgeReadSelectors(unprefixed, name);
+  if (name === READ_TOOL && unprefixed.includes('?')) {
+    const queryBase = unprefixed.slice(0, unprefixed.indexOf('?'));
+    if (queryBase) candidates.push(queryBase);
+  }
   for (const candidate of candidates) {
     const checkVal = normalizeJudgeTargetInput(candidate);
     if (checkVal === '~' || checkVal.startsWith('~/')) {

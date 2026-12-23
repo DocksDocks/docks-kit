@@ -1283,6 +1283,39 @@ test('judgeReadScope strips multi-param ?q= queries, splits any query-head semic
   }
 });
 
+test('judgeReadScope keeps ?q= stripping within one list item and checks query-base paths on read targets', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/test?q=sample manifest.json', 'literal\n');
+  put(root, 'manifest.json', '{"secret":true}\n');
+
+  const allowedReads = ['code-1/snapshot/test?q=sample manifest.json'];
+
+  for (const readPath of allowedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+
+  const rejectedReads = [
+    'code-1/snapshot/src/app.mjs?,../manifest.json?raw=1&q=.k',
+    'code-1/snapshot/src/app.mjs? ../manifest.json?raw=1&q=.k',
+    'code-1/meta.json?raw=1',
+    'code-1/meta.json?query=.',
+    'code-1/meta.json?raw=1&query=.',
+    'code-1/meta.json?compact=1',
+    'code-1/meta.json?limit=5',
+    'code-1/meta.json?offset=0',
+    '"code-1/meta.json?raw=1"',
+    'code-1/snapshot/src/app.mjs,code-1/meta.json?raw=1',
+  ];
+
+  for (const readPath of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+});
+
 test('packJudgeShards enforces both maxItems and maxFindings caps across per-case chunking and bin-packing', () => {
   const makeBundle = (caseId, idx, weight) => ({
     caseId,
