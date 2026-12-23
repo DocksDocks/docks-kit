@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'vitest';
-import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
 import * as prepare from '../scripts/prepare.mjs';
 import * as score from '../scripts/score.mjs';
 import { blindId, findingsCommand, main, pairsCommand, renderReport, reportCommand, scoreRuns } from '../scripts/score.mjs';
@@ -18,7 +16,7 @@ import {
   PLAN_KEY,
   put,
   readJson,
-  SCRIPTS_DIR,
+  scoreCli,
   tableAfter,
   treeState,
   VERIFIED_OMP,
@@ -572,9 +570,6 @@ function missingKeyWorkspace() {
   const message = `${keyFile} is missing: --keys reads the key of every held-out case from the keys folder; copy the key there and run score.mjs pairs again`;
   return { ws, keys, reportFile, message };
 }
-// `bun score.mjs <args>` as the operator runs it.
-const scoreCli = (...args) =>
-  spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), ...args], { encoding: 'utf8' });
 test('report --keys refuses a held-out case whose key file is missing from the keys folder', () => {
   const { ws, keys, reportFile, message } = missingKeyWorkspace();
   assert.throws(() => main(['report', ws, '--keys', keys]), { message });

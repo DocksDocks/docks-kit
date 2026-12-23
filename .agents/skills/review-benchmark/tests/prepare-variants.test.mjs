@@ -9,6 +9,7 @@ import * as score from '../scripts/score.mjs';
 import { findingsCommand, main, namesCommand, reportCommand, transcriptsCommand } from '../scripts/score.mjs';
 import {
   agentsOnBun,
+  cachedTemplateRepo,
   CONFIGS,
   CONTRACT,
   CONTRACT_FORM,
@@ -1210,54 +1211,57 @@ const diffChanges = (diff) =>
 // removes the contract; `restored`, which adds it back; and `kit`, which moves the plugin to KIT_ROOT. The working tree
 // adds rule 9.
 function historicalRepo() {
+  const template = cachedTemplateRepo('historical-repo', (repo) => {
+    gitIn(repo, 'init', '-q', '-b', 'main');
+    const plugin = 'plugins/plan-lifecycle';
+    const commit = (tag, files, removed = []) => {
+      for (const file of removed) fs.rmSync(path.join(repo, file), { recursive: true });
+      for (const [file, content] of Object.entries(files)) put(repo, file, content);
+      gitIn(repo, 'add', '-A');
+      gitIn(repo, 'commit', '-q', '-m', tag);
+      gitIn(repo, 'tag', tag);
+      return gitIn(repo, 'rev-parse', 'HEAD').trim();
+    };
+    const codeAgent = `---\nname: code-reviewer\ndescription: Reviews.\n---\n\n# Code Reviewer\n`;
+    const legacyAgent = legacyVariantAgentText('old').replace(
+      '/skills/plan-reviewer/',
+      '/skills/productivity/plan-reviewer/',
+    );
+    const shas = {
+      bare: commit('bare', { 'README.md': '# Demo\n' }),
+      old: commit('old', {
+        [`${plugin}/agents/code-reviewer.md`]: codeAgent,
+        [`${plugin}/agents/plan-reviewer.md`]: legacyAgent,
+        [`${plugin}/skills/productivity/plan-reviewer/SKILL.md`]: '# Plan reviewer old\n',
+        [LEGACY_CONTRACT]: rulesContract(),
+      }),
+      'old-cand': commit('old-cand', { [LEGACY_CONTRACT]: rulesContract(OLD_CAND_RULES) }),
+      moved: commit(
+        'moved',
+        {
+          [`${plugin}/agents/plan-reviewer.md`]: variantAgentText('moved'),
+          [`${plugin}/skills/plan-reviewer/SKILL.md`]: '# Plan reviewer moved\n',
+          [CONTRACT]: rulesContract(MOVED_RULES),
+        },
+        [`${plugin}/skills/productivity`],
+      ),
+    };
+    shas.both = commit('both', { [LEGACY_CONTRACT]: rulesContract() });
+    shas.live = commit('live', {}, [LEGACY_CONTRACT]);
+    shas.dropped = commit('dropped', {}, [CONTRACT]);
+    shas.restored = commit('restored', { [CONTRACT]: rulesContract(MOVED_RULES) });
+    fs.mkdirSync(path.join(repo, path.dirname(KIT_ROOT)), { recursive: true });
+    gitIn(repo, 'mv', plugin, KIT_ROOT);
+    shas.kit = commit('kit', {});
+    put(repo, KIT_CONTRACT, rulesContract(MOVED_RULES, ['Rule 9.']));
+    return shas;
+  });
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   const project = path.join(root, 'project');
-  fs.mkdirSync(repo);
   fs.mkdirSync(project);
-  gitIn(repo, 'init', '-q', '-b', 'main');
-  const plugin = 'plugins/plan-lifecycle';
-  const commit = (tag, files, removed = []) => {
-    for (const file of removed) fs.rmSync(path.join(repo, file), { recursive: true });
-    for (const [file, content] of Object.entries(files)) put(repo, file, content);
-    gitIn(repo, 'add', '-A');
-    gitIn(repo, 'commit', '-q', '-m', tag);
-    gitIn(repo, 'tag', tag);
-    return gitIn(repo, 'rev-parse', 'HEAD').trim();
-  };
-  const codeAgent = `---\nname: code-reviewer\ndescription: Reviews.\n---\n\n# Code Reviewer\n`;
-  const legacyAgent = legacyVariantAgentText('old').replace(
-    '/skills/plan-reviewer/',
-    '/skills/productivity/plan-reviewer/',
-  );
-  const shas = {
-    bare: commit('bare', { 'README.md': '# Demo\n' }),
-    old: commit('old', {
-      [`${plugin}/agents/code-reviewer.md`]: codeAgent,
-      [`${plugin}/agents/plan-reviewer.md`]: legacyAgent,
-      [`${plugin}/skills/productivity/plan-reviewer/SKILL.md`]: '# Plan reviewer old\n',
-      [LEGACY_CONTRACT]: rulesContract(),
-    }),
-    'old-cand': commit('old-cand', { [LEGACY_CONTRACT]: rulesContract(OLD_CAND_RULES) }),
-    moved: commit(
-      'moved',
-      {
-        [`${plugin}/agents/plan-reviewer.md`]: variantAgentText('moved'),
-        [`${plugin}/skills/plan-reviewer/SKILL.md`]: '# Plan reviewer moved\n',
-        [CONTRACT]: rulesContract(MOVED_RULES),
-      },
-      [`${plugin}/skills/productivity`],
-    ),
-  };
-  shas.both = commit('both', { [LEGACY_CONTRACT]: rulesContract() });
-  shas.live = commit('live', {}, [LEGACY_CONTRACT]);
-  shas.dropped = commit('dropped', {}, [CONTRACT]);
-  shas.restored = commit('restored', { [CONTRACT]: rulesContract(MOVED_RULES) });
-  fs.mkdirSync(path.join(repo, path.dirname(KIT_ROOT)), { recursive: true });
-  gitIn(repo, 'mv', plugin, KIT_ROOT);
-  shas.kit = commit('kit', {});
-  put(repo, KIT_CONTRACT, rulesContract(MOVED_RULES, ['Rule 9.']));
-  return { root, repo, project, agentDir: path.join(project, '.omp', 'agents'), shas };
+  fs.cpSync(template.repo, repo, { recursive: true });
+  return { root, repo, project, agentDir: path.join(project, '.omp', 'agents'), shas: { ...template.data } };
 }
 // The options of `agents` for the historical repository, at the effort low with the default tier.
 const historicalOptions = ({ root, project }, more = {}) => ({

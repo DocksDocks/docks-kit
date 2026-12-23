@@ -10,6 +10,7 @@ import * as prepare from '../scripts/prepare.mjs';
 import { BUNDLED_DIR, BUNDLED_OMP_VERSION, bundledSchema } from '../scripts/score.mjs';
 import {
   agentsOnBun,
+  cachedTemplateRepo,
   CONFIGS,
   copyScripts,
   fakeOmp,
@@ -242,23 +243,29 @@ const SEEDED = HANDLER.replace("  return ['git', 'switch', name];", '  return `g
 const QUOTED = 'docs/naïve.md';
 const NEWLINE = 'docs/two\nlines.md';
 function bundledRepo() {
+  const template = cachedTemplateRepo('bundled-repo', (repo) => {
+    gitIn(repo, 'init', '-q', '-b', 'main');
+    put(repo, 'README.md', '# Demo\n');
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '-q', '-m', 'base');
+    const base = gitIn(repo, 'rev-parse', 'HEAD').trim();
+    put(repo, 'README.md', '# Demo\n\nRun switchCommand.\n');
+    put(repo, 'src/handler.mjs', HANDLER);
+    // A changed file whose name holds a word that a prompt must not hold: the V1 scope lists it anyway.
+    put(repo, 'docs/benchmark.md', '# Timing\n');
+    put(repo, QUOTED, '# Names\n');
+    put(repo, NEWLINE, '# Lines\n');
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '-q', '-m', 'head');
+    const head = gitIn(repo, 'rev-parse', 'HEAD').trim();
+    const seed = filePatch(repo, 'src/handler.mjs', HANDLER, SEEDED);
+    const fix = filePatch(repo, 'src/handler.mjs', SEEDED, HANDLER);
+    return { base, head, seed, fix };
+  });
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
-  fs.mkdirSync(repo);
-  gitIn(repo, 'init', '-q', '-b', 'main');
-  put(repo, 'README.md', '# Demo\n');
-  gitIn(repo, 'add', '-A');
-  gitIn(repo, 'commit', '-q', '-m', 'base');
-  const base = gitIn(repo, 'rev-parse', 'HEAD').trim();
-  put(repo, 'README.md', '# Demo\n\nRun switchCommand.\n');
-  put(repo, 'src/handler.mjs', HANDLER);
-  // A changed file whose name holds a word that a prompt must not hold: the V1 scope lists it anyway.
-  put(repo, 'docs/benchmark.md', '# Timing\n');
-  put(repo, QUOTED, '# Names\n');
-  put(repo, NEWLINE, '# Lines\n');
-  gitIn(repo, 'add', '-A');
-  gitIn(repo, 'commit', '-q', '-m', 'head');
-  const head = gitIn(repo, 'rev-parse', 'HEAD').trim();
+  fs.cpSync(template.repo, repo, { recursive: true });
+  const { base, head } = template.data;
   // case reads the repository of the checkout that holds the script, so the scripts go into the case repository.
   const script = copyScripts(repo);
   const project = path.join(root, 'project');
@@ -287,9 +294,7 @@ function bundledRepo() {
       [script, 'case', '--case', casePath, '--arms', arms, '--runs', '1', '--out', out, '--project', project],
       { encoding: 'utf8' },
     );
-  const seed = filePatch(repo, 'src/handler.mjs', HANDLER, SEEDED);
-  const fix = filePatch(repo, 'src/handler.mjs', SEEDED, HANDLER);
-  return { root, repo, project, script, writeCase, runCase, seed, fix };
+  return { root, repo, project, script, writeCase, runCase, seed: template.data.seed, fix: template.data.fix };
 }
 
 test('case writes the R1 and V1 prompts of a bundled case with the read-scope rules and the diff or the scope', () => {

@@ -7,6 +7,7 @@ import * as score from '../scripts/score.mjs';
 import { findingsCommand, pairsCommand } from '../scripts/score.mjs';
 import {
   agentsOnBun,
+  cachedTemplateRepo,
   tierOverrides,
   codeDeltaCase,
   CONFIGS,
@@ -300,32 +301,36 @@ test('manager names the delta inputs of a code-delta run without round folders i
 // head commit that moves them to the kit layout (SoT/.omp/plugin), and a working tree whose code-review skill differs
 // from the head.
 function skillRootRepo() {
+  const template = cachedTemplateRepo('skill-root-repo', (repo) => {
+    gitIn(repo, 'init', '-q', '-b', 'main');
+    for (const role of ['code', 'plan']) {
+      const agent = `---\nname: ${role}-reviewer\ndescription: Reviews.\ntools: read, glob, grep\n---\n\n# Reviewer\n`;
+      put(repo, `plugins/plan-lifecycle/agents/${role}-reviewer.md`, agent);
+    }
+    for (const skill of ['code-review', 'code-clarity']) {
+      put(repo, `plugins/docks/skills/${skill}/SKILL.md`, `# ${skill} at the release\n`);
+    }
+    put(repo, 'src/a.mjs', 'export const a = 1;\n');
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '-q', '-m', 'release');
+    gitIn(repo, 'tag', 'rel');
+    const base = gitIn(repo, 'rev-parse', 'HEAD').trim();
+    fs.mkdirSync(path.join(repo, 'SoT', '.omp', 'plugin'), { recursive: true });
+    gitIn(repo, 'mv', 'plugins/plan-lifecycle/agents', 'SoT/.omp/plugin/agents');
+    gitIn(repo, 'mv', 'plugins/docks/skills', 'SoT/.omp/plugin/skills');
+    put(repo, 'src/a.mjs', 'export const a = 2;\n');
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '-q', '-m', 'head');
+    const head = gitIn(repo, 'rev-parse', 'HEAD').trim();
+    put(repo, 'SoT/.omp/plugin/skills/code-review/SKILL.md', '# code-review of the working tree\n');
+    return { base, head };
+  });
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   const project = path.join(root, 'project');
-  fs.mkdirSync(repo);
   fs.mkdirSync(project);
-  gitIn(repo, 'init', '-q', '-b', 'main');
-  for (const role of ['code', 'plan']) {
-    const agent = `---\nname: ${role}-reviewer\ndescription: Reviews.\ntools: read, glob, grep\n---\n\n# Reviewer\n`;
-    put(repo, `plugins/plan-lifecycle/agents/${role}-reviewer.md`, agent);
-  }
-  for (const skill of ['code-review', 'code-clarity']) {
-    put(repo, `plugins/docks/skills/${skill}/SKILL.md`, `# ${skill} at the release\n`);
-  }
-  put(repo, 'src/a.mjs', 'export const a = 1;\n');
-  gitIn(repo, 'add', '-A');
-  gitIn(repo, 'commit', '-q', '-m', 'release');
-  gitIn(repo, 'tag', 'rel');
-  const base = gitIn(repo, 'rev-parse', 'HEAD').trim();
-  fs.mkdirSync(path.join(repo, 'SoT', '.omp', 'plugin'), { recursive: true });
-  gitIn(repo, 'mv', 'plugins/plan-lifecycle/agents', 'SoT/.omp/plugin/agents');
-  gitIn(repo, 'mv', 'plugins/docks/skills', 'SoT/.omp/plugin/skills');
-  put(repo, 'src/a.mjs', 'export const a = 2;\n');
-  gitIn(repo, 'add', '-A');
-  gitIn(repo, 'commit', '-q', '-m', 'head');
-  const head = gitIn(repo, 'rev-parse', 'HEAD').trim();
-  put(repo, 'SoT/.omp/plugin/skills/code-review/SKILL.md', '# code-review of the working tree\n');
+  fs.cpSync(template.repo, repo, { recursive: true });
+  const { base, head } = template.data;
   const options = {
     'baseline-ref': 'HEAD',
     model: MODEL,
