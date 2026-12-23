@@ -894,7 +894,16 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null, { all
   return missingProbe !== null ? { missing: missingProbe } : null;
 }
 
-function collectSkippedMissingTargets(call, name, realRoot) {
+function normalizeRootAlias(candidatePath, suppliedRoot, realRoot) {
+  if (suppliedRoot === realRoot) return candidatePath;
+  const rel = path.relative(suppliedRoot, candidatePath);
+  if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+    return path.resolve(realRoot, rel);
+  }
+  return candidatePath;
+}
+
+function collectSkippedMissingTargets(call, name, realRoot, suppliedRoot = realRoot) {
   const source =
     SEARCH_TOOLS.has(name) && Array.isArray(call.missingPaths)
       ? call.missingPaths
@@ -915,7 +924,8 @@ function collectSkippedMissingTargets(call, name, realRoot) {
     ) {
       continue;
     }
-    const resolved = path.isAbsolute(norm) ? path.resolve(norm) : path.resolve(realRoot, norm);
+    const rawResolved = path.isAbsolute(norm) ? path.resolve(norm) : path.resolve(realRoot, norm);
+    const resolved = normalizeRootAlias(rawResolved, suppliedRoot, realRoot);
     if (!isInsideRoot(resolved, realRoot)) continue;
     exact.add(trimmed);
     exact.add(norm);
@@ -944,7 +954,8 @@ function isSkippedMissingTarget(rawTarget, normalizedTarget, skipped, realRoot) 
 }
 
 export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } = {}) {
-  const realRoot = fs.existsSync(judgeViewDir) ? fs.realpathSync(judgeViewDir) : path.resolve(judgeViewDir);
+  const suppliedRoot = path.resolve(judgeViewDir);
+  const realRoot = fs.existsSync(judgeViewDir) ? fs.realpathSync(judgeViewDir) : suppliedRoot;
   const urlCache = sessionFile ? headlessUrlCacheForSession(sessionFile) : null;
   const outside = [];
   const missing = [];
@@ -980,7 +991,7 @@ export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } =
       }
     }
     const failedCall = call.error === true && (call.resultFiles?.length ?? 0) === 0;
-    const skippedMissing = collectSkippedMissingTargets(call, name, realRoot);
+    const skippedMissing = collectSkippedMissingTargets(call, name, realRoot, suppliedRoot);
     const rawPaths = expandToolPaths(call, realRoot);
     for (const rawTarget of rawPaths) {
       const normalizedTarget = normalizeJudgeTargetInput(rawTarget);
@@ -1320,23 +1331,31 @@ function extractTextFromContent(content) {
 
 function enrichToolCallsWithPatterns(entries, baseToolCalls) {
   const rawCalls = [];
-  const resultsById = new Map();
+  const resultsByIndex = new Map();
+  const activeCallIndexById = new Map();
   for (const entry of entries) {
     if (entry.type !== 'message') continue;
     const message = entry.message;
     if (message?.role === 'assistant' && Array.isArray(message.content)) {
       for (const part of message.content) {
-        if (part?.type === 'toolCall') rawCalls.push(part);
+        if (part?.type !== 'toolCall') continue;
+        const callIndex = rawCalls.length;
+        rawCalls.push(part);
+        if (typeof part.id === 'string') activeCallIndexById.set(part.id, callIndex);
       }
     } else if (message?.role === 'toolResult' && typeof message.toolCallId === 'string') {
-      resultsById.set(message.toolCallId, message);
+      const callIndex = activeCallIndexById.get(message.toolCallId);
+      if (callIndex !== undefined) {
+        resultsByIndex.set(callIndex, message);
+        activeCallIndexById.delete(message.toolCallId);
+      }
     }
   }
   return (baseToolCalls ?? []).map((call, index) => {
     const raw = rawCalls[index];
     const pattern = typeof raw?.arguments?.pattern === 'string' ? raw.arguments.pattern : null;
     const glob = typeof raw?.arguments?.glob === 'string' ? raw.arguments.glob : null;
-    const toolResult = typeof raw?.id === 'string' ? resultsById.get(raw.id) : undefined;
+    const toolResult = resultsByIndex.get(index);
     const missingPaths =
       SEARCH_TOOLS.has(call?.name) && Array.isArray(toolResult?.details?.missingPaths)
         ? toolResult.details.missingPaths.filter((item) => typeof item === 'string' && item.trim())

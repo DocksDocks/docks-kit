@@ -370,10 +370,111 @@ const extraFallbackTurn = servedFallbackModel
   : [];
 
 const isPreambleEmpty = mode === 'preamble-empty-final' || (mode === 'preamble-empty-once' && count === 1);
+const isReusedIdMode = mode === 'reused-id-leak' || mode === 'reused-id-reverse';
 
 let assistantEntries;
 let stdoutMessages;
-if (isPreambleEmpty) {
+if (isReusedIdMode) {
+  const turn1Call = {
+    type: 'toolCall',
+    id: 'dup-1',
+    name: 'grep',
+    arguments: {
+      path: 'code-1/snapshot/src/app.mjs;code-1/snapshot/.agents/skills/review-benchmark/results.md',
+      pattern: 'value',
+    },
+  };
+  const turn1Result = {
+    type: 'message',
+    timestamp: '2026-12-23T12:10:02.100Z',
+    runtime: { version },
+    message: {
+      role: 'toolResult',
+      toolCallId: 'dup-1',
+      isError: false,
+      details: {
+        cwd,
+        files: ['code-1/snapshot/src/app.mjs'],
+        ...(mode === 'reused-id-reverse'
+          ? { missingPaths: ['code-1/snapshot/.agents/skills/review-benchmark/results.md'] }
+          : {}),
+      },
+      content: [{ type: 'text', text: 'matched' }],
+    },
+  };
+  const turn2Call =
+    mode === 'reused-id-leak'
+      ? {
+          type: 'toolCall',
+          id: 'dup-1',
+          name: 'glob',
+          arguments: {
+            path: 'code-1/snapshot/src/*.mjs;code-1/snapshot/.agents/skills/review-benchmark/results.md',
+          },
+        }
+      : {
+          type: 'toolCall',
+          id: 'dup-1',
+          name: 'grep',
+          arguments: {
+            path: 'code-1/snapshot/src/app.mjs',
+            pattern: 'value',
+          },
+        };
+  const turn2Result = {
+    type: 'message',
+    timestamp: '2026-12-23T12:10:02.600Z',
+    runtime: { version },
+    message: {
+      role: 'toolResult',
+      toolCallId: 'dup-1',
+      isError: false,
+      details: {
+        cwd,
+        files: ['code-1/snapshot/src/app.mjs'],
+        ...(mode === 'reused-id-leak'
+          ? { missingPaths: ['code-1/snapshot/.agents/skills/review-benchmark/results.md'] }
+          : {}),
+      },
+      content: [{ type: 'text', text: 'matched' }],
+    },
+  };
+  const turn1Msg = {
+    role: 'assistant',
+    provider,
+    model: modelId,
+    serviceTier: 'default',
+    stopReason: 'toolUse',
+    usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 30, cost: { total: 0.005 } },
+    content: [turn1Call],
+  };
+  const turn2Msg = {
+    role: 'assistant',
+    provider,
+    model: modelId,
+    serviceTier: 'default',
+    stopReason: 'toolUse',
+    usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 30, cost: { total: 0.005 } },
+    content: [turn2Call],
+  };
+  const finalTurnMsg = {
+    role: 'assistant',
+    provider,
+    model: modelId,
+    serviceTier: 'default',
+    stopReason: 'stop',
+    usage: { input: 300, cacheRead: 0, cacheWrite: 0, output: 120, cost: { total: 0.02 } },
+    content: [{ type: 'text', text: replyText }],
+  };
+  assistantEntries = [
+    { type: 'message', timestamp: '2026-12-23T12:10:02.000Z', runtime: { version }, message: turn1Msg },
+    turn1Result,
+    { type: 'message', timestamp: '2026-12-23T12:10:02.500Z', runtime: { version }, message: turn2Msg },
+    turn2Result,
+    { type: 'message', timestamp: '2026-12-23T12:10:03.000Z', runtime: { version }, message: finalTurnMsg },
+  ];
+  stdoutMessages = [turn1Msg, turn2Msg, finalTurnMsg];
+} else if (isPreambleEmpty) {
   const preambleMsg = {
     role: 'assistant',
     provider,
@@ -2081,4 +2182,165 @@ test('runHeadlessJudge enriches grep missingPaths and read unread from session J
     () => runHeadlessJudge(options, { ompBin: existsOmp }),
     /violated read scope.*grep: forbidden file code-1\/snapshot\/\.agents\/skills\/review-benchmark\/results\.md/,
   );
+});
+
+test('runHeadlessJudge scopes toolResult missingPaths per call occurrence when toolCall IDs are reused across turns', async () => {
+  const root = makeTempRoot();
+  const { ws, casesDir } = buildJudgableWorkspace(root);
+  const options = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+    '--no-cache',
+  ]);
+
+  const leakOmp = writeMockJudgeOmp(root, { mode: 'reused-id-leak' });
+  await assert.rejects(() => runHeadlessJudge(options, { ompBin: leakOmp }), /violated read scope/);
+
+  const reverseOmp = writeMockJudgeOmp(root, { mode: 'reused-id-reverse' });
+  const meta = await runHeadlessJudge(options, { ompBin: reverseOmp });
+  assert.equal(meta.freshBundles, 4);
+  assert.deepEqual(meta.servedModels, ['anthropic/claude-opus-5-6']);
+});
+
+test('judgeReadScope normalizes supplied symlinked judge root aliases in skipped missing target evidence while rejecting unrelated symlinks, traversals, and prefix traps', () => {
+  const root = makeTempRoot();
+  const realView = path.join(root, 'real-view');
+  const linkView = path.join(root, 'link-view');
+  const otherLink = path.join(root, 'other-link');
+  put(realView, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(realView, 'code-1/plan.md', '# Plan\n');
+  fs.symlinkSync(realView, linkView);
+  fs.symlinkSync(realView, otherLink);
+
+  const grepRes = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: 'code-1/snapshot/src/app.mjs;code-1/snapshot/.agents/skills/review-benchmark/results.md',
+        pattern: 'x',
+        error: false,
+        resultFiles: [path.join(realView, 'code-1/snapshot/src/app.mjs')],
+        missingPaths: [path.join(linkView, 'code-1/snapshot/.agents/skills/review-benchmark/results.md')],
+      },
+    ],
+    linkView,
+  );
+  assert.deepEqual(grepRes, {
+    outside: [],
+    missing: ['grep: code-1/snapshot/.agents/skills/review-benchmark/results.md'],
+  });
+
+  const globRes = judgeReadScope(
+    [
+      {
+        name: 'glob',
+        path: 'code-1/plan.md;code-1/snapshot/.agents/skills/review-benchmark/cases/*',
+        pattern: '*.md',
+        error: false,
+        resultFiles: [path.join(realView, 'code-1/plan.md')],
+        missingPaths: [path.join(linkView, 'code-1/snapshot/.agents/skills/review-benchmark/cases/*')],
+      },
+    ],
+    linkView,
+  );
+  assert.deepEqual(globRes, {
+    outside: [],
+    missing: ['glob: code-1/snapshot/.agents/skills/review-benchmark/cases/*'],
+  });
+
+  const readRes = judgeReadScope(
+    [
+      {
+        name: 'read',
+        path: 'code-1/plan.md;code-1/case.json',
+        error: false,
+        unread: [path.join(linkView, 'code-1/case.json')],
+      },
+    ],
+    linkView,
+  );
+  assert.deepEqual(readRes, {
+    outside: [],
+    missing: ['read: code-1/case.json'],
+  });
+
+  const rejectedEvidenceCases = [
+    {
+      name: 'grep',
+      path: 'code-1/snapshot/src/app.mjs;code-1/snapshot/.agents/skills/review-benchmark/results.md',
+      pattern: 'x',
+      error: false,
+      resultFiles: [path.join(realView, 'code-1/snapshot/src/app.mjs')],
+      missingPaths: [path.join(otherLink, 'code-1/snapshot/.agents/skills/review-benchmark/results.md')],
+    },
+    {
+      name: 'glob',
+      path: 'code-1/plan.md;code-1/snapshot/.agents/skills/review-benchmark/cases/*',
+      pattern: '*.md',
+      error: false,
+      resultFiles: [path.join(realView, 'code-1/plan.md')],
+      missingPaths: [path.join(otherLink, 'code-1/snapshot/.agents/skills/review-benchmark/cases/*')],
+    },
+    {
+      name: 'read',
+      path: 'code-1/plan.md;code-1/case.json',
+      error: false,
+      unread: [path.join(otherLink, 'code-1/case.json')],
+    },
+    {
+      name: 'grep',
+      path: 'code-1/snapshot/src/app.mjs;code-1/snapshot/.agents/skills/review-benchmark/results.md',
+      pattern: 'x',
+      error: false,
+      resultFiles: [path.join(realView, 'code-1/snapshot/src/app.mjs')],
+      missingPaths: [path.join(linkView, '../outside/case.json')],
+    },
+    {
+      name: 'glob',
+      path: 'code-1/plan.md;code-1/snapshot/.agents/skills/review-benchmark/cases/*',
+      pattern: '*.md',
+      error: false,
+      resultFiles: [path.join(realView, 'code-1/plan.md')],
+      missingPaths: [path.join(linkView, '../outside/case.json')],
+    },
+    {
+      name: 'read',
+      path: 'code-1/plan.md;code-1/case.json',
+      error: false,
+      unread: [path.join(linkView, '../outside/case.json')],
+    },
+    {
+      name: 'grep',
+      path: 'code-1/snapshot/src/app.mjs;code-1/snapshot/.agents/skills/review-benchmark/results.md',
+      pattern: 'x',
+      error: false,
+      resultFiles: [path.join(realView, 'code-1/snapshot/src/app.mjs')],
+      missingPaths: [`${linkView}-other/code-1/case.json`],
+    },
+    {
+      name: 'glob',
+      path: 'code-1/plan.md;code-1/snapshot/.agents/skills/review-benchmark/cases/*',
+      pattern: '*.md',
+      error: false,
+      resultFiles: [path.join(realView, 'code-1/plan.md')],
+      missingPaths: [`${linkView}-other/code-1/case.json`],
+    },
+    {
+      name: 'read',
+      path: 'code-1/plan.md;code-1/case.json',
+      error: false,
+      unread: [`${linkView}-other/code-1/case.json`],
+    },
+  ];
+  for (const call of rejectedEvidenceCases) {
+    const res = judgeReadScope([call], linkView);
+    assert.ok(res.outside.length > 0, `expected rejection for ${call.name}`);
+    assert.equal('missing' in res, false, `expected no missing entry for ${call.name}`);
+  }
 });
