@@ -210,7 +210,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
           `plan ${folder}/plan.md`,
           "plan diff: none (no plan pass)",
           `previous ${folder}/previous.md`,
-          "delta facts: half no, base tip same",
+          "delta facts: half no, base tip same, plan pass newer no",
+          "loops: plan none; code round 1 of 6 in loop 1",
           "",
         ].join("\n"),
       );
@@ -746,25 +747,28 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
   );
 
   it.each([
-    { label: "no round 1 comment", arrange: (): void => {} },
+    { label: "no round 1 comment", round: 2, arrange: (): void => {} },
     {
       label: "an untrusted round 1 comment",
+      round: 2,
       arrange: (context: PlanCliContext, number: number, { base, prev }: Commits): void =>
         context.addIssueComment(number, codeRoundComment(1, prev, base), "someone-else"),
     },
     {
       label: "a round 1 comment on another head",
+      round: 2,
       arrange: (context: PlanCliContext, number: number, { base }: Commits): void =>
         context.addIssueComment(number, codeRoundComment(1, base, base)),
     },
     {
-      label: "a round 2 comment",
+      label: "a comment of another round",
+      round: 3,
       arrange: (context: PlanCliContext, number: number, { base, prev }: Commits): void =>
-        context.addIssueComment(number, codeRoundComment(2, prev, base)),
+        context.addIssueComment(number, codeRoundComment(1, prev, base)),
     },
   ])(
     "refuses a previous head that no trusted round k-1 comment establishes: $label",
-    ({ arrange }) => {
+    ({ round, arrange }) => {
       const context = planCliContext();
       const number = context.stubPlan();
       const { base, head: prev } = codeCandidate(
@@ -775,8 +779,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       const head = commitFiles(context, { "src/a.ts": "c\n" }, "repair");
       arrange(context, number, { base, prev });
       refuse(
-        codeInputs(context, number, 2, { head, base, prev }, baseInstructions(context, number, 2)),
-        `${REFUSED}no trusted code review round 1 comment establishes the previous head ${prev}`,
+        codeInputs(
+          context,
+          number,
+          round,
+          { head, base, prev },
+          baseInstructions(context, number, round),
+        ),
+        `${REFUSED}no trusted code review round ${round - 1} comment establishes the previous head ${prev}`,
       );
       expect(inputsFolders(context)).toEqual([]);
     },
@@ -903,7 +913,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       const firstFolder = inputsFolder(first);
       const oldBlob = blobId(context, body());
       expect(first.stdout).toBe(
-        `${planOutput(firstFolder, oldBlob, number, 1)}delta: none (full round)\nprevious: none\n`,
+        `${planOutput(firstFolder, oldBlob, number, 1)}delta: none (full round)\nprevious: none\nloops: plan none; code none\n`,
       );
       expect(context.git("cat-file", "-p", oldBlob)).toBe(body().trimEnd());
       expect(context.git("rev-parse", `refs/docks-review/plan-${number}-plan-round-1`)).toBe(
@@ -920,7 +930,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       const folder = inputsFolder(second);
       const newBlob = blobId(context, changed);
       expect(second.stdout).toBe(
-        `${planOutput(folder, newBlob, number, 2)}delta ${folder}/delta.diff (2 lines)\nprevious ${folder}/previous.md\n`,
+        `${planOutput(folder, newBlob, number, 2)}delta ${folder}/delta.diff (2 lines)\nprevious ${folder}/previous.md\nloops: plan round 1 of 8 in loop 1; code none\n`,
       );
       const delta = spawnSync("git", ["diff", oldBlob, newBlob], {
         cwd: context.scratch,
@@ -961,14 +971,23 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
   );
 
   it.each([
-    { label: "no round 1 comment", arrange: (): void => {} },
+    {
+      label: "no round 1 comment",
+      round: 2,
+      loops: "loops: plan none; code none",
+      arrange: (): void => {},
+    },
     {
       label: "an untrusted round 1 comment",
+      round: 2,
+      loops: "loops: plan none; code none",
       arrange: (context: PlanCliContext, number: number, blob: string): void =>
         context.addIssueComment(number, planRoundComment(1, blob), "someone-else"),
     },
     {
       label: "a receipt without a blank line",
+      round: 2,
+      loops: "loops: plan round 1 of 8 in loop 1; code none",
       arrange: (context: PlanCliContext, number: number, blob: string): void =>
         context.addIssueComment(
           number,
@@ -977,20 +996,22 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     },
     {
       label: "a comment of another round",
+      round: 3,
+      loops: "loops: plan round 1 of 8 in loop 1; code none",
       arrange: (context: PlanCliContext, number: number, blob: string): void =>
-        context.addIssueComment(number, planRoundComment(3, blob)),
+        context.addIssueComment(number, planRoundComment(1, blob)),
     },
   ])(
     "writes no plan diff without a valid review of round k-1: $label",
-    ({ arrange }) => {
+    ({ round, loops, arrange }) => {
       const context = planCliContext();
       const number = context.stubPlan();
       const blob = blobId(context, body());
       arrange(context, number, blob);
-      const result = reviewInputs(context, number, "plan", 2);
+      const result = reviewInputs(context, number, "plan", round);
       const folder = inputsFolder(result);
       expect(result.stdout).toBe(
-        `${planOutput(folder, blob, number, 2)}delta: none (full round)\nprevious: none\n`,
+        `${planOutput(folder, blob, number, round)}delta: none (full round)\nprevious: none\n${loops}\n`,
       );
       expect(existsSync(join(folder, "delta.diff"))).toBe(false);
       expect(readFileSync(join(folder, "inputs.txt"), "utf8")).toContain("\ndelta-base -\n");
@@ -1008,7 +1029,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       const result = reviewInputs(context, number, "plan", 2);
       const folder = inputsFolder(result);
       expect(result.stdout).toBe(
-        `${planOutput(folder, blobId(context, body()), number, 2)}delta: none (full round)\nprevious ${folder}/previous.md\n`,
+        `${planOutput(folder, blobId(context, body()), number, 2)}delta: none (full round)\nprevious ${folder}/previous.md\nloops: plan round 1 of 8 in loop 1; code none\n`,
       );
       expect(readFileSync(join(folder, "previous.md"), "utf8")).toBe(review);
       expect(readFileSync(join(folder, "inputs.txt"), "utf8")).toContain(
@@ -1218,7 +1239,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
         const result = reviewInputs(context, number, "plan", 2);
         const folder = inputsFolder(result);
         expect(result.stdout).toBe(
-          `${planOutput(folder, blob, number, 2)}delta: none (full round)\nprevious: none\n`,
+          `${planOutput(folder, blob, number, 2)}delta: none (full round)\nprevious: none\nloops: plan none; code none\n`,
         );
       },
     },
@@ -1587,6 +1608,297 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       const diff = readFileSync(join(folder, "plan.diff"), "utf8");
       expect(diff).toContain("-Not run.");
       expect(diff).toContain("+Rows pass.");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    { label: "plan equal round", kind: "plan" as const, posted: [2], requested: 2, highest: 2 },
+    {
+      label: "plan regressed round",
+      kind: "plan" as const,
+      posted: [1, 4],
+      requested: 2,
+      highest: 4,
+    },
+    { label: "code equal round", kind: "code" as const, posted: [2], requested: 2, highest: 2 },
+    {
+      label: "code regressed round",
+      kind: "code" as const,
+      posted: [1, 4],
+      requested: 2,
+      highest: 4,
+    },
+  ])(
+    "refuses already-posted or regressed rounds without writing inputs or refs: $label",
+    ({ kind, posted, requested, highest }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const blob = blobId(context, body());
+      const commits =
+        kind === "code"
+          ? codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" })
+          : undefined;
+      for (const round of posted) {
+        if (kind === "plan") context.addIssueComment(number, planRoundComment(round, blob));
+        else if (commits !== undefined)
+          context.addIssueComment(number, codeRoundComment(round, commits.head, commits.base));
+      }
+      const id = context.issue(number).comments?.at(-1)?.id;
+      const result =
+        kind === "plan"
+          ? reviewInputs(context, number, "plan", requested)
+          : codeInputs(
+              context,
+              number,
+              requested,
+              commits ?? { head: "", base: "" },
+              baseInstructions(context, number, requested),
+            );
+      refuse(
+        result,
+        `${REFUSED}plan #${number} already holds ${kind}-review round ${highest} as comment ${id}; use round ${highest + 1}`,
+      );
+      expect(inputsFolders(context)).toEqual([]);
+      expect(context.git("for-each-ref", "refs/docks-review")).toBe("");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    { label: "plan round with different author", kind: "plan" as const, mode: "author" as const },
+    {
+      label: "plan round with multiple assignees",
+      kind: "plan" as const,
+      mode: "assignees" as const,
+    },
+    { label: "code round with different author", kind: "code" as const, mode: "author" as const },
+    {
+      label: "code round with multiple assignees",
+      kind: "code" as const,
+      mode: "assignees" as const,
+    },
+  ])(
+    "ignores untrusted comments at round >= k: $label",
+    ({ kind, mode }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const author = mode === "author" ? "someone-else" : "plan-agent";
+      if (mode === "assignees")
+        context.updateIssue(number, (entry) => {
+          entry.assignees = ["plan-agent", "someone-else"];
+        });
+      if (kind === "plan") {
+        context.addIssueComment(number, planRoundComment(3, blobId(context, body())), author);
+        const result = reviewInputs(context, number, "plan", 2);
+        expectSuccess(result, "plan review-inputs");
+        expect(result.stdout).toContain("loops: plan none; code none\n");
+      } else {
+        const { base, head } = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
+        context.addIssueComment(number, codeRoundComment(3, head, base), author);
+        const result = codeInputs(
+          context,
+          number,
+          2,
+          { head, base },
+          baseInstructions(context, number, 2),
+        );
+        expectSuccess(result, "code review-inputs");
+        expect(result.stdout).toContain("loops: plan none; code none\n");
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "prints accurate loops lines on both plan and code runs",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const blob = blobId(context, body());
+      const { base, head } = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
+      context.addIssueComment(
+        number,
+        `### Plan review round 1\n\nplan-review: pass\n\nReviewed export: plan-review round 1 blob ${blob}\n`,
+      );
+      context.addIssueComment(
+        number,
+        "#### Manager response to round 1\n\nPlan pass: item 1, round 1\n",
+      );
+      context.addIssueComment(number, codeRoundComment(1, head, base));
+      const expectedLoops =
+        "loops: plan complete, round 1 of 8 in loop 1; code round 1 of 6 in loop 1\n";
+      const planResult = reviewInputs(context, number, "plan", 2);
+      expectSuccess(planResult, "plan review-inputs");
+      expect(planResult.stdout).toContain(expectedLoops);
+      const codeResult = codeInputs(
+        context,
+        number,
+        2,
+        { head, base },
+        baseInstructions(context, number, 2),
+      );
+      expectSuccess(codeResult, "code review-inputs");
+      expect(codeResult.stdout).toContain(expectedLoops);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "trusted plan pass review after prior code round",
+      expected: "yes",
+      arrange: (
+        context: PlanCliContext,
+        number: number,
+        blob: string,
+        prev: string,
+        base: string,
+      ) => {
+        context.addIssueComment(number, codeRoundComment(1, prev, base));
+        context.addIssueComment(
+          number,
+          `### Plan review round 1\n\nplan-review: pass\n\nReviewed export: plan-review round 1 blob ${blob}\n`,
+        );
+      },
+    },
+    {
+      label: "trusted Plan pass decision after prior code round",
+      expected: "yes",
+      arrange: (
+        context: PlanCliContext,
+        number: number,
+        blob: string,
+        prev: string,
+        base: string,
+      ) => {
+        context.addIssueComment(
+          number,
+          `### Plan review round 1\n\nplan-review: pass\n\nReviewed export: plan-review round 1 blob ${blob}\n`,
+        );
+        context.addIssueComment(number, codeRoundComment(1, prev, base));
+        context.addIssueComment(
+          number,
+          "#### Manager response to round 1\n\nPlan pass: item 1, round 1\n",
+        );
+      },
+    },
+    {
+      label: "older plan pass before prior code round",
+      expected: "no",
+      arrange: (
+        context: PlanCliContext,
+        number: number,
+        blob: string,
+        prev: string,
+        base: string,
+      ) => {
+        context.addIssueComment(
+          number,
+          `### Plan review round 1\n\nplan-review: pass\n\nReviewed export: plan-review round 1 blob ${blob}\n`,
+        );
+        context.addIssueComment(
+          number,
+          "#### Manager response to round 1\n\nPlan pass: item 1, round 1\n",
+        );
+        context.addIssueComment(number, codeRoundComment(1, prev, base));
+      },
+    },
+    {
+      label: "absent plan pass",
+      expected: "no",
+      arrange: (
+        context: PlanCliContext,
+        number: number,
+        _blob: string,
+        prev: string,
+        base: string,
+      ) => {
+        context.addIssueComment(number, codeRoundComment(1, prev, base));
+      },
+    },
+    {
+      label: "plan repair review after prior code round",
+      expected: "no",
+      arrange: (
+        context: PlanCliContext,
+        number: number,
+        blob: string,
+        prev: string,
+        base: string,
+      ) => {
+        context.addIssueComment(
+          number,
+          `### Plan review round 1\n\nplan-review: pass\n\nReviewed export: plan-review round 1 blob ${blob}\n`,
+        );
+        context.addIssueComment(number, codeRoundComment(1, prev, base));
+        context.addIssueComment(number, planRoundComment(2, blob));
+      },
+    },
+    {
+      label: "untrusted plan pass review after prior code round",
+      expected: "no",
+      arrange: (
+        context: PlanCliContext,
+        number: number,
+        blob: string,
+        prev: string,
+        base: string,
+      ) => {
+        context.addIssueComment(number, codeRoundComment(1, prev, base));
+        context.addIssueComment(
+          number,
+          `### Plan review round 1\n\nplan-review: pass\n\nReviewed export: plan-review round 1 blob ${blob}\n`,
+          "someone-else",
+        );
+      },
+    },
+    {
+      label: "untrusted Plan pass decision after prior code round",
+      expected: "no",
+      arrange: (
+        context: PlanCliContext,
+        number: number,
+        blob: string,
+        prev: string,
+        base: string,
+      ) => {
+        context.addIssueComment(
+          number,
+          `### Plan review round 1\n\nplan-review: pass\n\nReviewed export: plan-review round 1 blob ${blob}\n`,
+        );
+        context.addIssueComment(number, codeRoundComment(1, prev, base));
+        context.addIssueComment(
+          number,
+          "#### Manager response to round 1\n\nPlan pass: item 1, round 1\n",
+          "someone-else",
+        );
+      },
+    },
+  ])(
+    "reports plan pass newer in delta facts: $label",
+    ({ expected, arrange }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const blob = blobId(context, body());
+      const { base, head: prev } = codeCandidate(
+        context,
+        { "src/parser.ts": "one\n" },
+        { "src/parser.ts": "two\n" },
+      );
+      const head = commitFiles(context, { "src/parser.ts": "three\n" }, "repair");
+      arrange(context, number, blob, prev, base);
+      const result = codeInputs(
+        context,
+        number,
+        2,
+        { head, base, prev },
+        baseInstructions(context, number, 2),
+      );
+      expectSuccess(result, "code review-inputs");
+      expect(result.stdout).toContain(
+        `delta facts: half no, base tip same, plan pass newer ${expected}\n`,
+      );
     },
     SPAWN_TIMEOUT_MS,
   );

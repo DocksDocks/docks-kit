@@ -158,6 +158,21 @@ export function priorReview(
     .at(-1);
 }
 
+export function highestReviewRound(
+  issue: CommentSource,
+  kind: ReviewKind,
+): { readonly round: number; readonly comment: IssueComment } | undefined {
+  let highest: { readonly round: number; readonly comment: IssueComment } | undefined;
+  for (const comment of trustedComments(issue)) {
+    if (parseReviewComment(commentDoc(comment))?.kind !== kind) continue;
+    const numbered = reviewRound(comment.body, kind);
+    if (numbered === undefined) continue;
+    if (highest === undefined || numbered.round >= highest.round)
+      highest = { round: numbered.round, comment };
+  }
+  return highest;
+}
+
 export function decidingRecord(issue: CommentSource, kind: ReviewKind): DecidingRecord | undefined {
   const trusted = trustedComments(issue);
   const reviews = trusted.map((comment) => parseReviewComment(commentDoc(comment)));

@@ -15,7 +15,7 @@ import { requireGit } from "./git";
 import { pinRepository } from "./github/pinnedRead";
 import { printLine } from "./output";
 import { parseReviewComment, type ReviewKind } from "./reviewVerdict";
-import { priorReview, responseRound, trustedComments } from "./reviews";
+import { highestReviewRound, priorReview, responseRound, trustedComments } from "./reviews";
 import {
   checkBlock,
   checkResponse,
@@ -337,6 +337,11 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
     if (other !== undefined)
       return yield* refusedInWindow(
         `plan #${number} already holds ${phase} round ${round} as comment ${other.fullDatabaseId}`,
+      );
+    const highest = highestReviewRound(commentSource(read), kind);
+    if (highest !== undefined && highest.round > round)
+      return yield* refusedInWindow(
+        `plan #${number} already holds ${phase} round ${highest.round} as comment ${highest.comment.fullDatabaseId}; use round ${highest.round + 1}`,
       );
 
     if (reviewed !== undefined) {

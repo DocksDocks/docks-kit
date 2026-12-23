@@ -17,8 +17,16 @@ import { gitBatchCheck, requireGit } from "./git";
 import { pinRepository, type PinnedIssue } from "./github/pinnedRead";
 import { printLine, writeOut } from "./output";
 import { contractVersion } from "./records";
+import { loopsLine, planRecords } from "./reviewLoops";
 import type { ReviewKind } from "./reviewVerdict";
-import { priorReview, reviewedHead } from "./reviews";
+import {
+  decidingRecord,
+  highestReviewRound,
+  priorReview,
+  reviewedHead,
+  trustedComments,
+  type CommentSource,
+} from "./reviews";
 import { gatedBodyReason } from "./strictPlan";
 import {
   asRoundRefusal,
@@ -36,7 +44,7 @@ import { blobStored, codePlanDiff, latestPlanPass, planPassLine, type PlanDiff }
 import { commentSource, readRoundIssue } from "./roundPost";
 import { instructionFiles, recordHeader, reviewFolder, writeInputs } from "./roundRecord";
 import { PlanProcess, roundChildDeadline } from "./services";
-import { attempt, fail } from "./types";
+import { attempt, fail, type IssueComment } from "./types";
 
 const PREFIX = "review-inputs: refused: ";
 const USAGE = "review-inputs requires an issue, --repo, --kind, and --round";
@@ -183,8 +191,26 @@ const planInputs = Effect.fn("plan.roundInputs.planInputs")(function* (
     [],
   );
   yield* printPlanInputs(folder, { blob: oid, ref }, delta?.lines, previous !== undefined);
+  yield* printLine(loopsLine(trustedComments(commentSource(read))));
   return undefined;
 });
+
+function hasNewerPlanPass(
+  source: CommentSource,
+  trusted: ReadonlyArray<IssueComment>,
+  prior: IssueComment,
+): boolean {
+  const priorIndex = trusted.indexOf(prior);
+  if (priorIndex < 0) return false;
+  if (
+    planRecords(trusted).decisions.some(
+      (decision) => decision.kind === "plan" && decision.position > priorIndex,
+    )
+  )
+    return true;
+  const deciding = decidingRecord(source, "plan");
+  return deciding?.verdict === "pass" && trusted.indexOf(deciding.review) > priorIndex;
+}
 
 function planDiffLines(folder: string, planDiff: PlanDiff): Array<string> {
   if (planDiff.kind === "noPass") return ["plan diff: none (no plan pass)"];
@@ -219,7 +245,9 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
   if (!commits.ok) return yield* refusal(commits.reason, PREFIX);
   if (!(yield* checkoutClean(PREFIX)))
     return yield* refusal("the checkout holds an uncommitted or untracked file", PREFIX);
-  const prior = priorReview(commentSource(read), "code", round - 1);
+  const source = commentSource(read);
+  const trusted = trustedComments(source);
+  const prior = priorReview(source, "code", round - 1);
   const reviewed = prior === undefined ? undefined : reviewedHead(prior.body);
   if (prev !== undefined && reviewed?.head !== prev)
     return yield* refusal(
@@ -239,7 +267,7 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
       : undefined;
 
   const copy = Buffer.from(read.facts.body, "utf8");
-  const pass = yield* attempt(() => latestPlanPass(commentSource(read)));
+  const pass = yield* attempt(() => latestPlanPass(source));
   const planDiff = yield* codePlanDiff(PREFIX, pass, copy);
   const inputs = [
     ...files,
@@ -281,10 +309,11 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
   yield* printBytes(`plan ${folder}/plan.md`);
   for (const line of planDiffLines(folder, planDiff)) yield* printBytes(line);
   yield* printBytes(previous === undefined ? "previous: none" : `previous ${folder}/previous.md`);
-  if (patches.deltaLines !== undefined && reviewed !== undefined)
+  if (patches.deltaLines !== undefined && reviewed !== undefined && prior !== undefined)
     yield* printLine(
-      `delta facts: half ${patches.deltaLines * 2 <= patches.fullLines ? "yes" : "no"}, base tip ${reviewed.baseTip === commits.tip ? "same" : "changed"}`,
+      `delta facts: half ${patches.deltaLines * 2 <= patches.fullLines ? "yes" : "no"}, base tip ${reviewed.baseTip === commits.tip ? "same" : "changed"}, plan pass newer ${hasNewerPlanPass(source, trusted, prior) ? "yes" : "no"}`,
     );
+  yield* printLine(loopsLine(trusted));
   return undefined;
 });
 
@@ -301,6 +330,13 @@ export const reviewInputs = Effect.fn("plan.review-inputs")(function* (
     const read = yield* readRoundIssue(pinned, options.number, PREFIX, options.kind === "code");
     if (!contractVersion(read.facts.body))
       return yield* refusal(`unreadable plan contract: #${options.number}`, PREFIX);
+    const source = commentSource(read);
+    const highest = highestReviewRound(source, options.kind);
+    if (highest !== undefined && highest.round >= options.round)
+      return yield* refusal(
+        `plan #${options.number} already holds ${options.kind}-review round ${highest.round} as comment ${highest.comment.fullDatabaseId}; use round ${highest.round + 1}`,
+        PREFIX,
+      );
     const header = recordHeader(options);
     if (options.kind === "plan") return yield* planInputs(options, read, header);
     return yield* codeInputs(options, read, header);

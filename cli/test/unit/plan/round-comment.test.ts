@@ -1773,6 +1773,80 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
 
   it.each([
     {
+      label: "plan round",
+      phase: "plan-review",
+      run: (
+        context: PlanCliContext,
+        number: number,
+      ): { readonly result: PlanResult; readonly id: number | undefined } => {
+        const folder = inputsFolder(reviewInputs(context, number, "plan", 2));
+        context.addIssueComment(
+          number,
+          `${planBlock(5)}\nReviewed export: plan-review round 5 blob ${blobId(context, body())}\n`,
+        );
+        const id = comments(context, number).at(-1)?.id;
+        return {
+          id,
+          result: roundComment(context, number, "plan", 2, folder, [planBlock(2)], {
+            response: response(1, "Repaired the goal.\n"),
+          }),
+        };
+      },
+    },
+    {
+      label: "code round",
+      phase: "code-review",
+      run: (
+        context: PlanCliContext,
+        number: number,
+      ): { readonly result: PlanResult; readonly id: number | undefined } => {
+        const { base, head } = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
+        const instructions = baseInstructions(context, number, 2);
+        const folder = inputsFolder(
+          reviewInputs(
+            context,
+            number,
+            "code",
+            2,
+            "--head",
+            head,
+            "--base",
+            base,
+            "--instructions",
+            instructions,
+          ),
+        );
+        context.addIssueComment(
+          number,
+          `### Code review round 5\n\ncode-review: fixes-required\n\nReviewed head: ${head} base tip ${base}\n`,
+        );
+        const id = comments(context, number).at(-1)?.id;
+        return {
+          id,
+          result: roundComment(context, number, "code", 2, folder, [CODE_ROUND_2], {
+            response: response(1, "Fixed the bug.\n"),
+            instructions: baseInstructions(context, number, 2, undefined, "Re8uiL"),
+          }),
+        };
+      },
+    },
+  ])(
+    "refuses posting a regressed round without posting: $label",
+    ({ phase, run }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { result, id } = run(context, number);
+      refuse(
+        result,
+        `${REFUSED}plan #${number} already holds ${phase} round 5 as comment ${id}; use round 6`,
+      );
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
       label: "plan block",
       run: (context: PlanCliContext, number: number): PlanResult =>
         roundComment(
