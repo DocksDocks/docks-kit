@@ -1,25 +1,29 @@
 import { Effect } from "effect";
 
-import { checkCodeRoundComment, planRoundReceipt } from "./dispositions";
-import { refusal } from "./git";
 import {
   blockHiddenExample,
   commentDocument,
-  isField,
   isManagerResponseHeading,
-  filingOrArchiveLine,
   lineBreakCharacter,
-  managerOwnedLine,
-  parseReviewComment,
   receiptIndex,
-  reviewedHead,
-  reviewGrammarLine,
   reviewPart,
-  reviewRound,
   unsafeMarkup,
+} from "./commentDoc";
+import { refusal } from "./core";
+import { checkCodeRoundComment, planRoundReceipt } from "./dispositionRecords";
+import {
+  parseReviewComment,
+  reviewGrammarLine,
   VERDICT_SEVERITY,
   type ReviewKind,
   type Verdict,
+} from "./reviewVerdict";
+import {
+  filingOrArchiveLine,
+  isField,
+  managerOwnedLine,
+  reviewedHead,
+  reviewRound,
 } from "./reviews";
 import { pathText } from "./roundGit";
 import { PlanFiles } from "./services";

@@ -23,7 +23,8 @@ import {
   type RoundMode,
   type Segment,
 } from "./reviewLoops";
-import { isManagerResponseHeading, type ReviewKind } from "./reviews";
+import { isManagerResponseHeading } from "./commentDoc";
+import type { ReviewKind } from "./reviewVerdict";
 import { readTimelineTrustBatch, type TimelineTrust } from "./timelineTrust";
 import { attempt, fail, type IssueComment } from "./types";
 

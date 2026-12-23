@@ -1,8 +1,64 @@
 import { createHash } from "node:crypto";
 
+import { PlanRefusal } from "./types";
+
 export const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
 
 export const DAY_MS = 86_400_000;
+
+export const PLAN_STATUSES: ReadonlySet<string> = new Set([
+  "drafting",
+  "planned",
+  "ongoing",
+  "blocked",
+]);
+
+export const PLAN_LABELS: ReadonlyArray<string> = [
+  "plan",
+  ...[...PLAN_STATUSES].map((status) => `plan:${status}`),
+];
+
+export const REPOSITORY_NAME = String.raw`[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+`;
+
+export const DISPOSITIONS_REFUSED = "dispositions: refused: ";
+
+export const gateReason = (message: string): string =>
+  message.startsWith(DISPOSITIONS_REFUSED) ? message.slice(DISPOSITIONS_REFUSED.length) : message;
+
+export function escapeControls(text: string): string {
+  let escaped = "";
+  for (const char of text) {
+    const code = char.charCodeAt(0);
+    escaped +=
+      code < 0x20 || (code >= 0x7f && code <= 0x9f)
+        ? `\\x${code.toString(16).padStart(2, "0")}`
+        : char;
+  }
+  return escaped;
+}
+
+export const refusal = (reason: string, prefix: string): PlanRefusal =>
+  new PlanRefusal({ message: `${prefix}${escapeControls(reason)}` });
+
+export const refused = (reason: string): never => {
+  throw refusal(reason, DISPOSITIONS_REFUSED);
+};
+
+export const spanContent = (content: string): string =>
+  content.startsWith(" ") && content.endsWith(" ") && /[^ ]/.test(content)
+    ? content.slice(1, -1)
+    : content;
+
+export function unquoteCode(value: string): string {
+  return /^`[^`]+`$/.test(value) ? spanContent(value.slice(1, -1)) : value;
+}
+
+export const token = (value: string): string => unquoteCode(value.trim()).trim().toLowerCase();
+
+export const stepId = (value: string): string => token(value).replaceAll("-", "_");
+
+export const isPhaseLabel = (name: string): boolean =>
+  token(name).startsWith("plan:") && PLAN_STATUSES.has(token(name).slice(5));
 
 export type GitObjectFormat = "sha1" | "sha256";
 

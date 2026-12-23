@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { chunksOf, isCalendarTime } from "./core";
 import { ghFailure, ghResult, ghResultAsync } from "./ghClient";
 import { classifyGraphqlBatch } from "./graphqlBatch";
-import { holdsRoundHeading } from "./reviews";
+import { holdsRoundHeading } from "./reviewVerdict";
 import { ReadConcurrency } from "./services";
 import { at, field, type IssueComment, list, sameName, text } from "./types";
 

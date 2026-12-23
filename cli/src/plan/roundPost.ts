@@ -1,14 +1,14 @@
 import { Effect } from "effect";
 
+import { refusal } from "./core";
 import { parseJson } from "./ghClient";
-import { refusal } from "./git";
 import {
   readAuthorizingIssue,
   readPinnedIssue,
   type PinnedIssue,
   type PinnedReadOptions,
   type PinnedRepository,
-} from "./github";
+} from "./github/pinnedRead";
 import { trustedComments, type CommentSource } from "./reviews";
 import { PlanProcess, type PublicationWindow } from "./services";
 import { field, type PlanRefusal, type UnknownPostError } from "./types";

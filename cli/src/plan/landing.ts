@@ -14,16 +14,14 @@ import {
   type Flags,
 } from "./args";
 import { argumentBytes } from "./bytes";
-import { BRANCH_NAME, sha256Hex } from "./core";
+import { BRANCH_NAME, escapeControls, gateReason, sha256Hex } from "./core";
+import { checkPlanReceipt } from "./dispositionRecords";
 import {
-  bodyClosures,
-  checkPlanReceipt,
   readBoundedPlanFile,
   replayDispositions,
   reviewedExport,
   type GateArguments,
 } from "./dispositions";
-import { gateReason } from "./gateGit";
 import {
   ghJsonRead,
   ghJsonReadAsync,
@@ -33,10 +31,12 @@ import {
   restRead,
   restReadAsync,
 } from "./ghClient";
-import { escapeControls, gitCommand, requireGit } from "./git";
-import { currentRepository, graphql, graphqlAsync, readSnapshot } from "./github";
+import { gitCommand, requireGit } from "./git";
+import { graphql, graphqlAsync } from "./github/pagination";
+import { currentRepository, readSnapshot } from "./github/snapshots";
 import { graphqlErrorMessage } from "./graphqlBatch";
-import { changedWhileShown, shownChangesOf } from "./grant";
+import { changedWhileShown } from "./grantEvent";
+import { shownChangesOf } from "./grantRead";
 import { printErrorLine, printLine, refuse } from "./output";
 import { OBJECT_ID } from "./objectId";
 import { boundReceipt } from "./receipts";
@@ -61,6 +61,7 @@ import {
   PlanRepository,
   ReadConcurrency,
 } from "./services";
+import { bodyClosures } from "./strictPlan";
 import { readTimelineTrust } from "./timelineTrust";
 import { at, attempt, field, list, type PlanFailure, sameName, text } from "./types";
 

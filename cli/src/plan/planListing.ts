@@ -11,7 +11,7 @@ import {
   malformed,
   ParsableTime,
   STALE_PLAN_FIELDS,
-} from "./github";
+} from "./github/pagination";
 import { classifyGraphqlBatch, graphqlErrorMessage } from "./graphqlBatch";
 import { refuse } from "./output";
 import { PlanRepository, ReadConcurrency } from "./services";

@@ -3,9 +3,8 @@ import path from "node:path";
 import { Effect } from "effect";
 
 import { utf8Text } from "./bytes";
-import { BRANCH_NAME } from "./core";
-import { gateReason } from "./gateGit";
-import { gitBatchCheck, gitResult, refusal, type GitCallOptions } from "./git";
+import { BRANCH_NAME, gateReason, refusal } from "./core";
+import { gitBatchCheck, gitResult, type GitCallOptions } from "./git";
 import { OBJECT_ID } from "./objectId";
 import type { PlanFailure } from "./types";
 

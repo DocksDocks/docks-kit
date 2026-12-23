@@ -4,10 +4,9 @@ import { Effect } from "effect";
 
 import type { RepoTarget } from "./args";
 import { workingFolderBytes, type Recovered } from "./bytes";
-import { sha256Hex } from "./core";
-import { refusal } from "./git";
+import { refusal, sha256Hex } from "./core";
 import { reviewPath } from "./repository";
-import type { ReviewKind } from "./reviews";
+import type { ReviewKind } from "./reviewVerdict";
 import { roundGit, type InputFile } from "./roundGit";
 import { PlanFiles } from "./services";
 import type { FileError } from "../fileOperation";

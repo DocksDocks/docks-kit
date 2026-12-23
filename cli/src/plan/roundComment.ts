@@ -10,17 +10,12 @@ import {
   type RepoTarget,
 } from "./args";
 import { argumentBytes } from "./bytes";
-import { BRANCH_NAME } from "./core";
-import { refusal, requireGit } from "./git";
-import { pinRepository } from "./github";
+import { BRANCH_NAME, refusal } from "./core";
+import { requireGit } from "./git";
+import { pinRepository } from "./github/pinnedRead";
 import { printLine } from "./output";
-import {
-  parseReviewComment,
-  priorReview,
-  responseRound,
-  trustedComments,
-  type ReviewKind,
-} from "./reviews";
+import { parseReviewComment, type ReviewKind } from "./reviewVerdict";
+import { priorReview, responseRound, trustedComments } from "./reviews";
 import {
   checkBlock,
   checkResponse,
