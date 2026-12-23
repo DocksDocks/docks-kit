@@ -1,7 +1,9 @@
+import { Socket } from "node:net";
 import { Effect, Schema } from "effect";
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { TalkConnectionClosed, makeConnection } from "../../../talk/transport/connection";
 import { MAX_FRAME_BYTES, encodeFrame, makeFrameDecoder } from "../../../talk/transport/frame";
 import { failure } from "../../lib/talk/helpers";
 
@@ -150,5 +152,60 @@ describe("makeFrameDecoder", () => {
     );
     expect(failure(Effect.runSyncExit(decoder.push(new Uint8Array())))).toBe(first);
     expect(failure(Effect.runSyncExit(decoder.push(encode(1))))).toBe(first);
+  });
+});
+
+describe("makeConnection", () => {
+  it("fails read immediately for a pre-destroyed or readableEnded socket", async () => {
+    const destroyed = new Socket();
+    const closed = new Promise<void>((resolve) => {
+      destroyed.once("close", () => resolve());
+    });
+    destroyed.destroy();
+    await closed;
+    expect(destroyed.destroyed).toBe(true);
+    expect(destroyed.readableEnded).toBe(false);
+    const destroyedConn = await Effect.runPromise(makeConnection(destroyed));
+    const destroyedError = await Effect.runPromise(Effect.flip(destroyedConn.read));
+    expect(destroyedError).toBeInstanceOf(TalkConnectionClosed);
+    expect(destroyedError.reason).toBe("the connection closed");
+
+    const ended = new Socket({ allowHalfOpen: true });
+    let closeFired = false;
+    ended.once("close", () => {
+      closeFired = true;
+    });
+    try {
+      const endSeen = new Promise<void>((resolve) => {
+        ended.once("end", () => resolve());
+      });
+      ended.push(null);
+      ended.resume();
+      await endSeen;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(ended.readableEnded).toBe(true);
+      expect(ended.destroyed).toBe(false);
+      expect(closeFired).toBe(false);
+      const endedConn = await Effect.runPromise(makeConnection(ended));
+      const endedError = await Effect.runPromise(Effect.flip(endedConn.read));
+      expect(endedError).toBeInstanceOf(TalkConnectionClosed);
+      expect(endedError.reason).toBe("the peer ended the connection");
+      expect(ended.destroyed).toBe(false);
+      expect(closeFired).toBe(false);
+    } finally {
+      ended.destroy();
+    }
+  });
+
+  it("makes connection.finish idempotent without arming duplicate close listeners", async () => {
+    const socket = new Socket();
+    const endSpy = vi.spyOn(socket, "end").mockReturnValue(socket);
+    const connection = await Effect.runPromise(makeConnection(socket));
+    const closeListenersBefore = socket.listenerCount("close");
+    await Effect.runPromise(connection.finish);
+    await Effect.runPromise(connection.finish);
+    expect(endSpy).toHaveBeenCalledTimes(1);
+    expect(socket.listenerCount("close")).toBe(closeListenersBefore + 1);
+    socket.destroy();
   });
 });

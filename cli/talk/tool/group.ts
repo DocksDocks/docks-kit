@@ -303,7 +303,13 @@ const groupMembers = Effect.fnUntraced(function* (
     return members;
   }
   const { folder } = selector;
-  const path = folder.length > 1 && folder.endsWith("/") ? folder.slice(0, -1) : folder;
+  const isWindowsPath = /^[A-Za-z]:[\\/]|^\\\\/u.test(folder);
+  const path =
+    folder.length > 1 &&
+    (folder.endsWith("/") || (isWindowsPath && folder.endsWith("\\"))) &&
+    !/^[A-Za-z]:[\\/]$/u.test(folder)
+      ? folder.slice(0, -1)
+      : folder;
   const shown = `the folder ${folderText(folder)}`;
   const listed = yield* listSessions(context, context.signal);
   const matched = listed.some((row) => row.cwd === folder) ? folder : path;
