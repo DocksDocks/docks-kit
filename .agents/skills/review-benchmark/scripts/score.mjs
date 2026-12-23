@@ -4372,7 +4372,7 @@ function ompSplitPathAndSel(text) {
 
 // tryExtractEmbeddedUrlSelector of tools/details/fetch.ts: the URL without each trailing selector token (`raw`, a
 // tail `-N` with N above 0, or a line range list with valid bounds) that leaves a URL, and the tokens in order.
-function ompEmbeddedUrlSelector(readPath) {
+export function ompEmbeddedUrlSelector(readPath) {
   let basePath = readPath;
   const tokens = [];
   for (;;) {
@@ -4394,7 +4394,7 @@ function ompEmbeddedUrlSelector(readPath) {
 
 // parseReadUrlTarget of tools/fetch.ts: the URL and its selector kind (`none`, `raw`, or `lines` with `raw`), or null
 // for a text that is no readable URL. A second range token, a tail, and a token that is no range throw.
-export function ompReadUrlTarget(readPath) {
+function ompReadUrlTarget(readPath) {
   const collapsed = /^(https?):\/(?!\/)/i.exec(readPath);
   const repaired = collapsed ? `${collapsed[1]}://${readPath.slice(collapsed[0].length)}` : readPath;
   const { path: urlPath, tokens } = ompEmbeddedUrlSelector(repaired);

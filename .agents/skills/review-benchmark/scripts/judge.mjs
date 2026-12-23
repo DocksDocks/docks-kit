@@ -20,7 +20,7 @@ import {
   headlessUrlCacheForSession,
   isAllowedHeadlessUrlCacheResult,
   linkedPath,
-  ompReadUrlTarget,
+  ompEmbeddedUrlSelector,
   pairsCommand,
   parseTranscript,
   readWorkspace,
@@ -496,7 +496,14 @@ function expandReadToolPaths(trimmed, realRoot) {
       expanded.add(segment);
       continue;
     }
-    const commaParts = splitBraceList(segment, isComma);
+    const unwrapped =
+      segment.length >= 2 &&
+      (segment[0] === '"' || segment[0] === "'") &&
+      segment[segment.length - 1] === segment[0] &&
+      !segment.slice(1, -1).includes(segment[0])
+        ? segment.slice(1, -1).trim()
+        : segment;
+    const commaParts = splitBraceList(unwrapped, isComma);
     if (commaParts.length > 1) {
       for (const cpart of commaParts) {
         const cnorm = normalizeJudgeTargetInput(cpart);
@@ -511,12 +518,18 @@ function expandReadToolPaths(trimmed, realRoot) {
       }
       continue;
     }
-    for (const piece of splitBraceList(segment, isSpace)) {
-      expanded.add(piece);
+    const spaceParts = splitBraceList(unwrapped, isSpace);
+    const quotedSpaceParts = splitQuotedBraceList(unwrapped, isSpace);
+    if (spaceParts.length > 1 || quotedSpaceParts.length > 1) {
+      for (const piece of spaceParts) {
+        expanded.add(piece);
+      }
+      for (const piece of quotedSpaceParts) {
+        expanded.add(piece);
+      }
+      continue;
     }
-    for (const piece of splitQuotedBraceList(segment, isSpace)) {
-      expanded.add(piece);
-    }
+    expanded.add(segment);
   }
   return expanded.size ? [...expanded] : [trimmed];
 }
@@ -592,32 +605,33 @@ function isInsideUrlCache(resolved, urlCache) {
 function validateJudgeWebUrl(unprefixed, name, rawTarget) {
   if (unprefixed.includes(';')) return `${name}: ${rawTarget}`;
   const parseAndCheck = (candidate) => {
-    let parsed;
-    try {
-      parsed = ompReadUrlTarget(candidate);
-    } catch {
-      return { ok: false, kind: null };
-    }
-    if (!parsed) return { ok: false, kind: null };
+    const parsed = ompEmbeddedUrlSelector(candidate);
     const fullUrl = /^https?:\/\//i.test(parsed.path) ? parsed.path : `https://${parsed.path}`;
-    return { ok: webPageAllowed(fullUrl), kind: parsed.kind };
+    return { ok: webPageAllowed(fullUrl), tokens: parsed.tokens, path: parsed.path };
   };
   const direct = parseAndCheck(unprefixed);
   if (direct.ok) return null;
-  if (direct.kind === 'none') {
+  if (direct.tokens.length === 0) {
     const stripped = splitSelector(unprefixed);
     if (stripped.sel !== undefined && stripped.path !== unprefixed) {
       const probed = parseAndCheck(`${stripped.path}/:${stripped.sel}`);
-      if (probed.ok && probed.kind !== 'none') return null;
+      if (probed.ok && probed.tokens.length > 0 && probed.path === `${stripped.path}/`) return null;
     }
   }
   return `${name}: forbidden url ${rawTarget}`;
+}
+
+function isDisallowedWindowsPath(value) {
+  return value.startsWith('\\') || /^[a-z]:[\\/]/i.test(value) || /(?:^|\\)\.\.(?:\\|\/|$)/.test(value);
 }
 
 function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null) {
   const unprefixed = normalizeJudgeTargetInput(rawTarget);
   if (unprefixed === '~' || unprefixed.startsWith('~/')) {
     return `${name}: home path ${rawTarget}`;
+  }
+  if (isDisallowedWindowsPath(unprefixed)) {
+    return `${name}: ${rawTarget}`;
   }
   if (/^https?:\/(?!\/)/i.test(unprefixed)) {
     return `${name}: ${rawTarget}`;
@@ -638,6 +652,9 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null) {
     const checkVal = normalizeJudgeTargetInput(candidate);
     if (checkVal === '~' || checkVal.startsWith('~/')) {
       return `${name}: home path ${rawTarget}`;
+    }
+    if (isDisallowedWindowsPath(checkVal)) {
+      return `${name}: ${rawTarget}`;
     }
     if (/^https?:\/(?!\/)/i.test(checkVal)) {
       return `${name}: ${rawTarget}`;

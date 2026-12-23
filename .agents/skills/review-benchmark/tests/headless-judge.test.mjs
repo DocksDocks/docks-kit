@@ -1082,6 +1082,54 @@ test('judgeReadScope peels URL selectors, normalizes leading colons, requires ?q
   }
 });
 
+test('judgeReadScope allows URL tail selectors, unwraps whole-quoted lists, and rejects Windows root/UNC/traversal paths', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/sample manifest.json', '{"sample":true}\n');
+  put(root, 'pairs.json', '{"cases":[]}\n');
+
+  const allowedReads = [
+    'https://example.com/doc:-60',
+    'https://example.com/doc:raw:-60',
+    'www.example.com/doc:-60',
+    'https://example.com:443/doc:-20',
+    'https://example.com:-60',
+    '"code-1/snapshot/src/app.mjs,code-1/snapshot/fixtures/sample manifest.json"',
+  ];
+
+  for (const readPath of allowedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+
+  const rejectedReads = [
+    'https://github.com/DocksDocks/docks-kit:-60',
+    'www.github.com/DocksDocks/docks-kit:-60',
+    'www.github.com/DocksDocks/docks-kit:raw',
+    '"https://github.com/DocksDocks/docks-kit":raw',
+    'www.example.com:notaport',
+    'https://example.com:notaport',
+    '"../pairs.json,code-1/snapshot/src/app.mjs"',
+    '"../pairs.json code-1/snapshot/src/app.mjs"',
+    '"code-1/snapshot/src/app.mjs" "../pairs.json"',
+    '"code-1/snapshot/src/app.mjs" "code-1/snapshot/src/app.mjs,../pairs.json"',
+    ':\\pairs.json',
+    ':\\pairs.json:raw',
+    ':\\\\server\\share\\pairs.json',
+    ':..\\pairs.json',
+    '\\pairs.json',
+    'C:\\pairs.json',
+    'C:/pairs.json',
+    '":\\pairs.json":raw',
+  ];
+
+  for (const readPath of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+});
+
 test('packJudgeShards enforces both maxItems and maxFindings caps across per-case chunking and bin-packing', () => {
   const makeBundle = (caseId, idx, weight) => ({
     caseId,
