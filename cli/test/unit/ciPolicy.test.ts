@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import {
   copyFileSync,
@@ -7,7 +7,6 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -27,6 +26,7 @@ import {
 import { tempDir } from "../lib/extensions/harness";
 import { gitEnv, git as runGit } from "../lib/gitFixture";
 import { readGolden } from "../lib/goldenProveRed";
+import { removeTree } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 import { verifiedVersion } from "../lib/toolchainManifest";
 
@@ -128,6 +128,93 @@ function producerIds(): string[] {
   return jobs.items.map(({ key }) => String(key)).filter((key) => key !== "gate");
 }
 
+const DECISION_BATCH_HARNESS = [
+  'const fs = require("node:fs");',
+  'const vm = require("node:vm");',
+  'const { command, cases, marker } = JSON.parse(fs.readFileSync(0, "utf8"));',
+  "new vm.Script(command);",
+  'const fn = vm.compileFunction(command, ["exports", "require", "module", "__filename", "__dirname"]);',
+  "const baseEnv = { ...process.env };",
+  "const realExit = process.exit.bind(process);",
+  "const writeStdout = process.stdout.write.bind(process.stdout);",
+  "class ExitSignal { constructor(code) { this.code = code; } }",
+  "const restoreEnv = () => {",
+  "  for (const key of Object.keys(process.env)) {",
+  "    if (!Object.hasOwn(baseEnv, key)) delete process.env[key];",
+  "  }",
+  "  for (const [key, value] of Object.entries(baseEnv)) {",
+  "    if (value === undefined) delete process.env[key];",
+  "    else process.env[key] = value;",
+  "  }",
+  "};",
+  "const statuses = [];",
+  "try {",
+  "  for (const caseEnv of cases) {",
+  "    restoreEnv();",
+  "    for (const [key, value] of caseEnv) {",
+  "      if (value === null) delete process.env[key];",
+  "      else process.env[key] = value;",
+  "    }",
+  "    process.exitCode = undefined;",
+  "    process.exit = (code) => {",
+  "      throw new ExitSignal(code === undefined ? Number(process.exitCode ?? 0) : Number(code));",
+  "    };",
+  "    try {",
+  "      const mod = { exports: {} };",
+  '      fn(mod.exports, require, mod, "", process.cwd());',
+  "      statuses.push(process.exitCode === undefined ? 0 : Number(process.exitCode));",
+  "    } catch (error) {",
+  "      statuses.push(error instanceof ExitSignal ? error.code : 1);",
+  "    }",
+  "  }",
+  "} finally {",
+  "  process.exit = realExit;",
+  "  process.exitCode = 0;",
+  "  restoreEnv();",
+  "}",
+  "writeStdout(`\\n${marker}${JSON.stringify(statuses)}\\n`);",
+].join("\n");
+
+function runDecisions(
+  command: unknown,
+  cases: ReadonlyArray<NodeJS.ProcessEnv>,
+): ReadonlyArray<number> {
+  if (typeof command !== "string") throw new Error("Missing workflow decision");
+  const marker = `DECISION_BATCH_${randomBytes(16).toString("hex")}:`;
+  const serializedCases = cases.map((env) =>
+    Object.entries(env).map(([key, value]): readonly [string, string | null] => [
+      key,
+      value === undefined ? null : value,
+    ]),
+  );
+  const run = spawnSync(process.execPath, ["-e", DECISION_BATCH_HARNESS], {
+    input: JSON.stringify({ command, cases: serializedCases, marker }),
+    encoding: "utf8",
+  });
+  if (run.error) throw run.error;
+  if (run.status !== 0) {
+    throw new Error(
+      `Batched workflow decision exited ${String(run.status)}: ${run.stdout}${run.stderr}`,
+    );
+  }
+  const line = run.stdout
+    .split(/\r?\n/)
+    .filter((entry) => entry.startsWith(marker))
+    .at(-1);
+  if (line === undefined) {
+    throw new Error(`Missing batched workflow decision marker: ${run.stdout}${run.stderr}`);
+  }
+  const statuses: unknown = JSON.parse(line.slice(marker.length));
+  if (
+    !Array.isArray(statuses) ||
+    statuses.length !== cases.length ||
+    !statuses.every((status): status is number => typeof status === "number")
+  ) {
+    throw new Error(`Invalid batched workflow decision output: ${line.slice(marker.length)}`);
+  }
+  return statuses;
+}
+
 function runDecision(command: unknown, env: NodeJS.ProcessEnv): number | null {
   if (typeof command !== "string") throw new Error("Missing workflow decision");
   const run = spawnSync(process.execPath, ["-e", command], { env: { ...process.env, ...env } });
@@ -139,13 +226,19 @@ function decide(needs: Readonly<Record<string, { readonly result?: string }>>, a
   return runDecision(gateCommand, { RESULTS: JSON.stringify(needs), GITHUB_RUN_ATTEMPT: attempt });
 }
 
-function expectUnsuccessfulResultsRejected(id: string, attempt: string): void {
-  for (const result of ["failure", "skipped", "cancelled"]) {
-    expect(
-      decide({ ...complete, [id]: { result } }, attempt),
-      `${id} ${result}, attempt ${attempt}`,
-    ).toBe(1);
-  }
+function decideBatch(
+  cases: ReadonlyArray<{
+    readonly needs: Readonly<Record<string, { readonly result?: string }>>;
+    readonly attempt: string;
+  }>,
+): ReadonlyArray<number> {
+  return runDecisions(
+    gateCommand,
+    cases.map(({ needs, attempt }) => ({
+      RESULTS: JSON.stringify(needs),
+      GITHUB_RUN_ATTEMPT: attempt,
+    })),
+  );
 }
 
 /** A reporter that the probe's `--reporter` flags cannot drop: it marks each recorded test result. */
@@ -190,6 +283,7 @@ function inProbeSandbox(
   if (typeof command !== "string") throw new Error("Missing test command");
   const dir = mkdtempSync(join(tmpdir(), "ci-probe-"));
   const runnerTemp = mkdtempSync(join(tmpdir(), "ci-probe-runner-temp-"));
+  let cleanupError: Error | undefined;
   try {
     symlinkSync(join(checkout, "node_modules"), join(dir, "node_modules"), "junction");
     writeFileSync(join(dir, "package.json"), '{"private":true}');
@@ -250,9 +344,12 @@ function inProbeSandbox(
       { checkout: dir, runnerTemp },
     );
   } finally {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
-    rmSync(runnerTemp, { recursive: true, force: true, maxRetries: 3 });
+    const problems = [removeTree(dir), removeTree(runnerTemp)].filter(
+      (problem): problem is string => problem !== undefined,
+    );
+    if (problems.length > 0) cleanupError = new Error(problems.join("; "));
   }
+  if (cleanupError !== undefined) throw cleanupError;
 }
 
 /** The exit status and the one `PROBE-RESULTS` record of a json probe run of `filter`. */
@@ -323,14 +420,49 @@ describe("on-demand CI", () => {
       expectRequiredStep(ci.getIn(fullCiStep, true));
       expect(ci.getIn([...fullCiStep, "shell"])).toBe("node {0}");
       expect(ci.getIn([...fullCiStep, "env", "RESULTS"])).toBe("${{ toJSON(needs) }}");
-      for (const attempt of ["1", "2", "3"]) expect(decide(complete, attempt)).toBe(0);
-      for (const id of REQUIRED_PRODUCERS) {
-        const { [id]: _omitted, ...incomplete } = complete;
-        expect(decide(incomplete, "2"), `without ${id}`).toBe(1);
-        expectUnsuccessfulResultsRejected(id, "2");
+      expect(decide(complete, "1")).toBe(0);
+      expect(decide({ ...complete, portable: { result: "failure" } }, "2")).toBe(1);
+      const cases: Array<{
+        readonly needs: Readonly<Record<string, { readonly result?: string }>>;
+        readonly attempt: string;
+        readonly expected: number;
+        readonly label: string;
+      }> = [
+        ...["1", "2", "3"].map((attempt) => ({
+          needs: complete,
+          attempt,
+          expected: 0,
+          label: `complete, attempt ${attempt}`,
+        })),
+        ...REQUIRED_PRODUCERS.flatMap((id) => {
+          const { [id]: _omitted, ...incomplete } = complete;
+          return [
+            { needs: incomplete, attempt: "2", expected: 1, label: `without ${id}` },
+            ...["failure", "skipped", "cancelled"].map((result) => ({
+              needs: { ...complete, [id]: { result } },
+              attempt: "2",
+              expected: 1,
+              label: `${id} ${result}, attempt 2`,
+            })),
+          ];
+        }),
+        {
+          needs: { ...complete, portable: {} },
+          attempt: "2",
+          expected: 1,
+          label: "portable missing result, attempt 2",
+        },
+        {
+          needs: { ...complete, extra: { result: "failure" } },
+          attempt: "2",
+          expected: 1,
+          label: "extra failure, attempt 2",
+        },
+      ];
+      const statuses = decideBatch(cases);
+      for (const [index, entry] of cases.entries()) {
+        expect(statuses[index], entry.label).toBe(entry.expected);
       }
-      expect(decide({ ...complete, portable: {} }, "2")).toBe(1);
-      expect(decide({ ...complete, extra: { result: "failure" } }, "2")).toBe(1);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -339,10 +471,19 @@ describe("on-demand CI", () => {
     const validation = ["jobs", "probe", "steps", 0];
     expect(probe.getIn([...validation, "shell"])).toBe("node {0}");
     const command = probe.getIn([...validation, "run"]);
-    for (const filter of ["", "  ", "--help", " --help", "-t"]) {
-      expect(runDecision(command, { PROBE_TESTS: filter })).toBe(2);
-    }
+    expect(runDecision(command, { PROBE_TESTS: "--help" })).toBe(2);
     expect(runDecision(command, { PROBE_TESTS: "cli/test/unit/bundle.test.ts" })).toBe(0);
+    const cases: ReadonlyArray<{ readonly filter: string; readonly expected: number }> = [
+      ...["", "  ", "--help", " --help", "-t"].map((filter) => ({ filter, expected: 2 })),
+      { filter: "cli/test/unit/bundle.test.ts", expected: 0 },
+    ];
+    const statuses = runDecisions(
+      command,
+      cases.map(({ filter }) => ({ PROBE_TESTS: filter })),
+    );
+    for (const [index, entry] of cases.entries()) {
+      expect(statuses[index], JSON.stringify(entry.filter)).toBe(entry.expected);
+    }
   });
 
   it(
@@ -506,17 +647,35 @@ function expectCheckout(steps: ReadonlyArray<unknown>, fullHistory: boolean): vo
 
 it("Full CI requires each Linux and Windows shard on the first attempt and on retries", () => {
   const legacy = successes([...OTHER_PRODUCERS, "portable-linux-unit", "portable-windows-unit"]);
-  for (const attempt of ["1", "2"]) {
-    expect(decide(legacy, attempt), `only aggregate results, attempt ${attempt}`).toBe(1);
-    for (const id of SHARD_IDS) {
-      const { [id]: _omitted, ...incomplete } = complete;
-      expect(
-        decide({ ...legacy, ...incomplete }, attempt),
-        `without ${id}, attempt ${attempt}`,
-      ).toBe(1);
-    }
+  expect(decide(legacy, "1"), "only aggregate results, attempt 1").toBe(1);
+  const cases: Array<{
+    readonly needs: Readonly<Record<string, { readonly result?: string }>>;
+    readonly attempt: string;
+    readonly label: string;
+  }> = [
+    ...["1", "2"].flatMap((attempt) => [
+      { needs: legacy, attempt, label: `only aggregate results, attempt ${attempt}` },
+      ...SHARD_IDS.map((id) => {
+        const { [id]: _omitted, ...incomplete } = complete;
+        return {
+          needs: { ...legacy, ...incomplete },
+          attempt,
+          label: `without ${id}, attempt ${attempt}`,
+        };
+      }),
+    ]),
+    ...SHARD_IDS.flatMap((id) =>
+      ["failure", "skipped", "cancelled"].map((result) => ({
+        needs: { ...complete, [id]: { result } },
+        attempt: "1",
+        label: `${id} ${result}, attempt 1`,
+      })),
+    ),
+  ];
+  const statuses = decideBatch(cases);
+  for (const [index, entry] of cases.entries()) {
+    expect(statuses[index], entry.label).toBe(1);
   }
-  for (const id of SHARD_IDS) expectUnsuccessfulResultsRejected(id, "1");
 
   const producers = workflowJobs("parity.yml", ci);
   const units = producers.flatMap(({ job, steps }) =>
