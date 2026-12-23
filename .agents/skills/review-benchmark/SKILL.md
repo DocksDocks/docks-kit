@@ -271,12 +271,12 @@ bun "$skill/scripts/prepare.mjs" agents --baseline-ref "$ref" --model <model> --
 
 ## Headless runner (run.mjs and judge.mjs)
 
-`scripts/run.mjs` and `scripts/judge.mjs` run a benchmark batch and its blind judge headlessly with `omp -p --mode json`, without an interactive omp session and without writing to the checkout's `.omp/agents/` or `.omp/config.yml`.
+`scripts/run.mjs` and `scripts/judge.mjs` run a benchmark batch and its blind judge headlessly with `omp -p --mode json`, without an interactive omp session and without writing to the checkout's `.omp/agents/` or `.omp/config.yml`. Set `OMP_BENCH_OMP_BIN` when `omp` on `PATH` differs from the pinned `verified` binary.
 
 ```bash
 repo="$(git rev-parse --show-toplevel)"
 skill="$repo/.agents/skills/review-benchmark"
-ws="$(git rev-parse --path-format=absolute --git-path docks-review)/bench-headless"
+ws="$(docks-kit scratch new bench-headless)"
 
 bun "$skill/scripts/run.mjs" \
   --out "$ws" \
@@ -284,15 +284,16 @@ bun "$skill/scripts/run.mjs" \
   --preset dev-smoke-16 \
   --runs 1 \
   --concurrency 4 \
+  --timeout 300 \
   --judge-model anthropic/claude-opus-5-6 \
   --judge-effort high \
   --out-report "$ws/report.md"
 ```
 
-- **Ordered preflight.** `run.mjs` validates flags, presets, selectors, and `concurrency <= 8`, checks `omp --version` against the `verified` pin in `SoT/toolchain.json`, checks thinking levels with `omp models find`, and runs one single-turn probe per unique `(model, effort, tier)` before spending reviewer tokens. It writes `<ws>/manifest.json` before case dispatch and omits `--keys` paths from the manifest.
+- **Ordered preflight.** `run.mjs` validates flags, presets, selectors, `--keys`, `--out` (outside the tracked working tree, or under `<git-common-dir>/docks-review/`), and `concurrency <= 8`, checks `omp --version` against the `verified` pin in `SoT/toolchain.json`, stages all selected cases, checks thinking levels with `omp models find`, and runs one single-turn probe per unique `(model, effort, tier)` with the exact reviewer `--tools` list before spending reviewer tokens. It writes `<ws>/manifest.json` before case dispatch and redacts `--keys` paths from the manifest and its error fields.
 - **Presets.** `--preset dev-smoke-16` runs 16 dev cases with 0 held-out cases and no duplicate plan issues inside either reviewer set: 8 code cases (`code-102-r1`, `code-96-r1`, `code-14-pr15`, `code-89-r1`, `code-22-pr24`, `code-57-pr58` on `C1`; `code-100-r3-d115`, `code-123-r4-e146` on `Cd`) and 8 plan cases (`ud-96-r1`, `ud-109-r1`, `plan-57-r1`, `ud-100-r1`, `ud-111-r1`, `plan-89-r1` on `P1`; `plan-102-r2-d115`, `plan-103-r2-d115` on `Pd`). Subsets `dev-smoke-code-8` and `dev-smoke-plan-8` run one reviewer alone.
-- **Isolated runtime and cache.** Each dispatch runs with `--cwd <case-dir>`, `--session-dir <run-dir>/session`, read-only tools (`read,grep,glob,find`), and isolated `--config` files under `<ws>/runtime/` when a `@tier` is set. Tasks interleave across configurations per case. Completed reviews cache under `<ws>/.cache/runs/` by SHA-256 of prompt, inputs, and configuration; pass `--no-cache` to rerun from scratch.
-- **Blinded cross-family judge.** Run `judge.mjs` directly or chain it with `--judge-model` and `--judge-effort` on `run.mjs`. `judge.mjs` refuses any judge model in the same family (`openai`, `anthropic`, `google`, etc.) as an evaluated reviewer, builds a physical read-only view under `<ws>/.judge-view/` without `findings.json`, `meta.json`, `report.md`, `manifest.json`, or arm folders, verifies every judge tool call stays inside `<ws>/.judge-view/`, caches per-finding judgments under `<ws>/.cache/judgments/`, writes `<ws>/judgments.json` and `<ws>/judge-meta.json`, and renders `<ws>/report.md` (or `--out-report`).
+- **Isolated runtime, limits, and cache.** Each reviewer dispatch runs with `--cwd <run-dir>/work` (containing only that case's allowed read inputs, without `case.json` or sibling arms), `--session-dir <run-dir>/session`, read-only tools (`read,grep,glob` for code reviewers and `read,grep,glob,web_search` for plan reviewers), and isolated `--config` files under `<ws>/runtime/` when a `@tier` is set. `--timeout` defaults to `300` seconds (raise it for `high` or `xhigh` effort), and `--max-cost` sets a per-dispatch USD ceiling. Tasks interleave across configurations per case, and a fatal failure or signal cancels remaining work and drains active children. Completed reviews cache under `<ws>/.cache/runs/` by SHA-256 of the prompt, full recursive case inputs, injected instructions, and configuration; pass `--no-cache` to rerun from scratch.
+- **Blinded cross-family judge.** Run `judge.mjs` directly or chain it with `--judge-model` and `--judge-effort` on `run.mjs`. `judge.mjs` refuses any judge model (requested or served on any assistant turn) in the same family (`openai`, `anthropic`, `google`, etc.) as an evaluated reviewer, builds a symlink-free read-only view under `<ws>/.judge-view/` without `findings.json`, `meta.json`, `report.md`, `manifest.json`, `case.json`, `results.md`, `cases/`, or arm folders, uses `--tools read,grep,glob`, verifies every judge tool call and search result stays inside `<ws>/.judge-view/`, caches per-finding judgments under `<ws>/.cache/judgments/`, writes `<ws>/judgments.json` and `<ws>/judge-meta.json`, and renders `<ws>/report.md` (or `--out-report`).
 - **USD cost rollup.** `score.mjs` sums numeric `message.usage.cost.total` across assistant turns into `costUsd` in `meta.json` and prints a `Cost USD total` row in `score.mjs report` summary tables when cost data is present. `score.mjs report --out <file>` writes the report to an explicit path.
 
 ## Quick comparison

@@ -2,8 +2,6 @@ import { EFFORT_LEVELS, EFFORT_SUFFIX, SERVICE_TIERS, TIER_FAMILIES, tierFamily 
 
 const TIER_NAMES = { default: '', priority: '-fast' };
 
-const ROUTER_PROVIDERS = new Set(['openrouter', 'bedrock', 'vertex', 'azure', 'github-copilot', 'copilot', 'litellm']);
-
 export function modelFamily(model) {
   if (typeof model !== 'string') return null;
   const trimmed = model.trim().toLowerCase();
@@ -11,20 +9,25 @@ export function modelFamily(model) {
   const slash = trimmed.indexOf('/');
   const provider = slash > 0 ? trimmed.slice(0, slash) : '';
   const rest = slash > 0 ? trimmed.slice(slash + 1) : trimmed;
-  if (/^openai(?:[-_]|$)/.test(provider)) return 'openai';
+
+  if (/(?:^|[/:._-])claude/.test(rest) || /(?:^|\/)anthropic(?:\/|$)/.test(rest)) return 'anthropic';
+  if (
+    /(?:^|[/:._-])(?:gpt-|gpt\d|codex|openai(?:\/|$))/.test(rest) ||
+    /(?:^|[/:._-])o[134](?:$|[-._/:\d])/.test(rest)
+  ) {
+    return 'openai';
+  }
+  if (/(?:^|[/:._-])gemini/.test(rest)) return 'google';
+  if (/(?:^|[/:._-])grok(?:[/:._-]|$)/.test(rest)) return 'xai';
+  if (/(?:^|[/:._-])deepseek(?:[/:._-]|$)/.test(rest)) return 'deepseek';
+  if (/(?:^|[/:._-])mistral(?:[/:._-]|$)/.test(rest)) return 'mistral';
+
+  if (/^(?:openai|azure-openai)(?:[-_]|$)/.test(provider)) return 'openai';
   if (/^anthropic(?:[-_]|$)/.test(provider)) return 'anthropic';
   if (/^(?:google|antigravity)(?:[-_]|$)/.test(provider)) return 'google';
   if (/^x-?ai(?:[-_]|$)/.test(provider)) return 'xai';
   if (/^mistral(?:[-_]|$)/.test(provider)) return 'mistral';
   if (/^deepseek(?:[-_]|$)/.test(provider)) return 'deepseek';
-  if (!provider || ROUTER_PROVIDERS.has(provider)) {
-    if (/(?:^|[/:._-])(claude|anthropic)(?:[/:._-]|$)/.test(rest)) return 'anthropic';
-    if (/(?:^|[/:._-])(gpt|codex|openai|o[134])(?:[/:._-]|$)/.test(rest)) return 'openai';
-    if (/(?:^|[/:._-])(gemini|google|antigravity)(?:[/:._-]|$)/.test(rest)) return 'google';
-    if (/(?:^|[/:._-])grok(?:[/:._-]|$)/.test(rest)) return 'xai';
-    if (/(?:^|[/:._-])deepseek(?:[/:._-]|$)/.test(rest)) return 'deepseek';
-    if (/(?:^|[/:._-])mistral(?:[/:._-]|$)/.test(rest)) return 'mistral';
-  }
   return provider || null;
 }
 

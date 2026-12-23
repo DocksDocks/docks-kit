@@ -1580,6 +1580,85 @@ function buildCaseWorkspace({ repo, caseData, commits, hidden, casePath, sources
   return reviewed;
 }
 
+function standaloneStagingDigest({ casePath, commits, hidden, sources }) {
+  const hash = createHash('sha256');
+  const feedFile = (label, file) => {
+    if (!file) return;
+    const bytes = fs.readFileSync(file);
+    hash.update(`${label}\0${bytes.length}\0`);
+    hash.update(bytes);
+    hash.update('\0');
+  };
+  feedFile('caseFile', casePath);
+  hash.update(`commits\0${JSON.stringify(commits)}\0hidden\0${hidden.join('\0')}\0`);
+  for (const key of Object.keys(sources).sort()) {
+    feedFile(`source:${key}`, sources[key]);
+  }
+  return hash.digest('hex');
+}
+
+function isStandaloneCaseCurrent({ caseDir, paths, casePath, sources, digest }) {
+  const marker = path.join(caseDir, '.staged-digest');
+  if (!fs.existsSync(marker) || fs.readFileSync(marker, 'utf8').trim() !== digest) return false;
+  if (!fs.existsSync(paths.caseFile) || !fs.existsSync(paths.plan) || !fs.existsSync(paths.snapshot)) return false;
+  try {
+    if (!fs.statSync(paths.snapshot).isDirectory() || fs.readdirSync(paths.snapshot).length === 0) return false;
+    if (!fs.readFileSync(paths.caseFile).equals(fs.readFileSync(casePath))) return false;
+    if (!fs.readFileSync(paths.plan).equals(fs.readFileSync(sources.plan))) return false;
+    if (sources.previous_review) {
+      if (!fs.existsSync(paths.previousReview) || !fs.readFileSync(paths.previousReview).equals(fs.readFileSync(sources.previous_review))) {
+        return false;
+      }
+    }
+    if (sources.rejection) {
+      if (!fs.existsSync(paths.rejection) || !fs.readFileSync(paths.rejection).equals(fs.readFileSync(sources.rejection))) {
+        return false;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function swapStagedCaseInputs(tempCaseDir, caseDir) {
+  if (!fs.existsSync(caseDir)) {
+    fs.renameSync(tempCaseDir, caseDir);
+    return;
+  }
+  const stagedNames = new Set(fs.readdirSync(tempCaseDir));
+  const managedDirs = ['snapshot', BASE_INSTRUCTIONS];
+  for (const dirName of managedDirs) {
+    const srcDir = path.join(tempCaseDir, dirName);
+    const destDir = path.join(caseDir, dirName);
+    if (stagedNames.has(dirName)) {
+      const backupDir = path.join(caseDir, `.old-${dirName}-${process.pid}-${randomBytes(4).toString('hex')}`);
+      if (fs.existsSync(destDir)) fs.renameSync(destDir, backupDir);
+      try {
+        fs.renameSync(srcDir, destDir);
+      } catch (error) {
+        if (fs.existsSync(backupDir) && !fs.existsSync(destDir)) fs.renameSync(backupDir, destDir);
+        throw error;
+      }
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    } else if (fs.existsSync(destDir)) {
+      fs.rmSync(destDir, { recursive: true, force: true });
+    }
+  }
+  for (const entry of fs.readdirSync(tempCaseDir, { withFileTypes: true })) {
+    if (entry.isDirectory()) continue;
+    fs.renameSync(path.join(tempCaseDir, entry.name), path.join(caseDir, entry.name));
+  }
+  for (const entry of fs.readdirSync(caseDir, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const isManagedOptional = entry.name.endsWith('.diff') || entry.name === 'previous-review.md' || entry.name === 'rejection.md';
+    if (isManagedOptional && !stagedNames.has(entry.name)) {
+      fs.rmSync(path.join(caseDir, entry.name), { force: true });
+    }
+  }
+  fs.rmSync(tempCaseDir, { recursive: true, force: true });
+}
+
 export function prepareStandaloneCaseWorkspace({ repo, casePath, keys, ws }) {
   const resolvedCase = path.resolve(casePath);
   const caseData = validateCase(readJson(resolvedCase));
@@ -1587,13 +1666,37 @@ export function prepareStandaloneCaseWorkspace({ repo, casePath, keys, ws }) {
     fail(`case file ${refusalField(resolvedCase)} must be named ${caseData.id}.json`);
   }
   const keyDir = keyFolder(caseData, keys);
-  const caseDir = path.join(path.resolve(ws), caseData.id);
+  const resolvedWs = path.resolve(ws);
+  const caseDir = path.join(resolvedWs, caseData.id);
   const paths = workspacePaths(caseDir, caseData);
   const sources = caseSources(caseData, path.dirname(resolvedCase), keyDir);
   const commits = caseCommits(repo, caseData, resolvedCase);
   const hidden = hiddenPathspec(repo, caseData);
-  if (!fs.existsSync(paths.snapshot) || !fs.existsSync(paths.caseFile)) {
-    buildCaseWorkspace({ repo, caseData, commits, hidden, casePath: resolvedCase, sources, caseDir, paths });
+  const digest = standaloneStagingDigest({ casePath: resolvedCase, commits, hidden, sources });
+  if (!isStandaloneCaseCurrent({ caseDir, paths, casePath: resolvedCase, sources, digest })) {
+    fs.mkdirSync(resolvedWs, { recursive: true });
+    const tempCaseDir = path.join(resolvedWs, `.stage-${caseData.id}-${process.pid}-${randomBytes(4).toString('hex')}`);
+    const tempPaths = workspacePaths(tempCaseDir, caseData);
+    try {
+      buildCaseWorkspace({
+        repo,
+        caseData,
+        commits,
+        hidden,
+        casePath: resolvedCase,
+        sources,
+        caseDir: tempCaseDir,
+        paths: tempPaths,
+      });
+      if (!fs.existsSync(tempPaths.snapshot) || fs.readdirSync(tempPaths.snapshot).length === 0) {
+        fail(`staged snapshot for case ${caseData.id} is empty`);
+      }
+      fs.writeFileSync(path.join(tempCaseDir, '.staged-digest'), `${digest}\n`);
+      swapStagedCaseInputs(tempCaseDir, caseDir);
+    } catch (error) {
+      fs.rmSync(tempCaseDir, { recursive: true, force: true });
+      throw error;
+    }
   }
   return { caseData, caseDir, paths, commits };
 }

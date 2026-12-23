@@ -1,19 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { judgmentCacheKey, readCacheEntry, sha256Hex, writeCacheEntry } from './lib/cache.mjs';
-import { readManifest } from './lib/manifest.mjs';
-import { spawnProcessGroup } from './lib/process.mjs';
+import { hashDirectoryTree, judgmentCacheKey, readCacheEntry, sha256Hex, writeCacheEntry } from './lib/cache.mjs';
+import { readManifest, redactSensitiveText } from './lib/manifest.mjs';
+import { runPool, spawnProcessGroup } from './lib/process.mjs';
 import { hasProvider, modelFamily, sameModelFamily } from './lib/selectors.mjs';
 import { EFFORT_LEVELS, OMP_COMMAND, PATH_LIST_TOOLS, READ_TOOL, SEARCH_TOOLS, WEB_SEARCH_TOOL } from './omp.mjs';
 import {
   findingsCommand,
+  globParts,
+  linkedPath,
   pairsCommand,
   parseTranscript,
   readWorkspace,
   reportCommand,
+  splitSelector,
+  targetsBenchmark,
   transcriptEntries,
   transcriptFacts,
+  webPageAllowed,
 } from './score.mjs';
 
 const SCRIPT_DIR = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
@@ -21,8 +26,8 @@ const SKILL_DIR = path.dirname(SCRIPT_DIR);
 const DEFAULT_CASES_DIR = path.join(SKILL_DIR, 'cases');
 const JUDGE_INSTRUCTIONS_FILE = path.join(SKILL_DIR, 'references', 'judge.md');
 
-const JUDGE_TOOLS = 'read,grep,glob,find';
-const ALLOWED_JUDGE_TOOLS = new Set(['read', 'grep', 'glob', 'find', 'web_search']);
+const JUDGE_TOOLS = 'read,grep,glob';
+const ALLOWED_JUDGE_TOOLS = new Set(['read', 'grep', 'glob', 'web_search']);
 const MAX_ITEMS_PER_SHARD = 20;
 const DEFAULT_CONCURRENCY = 2;
 const MAX_CONCURRENCY = 4;
@@ -37,13 +42,17 @@ const FORBIDDEN_JUDGE_FILES = new Set([
   'manifest.json',
   'judgments.json',
   'judge-meta.json',
+  'case.json',
 ]);
-const FORBIDDEN_REPO_URL = /(?:github\.com|raw\.githubusercontent\.com|api\.github\.com\/repos)\/docksdocks\/docks(?:-kit)?\b/i;
+const STRIPPED_SNAPSHOT_RESULTS = '.agents/skills/review-benchmark/results.md';
+const STRIPPED_SNAPSHOT_CASES = '.agents/skills/review-benchmark/cases';
+const JSON_QUERY_SUFFIX = /\?.*$/;
+const LINE_HASH_SUFFIX = /#L\d+(?:-L?\d+)?$/i;
 
 const USAGE = [
   'usage: judge.mjs --ws <ws> --model <provider/model> --effort <level>',
   '  [--concurrency <1-4>] [--keys <dir>] [--cases <cases-dir>] [--no-cache]',
-  '  [--timeout <seconds>] [--configs <name,...>] [--reference <col>] [--out-report <file>]',
+  '  [--timeout <seconds>] [--max-cost <usd>] [--configs <name,...>] [--reference <col>] [--out-report <file>]',
 ].join('\n');
 
 function fail(message) {
@@ -84,6 +93,7 @@ export function parseJudgeArgs(argv) {
     '--keys',
     '--cases',
     '--timeout',
+    '--max-cost',
     '--configs',
     '--reference',
     '--out-report',
@@ -121,6 +131,8 @@ export function parseJudgeArgs(argv) {
     options['--timeout'] === undefined
       ? DEFAULT_TIMEOUT_SECONDS
       : parsePositiveNumber(options['--timeout'], '--timeout');
+  const maxCostUsd =
+    options['--max-cost'] === undefined ? null : parsePositiveNumber(options['--max-cost'], '--max-cost');
   const configs = options['--configs']
     ? options['--configs']
         .split(',')
@@ -132,10 +144,12 @@ export function parseJudgeArgs(argv) {
     model,
     effort,
     concurrency,
+    keysRaw: options['--keys'] ?? null,
     keys: options['--keys'] ? path.resolve(options['--keys']) : null,
     casesDir: path.resolve(options['--cases'] ?? DEFAULT_CASES_DIR),
     noCache: options['--no-cache'] === true,
     timeoutSeconds,
+    maxCostUsd,
     configs,
     reference: options['--reference'],
     outReport: options['--out-report'] ? path.resolve(options['--out-report']) : null,
@@ -182,21 +196,71 @@ export function assertCrossFamilyJudge(judgeModel, reviewerModels) {
   }
 }
 
-function copyTreeFiltered(srcDir, destDir) {
+function isUnderDir(root, candidate) {
+  const rel = path.relative(path.resolve(root), path.resolve(candidate));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isStrippedBenchmarkRel(relPosix) {
+  return (
+    relPosix === STRIPPED_SNAPSHOT_RESULTS ||
+    relPosix === STRIPPED_SNAPSHOT_CASES ||
+    relPosix.startsWith(`${STRIPPED_SNAPSHOT_CASES}/`)
+  );
+}
+
+function copyTreeFiltered(
+  srcDir,
+  destDir,
+  { rootReal = fs.realpathSync(srcDir), relPrefix = '', stripBenchmark = false, visitedDirs = new Set() } = {},
+) {
+  const currentReal = fs.realpathSync(srcDir);
+  if (visitedDirs.has(currentReal)) return;
+  visitedDirs.add(currentReal);
   fs.mkdirSync(destDir, { recursive: true });
   for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    if (stripBenchmark && isStrippedBenchmarkRel(relPosix)) continue;
     const srcPath = path.join(srcDir, entry.name);
     const destPath = path.join(destDir, entry.name);
     if (entry.isSymbolicLink()) {
-      fs.symlinkSync(fs.readlinkSync(srcPath), destPath);
+      let targetReal;
+      try {
+        targetReal = fs.realpathSync(srcPath);
+      } catch {
+        continue;
+      }
+      if (!isUnderDir(rootReal, targetReal)) continue;
+      if (stripBenchmark) {
+        const targetRelPosix = path.relative(rootReal, targetReal).split(path.sep).join('/');
+        if (isStrippedBenchmarkRel(targetRelPosix)) continue;
+      }
+      const stat = fs.statSync(targetReal);
+      if (stat.isDirectory()) {
+        copyTreeFiltered(targetReal, destPath, {
+          rootReal,
+          relPrefix: relPosix,
+          stripBenchmark,
+          visitedDirs,
+        });
+      } else if (stat.isFile()) {
+        fs.copyFileSync(targetReal, destPath, fs.constants.COPYFILE_FICLONE);
+        fs.chmodSync(destPath, stat.mode & 0o777);
+      }
     } else if (entry.isDirectory()) {
-      copyTreeFiltered(srcPath, destPath);
-    } else {
+      copyTreeFiltered(srcPath, destPath, {
+        rootReal,
+        relPrefix: relPosix,
+        stripBenchmark,
+        visitedDirs,
+      });
+    } else if (entry.isFile()) {
       const stat = fs.lstatSync(srcPath);
       fs.copyFileSync(srcPath, destPath, fs.constants.COPYFILE_FICLONE);
       fs.chmodSync(destPath, stat.mode & 0o777);
     }
   }
+  visitedDirs.delete(currentReal);
 }
 
 export function buildJudgeView(ws, caseIds) {
@@ -212,8 +276,10 @@ export function buildJudgeView(ws, caseIds) {
     for (const entry of fs.readdirSync(srcCaseDir, { withFileTypes: true })) {
       const srcPath = path.join(srcCaseDir, entry.name);
       const destPath = path.join(destCaseDir, entry.name);
-      if (entry.isDirectory() && (entry.name === 'snapshot' || entry.name === 'base-instructions')) {
-        copyTreeFiltered(srcPath, destPath);
+      if (entry.isDirectory() && entry.name === 'snapshot') {
+        copyTreeFiltered(srcPath, destPath, { stripBenchmark: true });
+      } else if (entry.isDirectory() && entry.name === 'base-instructions') {
+        copyTreeFiltered(srcPath, destPath, { stripBenchmark: false });
       } else if (entry.isFile() && (allowedFiles.has(entry.name) || entry.name.endsWith('.diff'))) {
         fs.copyFileSync(srcPath, destPath, fs.constants.COPYFILE_FICLONE);
       }
@@ -222,7 +288,7 @@ export function buildJudgeView(ws, caseIds) {
   for (const sharedDir of ['trees', 'contracts']) {
     const srcShared = path.join(ws, sharedDir);
     if (fs.existsSync(srcShared) && fs.statSync(srcShared).isDirectory()) {
-      copyTreeFiltered(srcShared, path.join(viewDir, sharedDir));
+      copyTreeFiltered(srcShared, path.join(viewDir, sharedDir), { stripBenchmark: sharedDir === 'trees' });
     }
   }
   fs.mkdirSync(path.join(viewDir, 'shards'), { recursive: true });
@@ -230,29 +296,123 @@ export function buildJudgeView(ws, caseIds) {
 }
 
 function isInsideRoot(targetPath, realRoot) {
-  const lexicalRel = path.relative(realRoot, path.resolve(targetPath));
+  const resolved = path.resolve(targetPath);
+  const lexicalRel = path.relative(realRoot, resolved);
   if (lexicalRel.startsWith('..') || path.isAbsolute(lexicalRel)) return false;
-  if (fs.existsSync(targetPath)) {
-    const realTarget = fs.realpathSync(targetPath);
-    const realRel = path.relative(realRoot, realTarget);
-    if (realRel.startsWith('..') || path.isAbsolute(realRel)) return false;
-  }
+  const reached = linkedPath(resolved);
+  if (reached === null) return false;
+  const realRel = path.relative(realRoot, reached);
+  if (realRel.startsWith('..') || path.isAbsolute(realRel)) return false;
   return true;
 }
 
-function stripReadSelector(rawPath) {
-  return rawPath.replace(/(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$/, '');
+function isForbiddenJudgeViewPath(resolvedPath, realRoot) {
+  const relPosix = path.relative(realRoot, resolvedPath).split(path.sep).join('/');
+  const segments = relPosix.split('/').filter(Boolean);
+  if (segments.length === 0) return false;
+  if (segments[0] === 'trees' && segments.length >= 2) {
+    const inner = segments.slice(2).join('/');
+    return isStrippedBenchmarkRel(inner);
+  }
+  if (segments.length >= 2 && segments[1] === 'snapshot') {
+    const inner = segments.slice(2).join('/');
+    return isStrippedBenchmarkRel(inner);
+  }
+  if (segments[0] === 'contracts' || segments[0] === 'shards') return false;
+  if (segments.length >= 2 && segments[1] === 'base-instructions') return false;
+  return FORBIDDEN_JUDGE_FILES.has(path.basename(resolvedPath));
+}
+
+function stripJudgeReadSelectors(rawPath, toolName) {
+  let candidate = rawPath.trim();
+  if (candidate.startsWith('@')) candidate = candidate.slice(1);
+  if (toolName === READ_TOOL) {
+    candidate = candidate.replace(JSON_QUERY_SUFFIX, '');
+  }
+  candidate = candidate.replace(LINE_HASH_SUFFIX, '');
+  const stripped = splitSelector(candidate).path;
+  const unfolded = splitSelector(candidate, false).path;
+  const forms = new Set([stripped, unfolded]);
+  if (rawPath.trim().startsWith('@')) {
+    forms.add(rawPath.trim());
+  }
+  return [...forms];
+}
+
+function splitToolPathList(raw) {
+  const parts = [];
+  let depth = 0;
+  let escaped = false;
+  let start = 0;
+  for (let index = 0; index < raw.length; index += 1) {
+    const ch = raw[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth = Math.max(0, depth - 1);
+    } else if (depth === 0 && ch === ';') {
+      parts.push(raw.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+  parts.push(raw.slice(start).trim());
+  return parts.filter((item) => item && !item.startsWith('!'));
 }
 
 function expandToolPaths(call) {
   if (typeof call.path !== 'string' || !call.path.trim()) return [];
+  const trimmed = call.path.trim();
   if (PATH_LIST_TOOLS.has(call.name)) {
-    return call.path
-      .split(';')
-      .map((item) => item.trim())
-      .filter((item) => item && !item.startsWith('!'));
+    const items = splitToolPathList(trimmed);
+    return items.length ? items : [trimmed];
   }
-  return [call.path.trim()];
+  return [trimmed];
+}
+
+function checkJudgeLocalTarget(rawTarget, name, realRoot) {
+  const trimmed = rawTarget.trim();
+  const unprefixed = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+  if (unprefixed === '~' || unprefixed.startsWith('~/')) {
+    return `${name}: home path ${rawTarget}`;
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(unprefixed)) {
+    if (/^(?:artifact|local):\/\//i.test(unprefixed)) return null;
+    if (/^https?:\/\//i.test(unprefixed) && !webPageAllowed(unprefixed)) {
+      return `${name}: forbidden url ${rawTarget}`;
+    }
+    return `${name}: ${rawTarget}`;
+  }
+
+  const candidates = stripJudgeReadSelectors(trimmed, name);
+  for (const candidate of candidates) {
+    const checkVal = candidate.startsWith('@') ? candidate.slice(1) : candidate;
+    if (checkVal === '~' || checkVal.startsWith('~/')) {
+      return `${name}: home path ${rawTarget}`;
+    }
+    const { base, rest } = globParts(checkVal);
+    if (rest.some((segment) => segment.includes('..'))) {
+      return `${name}: traversal glob ${rawTarget}`;
+    }
+    const checkPath = rest.length > 0 ? base : checkVal;
+    const resolved = path.isAbsolute(checkPath) ? path.resolve(checkPath) : path.resolve(realRoot, checkPath);
+    if (!isInsideRoot(resolved, realRoot)) {
+      return `${name}: ${rawTarget}`;
+    }
+    if (isForbiddenJudgeViewPath(resolved, realRoot)) {
+      return `${name}: forbidden file ${rawTarget}`;
+    }
+    const reached = linkedPath(resolved);
+    if (reached !== null && isForbiddenJudgeViewPath(reached, realRoot)) {
+      return `${name}: forbidden file ${rawTarget}`;
+    }
+  }
+  return null;
 }
 
 export function judgeReadScope(toolCalls, judgeViewDir) {
@@ -265,42 +425,38 @@ export function judgeReadScope(toolCalls, judgeViewDir) {
       continue;
     }
     if (name === WEB_SEARCH_TOOL) {
-      if (typeof call.query === 'string' && FORBIDDEN_REPO_URL.test(call.query)) {
+      if (typeof call.query === 'string' && targetsBenchmark(call.query)) {
         outside.push(`forbidden web search query: ${call.query}`);
       }
       for (const url of call.resultUrls ?? []) {
-        if (FORBIDDEN_REPO_URL.test(url)) outside.push(`forbidden web url: ${url}`);
+        if (!webPageAllowed(url, { cited: true })) outside.push(`forbidden web url: ${url}`);
       }
       continue;
     }
+    for (const patternKey of ['pattern', 'glob']) {
+      const value = call?.[patternKey];
+      if (typeof value !== 'string' || !value.trim()) continue;
+      const trimmed = value.trim();
+      const unprefixed = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+      if (
+        unprefixed.includes('..') ||
+        unprefixed === '~' ||
+        unprefixed.startsWith('~/') ||
+        (path.isAbsolute(unprefixed) && !isInsideRoot(unprefixed, realRoot))
+      ) {
+        outside.push(`${name} ${patternKey}: ${trimmed}`);
+      }
+    }
     const rawPaths = expandToolPaths(call);
     for (const rawTarget of rawPaths) {
-      if (FORBIDDEN_REPO_URL.test(rawTarget)) {
-        outside.push(`${name}: ${rawTarget}`);
-        continue;
-      }
-      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawTarget)) {
-        if (!/^(?:artifact|local):\/\//i.test(rawTarget)) outside.push(`${name}: ${rawTarget}`);
-        continue;
-      }
-      const cleaned = name === READ_TOOL ? stripReadSelector(rawTarget) : rawTarget;
-      const resolved = path.isAbsolute(cleaned) ? path.resolve(cleaned) : path.resolve(realRoot, cleaned);
-      const baseName = path.basename(resolved);
-      if (FORBIDDEN_JUDGE_FILES.has(baseName)) {
-        outside.push(`${name}: forbidden file ${rawTarget}`);
-        continue;
-      }
-      if (!isInsideRoot(resolved, realRoot)) {
-        outside.push(`${name}: ${rawTarget}`);
-      }
+      const violation = checkJudgeLocalTarget(rawTarget, name, realRoot);
+      if (violation) outside.push(violation);
     }
     if (SEARCH_TOOLS.has(name)) {
       for (const resultFile of call.resultFiles ?? []) {
         if (/^(?:artifact|local):\/\//i.test(resultFile)) continue;
-        const resolved = path.isAbsolute(resultFile) ? path.resolve(resultFile) : path.resolve(realRoot, resultFile);
-        if (FORBIDDEN_JUDGE_FILES.has(path.basename(resolved)) || !isInsideRoot(resolved, realRoot)) {
-          outside.push(`${name} result: ${resultFile}`);
-        }
+        const violation = checkJudgeLocalTarget(resultFile, `${name} result`, realRoot);
+        if (violation) outside.push(violation);
       }
     }
   }
@@ -308,21 +464,21 @@ export function judgeReadScope(toolCalls, judgeViewDir) {
 }
 
 function hashCaseViewInputs(viewCaseDir, caseEntry) {
-  const files = {};
-  if (fs.existsSync(viewCaseDir)) {
-    for (const name of fs.readdirSync(viewCaseDir).sort()) {
-      const full = path.join(viewCaseDir, name);
-      if (fs.statSync(full).isFile()) {
-        files[name] = sha256Hex(fs.readFileSync(full, 'utf8'));
-      }
-    }
-  }
   return sha256Hex({
     case: caseEntry.case,
     kind: caseEntry.kind,
     known: caseEntry.known,
     protected: caseEntry.protected ?? [],
-    files,
+    treeHash: hashDirectoryTree(viewCaseDir),
+  });
+}
+
+function hashRunViewOverlay(viewDir, runLabel) {
+  const treeDir = path.join(viewDir, 'trees', runLabel);
+  const contractFile = path.join(viewDir, 'contracts', `${runLabel}.md`);
+  return sha256Hex({
+    treeHash: fs.existsSync(treeDir) ? hashDirectoryTree(treeDir) : null,
+    contractHash: fs.existsSync(contractFile) ? sha256Hex(fs.readFileSync(contractFile)) : null,
   });
 }
 
@@ -334,6 +490,7 @@ function buildFindingBundles(pairsDoc, viewDir, { model, effort, instructionsHas
     const knownById = new Map(caseEntry.known.map((item) => [item.id, item]));
     const protectedById = new Map((caseEntry.protected ?? []).map((item) => [item.id, item]));
     for (const run of caseEntry.runs) {
+      const runOverlayHash = hashRunViewOverlay(viewDir, run.run);
       for (const finding of run.findings) {
         const findingPairs = run.pairs.filter((pair) => pair.finding === finding.finding);
         const findingProtectedPairs = (run.protectedPairs ?? []).filter((pair) => pair.finding === finding.finding);
@@ -343,6 +500,7 @@ function buildFindingBundles(pairsDoc, viewDir, { model, effort, instructionsHas
           instructionsHash,
           caseId: caseEntry.case,
           caseInputsHash,
+          runOverlayHash,
           finding: {
             severity: finding.severity ?? null,
             category: finding.category ?? null,
@@ -500,7 +658,7 @@ export function validateShardJudgment(parsed, shard) {
     if (typeof entry.known !== 'string' || !knownIdsByFinding.get(entry.finding).has(entry.known)) {
       throw new Error(`matches references unknown known defect ${String(entry.known)} for ${entry.finding}`);
     }
-    if (!MATCH_VERDICTS.has(entry.verdict)) {
+    if (typeof entry.verdict !== 'string' || !MATCH_VERDICTS.has(entry.verdict)) {
       throw new Error(`matches has invalid verdict ${String(entry.verdict)} for ${entry.finding}/${entry.known}`);
     }
     if (typeof entry.reason !== 'string' || !entry.reason.trim()) {
@@ -523,7 +681,7 @@ export function validateShardJudgment(parsed, shard) {
     if (typeof entry.protected !== 'string' || !protectedIdsByFinding.get(entry.finding).has(entry.protected)) {
       throw new Error(`reargued references unknown protected decision ${String(entry.protected)} for ${entry.finding}`);
     }
-    if (!MATCH_VERDICTS.has(entry.verdict)) {
+    if (typeof entry.verdict !== 'string' || !MATCH_VERDICTS.has(entry.verdict)) {
       throw new Error(`reargued has invalid verdict ${String(entry.verdict)} for ${entry.finding}/${entry.protected}`);
     }
     if (typeof entry.reason !== 'string' || !entry.reason.trim()) {
@@ -547,7 +705,7 @@ export function validateShardJudgment(parsed, shard) {
     if (typeof entry.finding !== 'string' || !bundleByFinding.has(entry.finding)) {
       throw new Error(`adjudications references unknown finding ${String(entry.finding)}`);
     }
-    if (!ADJUDICATION_RATINGS.has(entry.rating)) {
+    if (typeof entry.rating !== 'string' || !ADJUDICATION_RATINGS.has(entry.rating)) {
       throw new Error(`adjudications has invalid rating ${String(entry.rating)} for ${entry.finding}`);
     }
     if (typeof entry.reason !== 'string' || !entry.reason.trim()) {
@@ -609,12 +767,35 @@ function extractTextFromContent(content) {
     .join('\n');
 }
 
+function enrichToolCallsWithPatterns(entries, baseToolCalls) {
+  const rawCalls = [];
+  for (const entry of entries) {
+    if (entry.type !== 'message' || entry.message?.role !== 'assistant' || !Array.isArray(entry.message.content)) {
+      continue;
+    }
+    for (const part of entry.message.content) {
+      if (part?.type === 'toolCall') rawCalls.push(part);
+    }
+  }
+  return (baseToolCalls ?? []).map((call, index) => {
+    const raw = rawCalls[index];
+    const pattern = typeof raw?.arguments?.pattern === 'string' ? raw.arguments.pattern : null;
+    const glob = typeof raw?.arguments?.glob === 'string' ? raw.arguments.glob : null;
+    return {
+      ...call,
+      ...(pattern !== null ? { pattern } : {}),
+      ...(glob !== null ? { glob } : {}),
+    };
+  });
+}
+
 function parseJudgeStreamOutput(stdout) {
   let finalText = '';
   let tokens = 0;
   let costUsd = 0;
   let hasCost = false;
   const toolCalls = [];
+  const servedModels = [];
   for (const line of stdout.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -628,12 +809,17 @@ function parseJudgeStreamOutput(stdout) {
     if (!message || message.role !== 'assistant') continue;
     const text = extractTextFromContent(message.content).trim();
     if (text) finalText = text;
+    const provider = typeof message.provider === 'string' ? message.provider : '';
+    const model = typeof message.model === 'string' ? (provider ? `${provider}/${message.model}` : message.model) : null;
+    if (model) servedModels.push(model);
     if (Array.isArray(message.content)) {
       for (const part of message.content) {
         if (part?.type === 'toolCall') {
           toolCalls.push({
             name: part.name ?? null,
             path: typeof part.arguments?.path === 'string' ? part.arguments.path : null,
+            pattern: typeof part.arguments?.pattern === 'string' ? part.arguments.pattern : null,
+            glob: typeof part.arguments?.glob === 'string' ? part.arguments.glob : null,
             query: typeof part.arguments?.query === 'string' ? part.arguments.query : null,
           });
         }
@@ -652,7 +838,7 @@ function parseJudgeStreamOutput(stdout) {
       }
     }
   }
-  return { finalText, tokens, costUsd: hasCost ? Number(costUsd.toFixed(6)) : 0, toolCalls };
+  return { finalText, tokens, costUsd: hasCost ? Number(costUsd.toFixed(6)) : 0, toolCalls, servedModels };
 }
 
 function extractJudgeExecution({ sessionDir, stdout, durationMs, model }) {
@@ -661,7 +847,10 @@ function extractJudgeExecution({ sessionDir, stdout, durationMs, model }) {
   if (sessionFile) {
     const entries = transcriptEntries(fs.readFileSync(sessionFile, 'utf8'), sessionFile);
     const facts = transcriptFacts(entries);
-    const timing = parseTranscript(entries, sessionFile, model);
+    let timing = { seconds: Math.round(durationMs / 100) / 10, tokens: 0 };
+    try {
+      timing = parseTranscript(entries, sessionFile, model);
+    } catch {}
     let finalText = '';
     for (const entry of entries) {
       if (entry.type === 'message' && entry.message?.role === 'assistant') {
@@ -669,17 +858,27 @@ function extractJudgeExecution({ sessionDir, stdout, durationMs, model }) {
         if (text) finalText = text;
       }
     }
+    const servedMessages = (facts.messages ?? []).filter((message) => !message.failed);
+    const servedModels = [...new Set(servedMessages.map((message) => message.model).filter(Boolean))];
+    const servedEfforts = [...new Set(servedMessages.map((message) => message.effort).filter(Boolean))];
+    const toolCalls = facts.toolCalls ? enrichToolCallsWithPatterns(entries, facts.toolCalls) : stream.toolCalls;
     return {
+      sessionFile,
       text: finalText || stream.finalText,
-      toolCalls: facts.toolCalls ?? stream.toolCalls,
+      toolCalls,
+      servedModels,
+      servedEfforts,
       tokens: timing.tokens || stream.tokens,
       seconds: timing.seconds ?? Math.round(durationMs / 100) / 10,
       costUsd: typeof facts.costUsd === 'number' ? facts.costUsd : stream.costUsd,
     };
   }
   return {
+    sessionFile: null,
     text: stream.finalText,
     toolCalls: stream.toolCalls,
+    servedModels: [...new Set(stream.servedModels)],
+    servedEfforts: [],
     tokens: stream.tokens,
     seconds: Math.round(durationMs / 100) / 10,
     costUsd: stream.costUsd,
@@ -709,20 +908,6 @@ function buildShardPrompt(judgeInstructions, shardRelPath, shardPayload, retryEr
     .join('\n');
 }
 
-async function runPool(items, concurrency, worker) {
-  let cursor = 0;
-  const results = Array.from({ length: items.length });
-  const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (cursor < items.length) {
-      const index = cursor;
-      cursor += 1;
-      results[index] = await worker(items[index], index);
-    }
-  });
-  await Promise.all(runners);
-  return results;
-}
-
 function splitValidatedByBundle(validated, shard) {
   const perBundle = new Map();
   for (const bundle of shard.bundles) {
@@ -742,209 +927,269 @@ function splitValidatedByBundle(validated, shard) {
 
 export async function runHeadlessJudge(options, deps = {}) {
   const ompBin = resolveOmpBin(deps.ompBin);
-  const { ws, model, effort, concurrency, keys, casesDir, noCache, timeoutSeconds, configs, reference, outReport } =
-    options;
-
-  findingsCommand(ws);
-  const pairsDoc = pairsCommand(ws, casesDir, { keys: keys ?? undefined });
-
-  const reviewerModels = collectReviewerModels(ws);
-  assertCrossFamilyJudge(model, reviewerModels);
-
-  const caseIds = pairsDoc.cases.map((entry) => entry.case);
-  const viewDir = buildJudgeView(ws, caseIds);
-
-  const judgeInstructions = fs.readFileSync(JUDGE_INSTRUCTIONS_FILE, 'utf8');
-  const instructionsHash = sha256Hex(judgeInstructions);
-  const bundles = buildFindingBundles(pairsDoc, viewDir, { model, effort, instructionsHash });
-
-  const allMatches = [];
-  const allReargued = [];
-  const allAdjudications = [];
-  const uncached = [];
-  let cachedBundles = 0;
-
-  for (const bundle of bundles) {
-    if (!noCache) {
-      const cached = readCacheEntry(ws, 'judgments', bundle.cacheKey);
-      if (
-        cached &&
-        Array.isArray(cached.matches) &&
-        Array.isArray(cached.reargued) &&
-        Array.isArray(cached.adjudications)
-      ) {
-        for (const item of cached.matches) allMatches.push({ ...item, finding: bundle.finding.finding });
-        for (const item of cached.reargued) allReargued.push({ ...item, finding: bundle.finding.finding });
-        for (const item of cached.adjudications) allAdjudications.push({ ...item, finding: bundle.finding.finding });
-        cachedBundles += 1;
-        continue;
-      }
-    }
-    uncached.push(bundle);
-  }
-
-  const shards = packJudgeShards(uncached, MAX_ITEMS_PER_SHARD);
-  let totalTokens = 0;
-  let totalSeconds = 0;
-  let totalCostUsd = 0;
-  let retries = 0;
-
-  await runPool(shards, concurrency, async (shard) => {
-    const shardPayload = buildShardPayload(shard);
-    const shardRelPath = path.join('shards', `shard-${shard.index}.json`);
-    const shardFile = path.join(viewDir, shardRelPath);
-    fs.writeFileSync(shardFile, `${JSON.stringify(shardPayload, null, 2)}\n`);
-
-    let lastError = null;
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
-      const suffix = attempt === 1 ? `shard-${shard.index}` : `shard-${shard.index}-retry`;
-      const sessionDir = path.join(ws, 'runtime', 'judge-sessions', suffix);
-      fs.rmSync(sessionDir, { recursive: true, force: true });
-      fs.mkdirSync(sessionDir, { recursive: true });
-      const prompt = buildShardPrompt(judgeInstructions, shardRelPath, shardPayload, lastError);
-      const args = [
-        '--cwd',
-        viewDir,
-        '--model',
-        model,
-        '--thinking',
-        effort,
-        '--tools',
-        JUDGE_TOOLS,
-        '--no-extensions',
-        '--no-skills',
-        '--no-rules',
-        '--no-context-files',
-        '--no-lsp',
-        '--no-title',
-        '--approval-mode',
-        'yolo',
-        '--max-time',
-        `${timeoutSeconds}s`,
-        '--session-dir',
-        sessionDir,
-        '--mode',
-        'json',
-        '-p',
-        prompt,
-      ];
-
-      const proc = await spawnProcessGroup(ompBin, args, {
-        cwd: viewDir,
-        timeoutMs: Math.round(timeoutSeconds * 1000),
-      });
-      if (proc.timedOut || proc.exitCode !== 0) {
-        const reason = proc.timedOut ? `timed out after ${timeoutSeconds}s` : `exit ${proc.exitCode}`;
-        fail(`judge shard ${shard.index} failed (${reason}): ${(proc.stderr || proc.stdout).trim().slice(0, 400)}`);
-      }
-
-      const execution = extractJudgeExecution({
-        sessionDir,
-        stdout: proc.stdout,
-        durationMs: proc.durationMs,
-        model,
-      });
-      totalTokens += execution.tokens;
-      totalSeconds += execution.seconds;
-      totalCostUsd += execution.costUsd;
-
-      const scope = judgeReadScope(execution.toolCalls, viewDir);
-      if (scope.outside.length > 0) {
-        fail(`judge shard ${shard.index} violated read scope: ${scope.outside.join('; ')}`);
-      }
-
-      try {
-        const parsed = extractJsonObject(execution.text);
-        const validated = validateShardJudgment(parsed, shard);
-        const perBundle = splitValidatedByBundle(validated, shard);
-        for (const bundle of shard.bundles) {
-          const item = perBundle.get(bundle.finding.finding);
-          writeCacheEntry(ws, 'judgments', bundle.cacheKey, {
-            cacheKey: bundle.cacheKey,
-            matches: item.matches.map(({ known, verdict, reason }) => ({ known, verdict, reason })),
-            reargued: item.reargued.map(({ protected: protectedId, verdict, reason }) => ({
-              protected: protectedId,
-              verdict,
-              reason,
-            })),
-            adjudications: item.adjudications.map(({ rating, reason }) => ({ rating, reason })),
-          });
-        }
-        allMatches.push(...validated.matches);
-        allReargued.push(...validated.reargued);
-        allAdjudications.push(...validated.adjudications);
-        logStderr(
-          `[judge shard ${shard.index}/${shards.length}] ${shard.bundles.length} findings (${execution.seconds}s, ${execution.tokens} tok, $${execution.costUsd.toFixed(4)})`,
-        );
-        return;
-      } catch (error) {
-        lastError = error instanceof Error ? error.message : String(error);
-        if (attempt === 2) {
-          fail(`judge shard ${shard.index} returned invalid JSON after retry: ${lastError}`);
-        }
-        retries += 1;
-        logStderr(`[judge shard ${shard.index}] malformed response, retrying once: ${lastError}`);
-      }
-    }
-  });
-
-  const sortByKeys = (items, keysFn) =>
-    items.slice().sort((left, right) => {
-      const a = keysFn(left);
-      const b = keysFn(right);
-      for (let index = 0; index < a.length; index += 1) {
-        if (a[index] !== b[index]) return a[index] < b[index] ? -1 : 1;
-      }
-      return 0;
-    });
-
-  const mergedJudgments = {
-    matches: sortByKeys(allMatches, (entry) => [entry.finding, entry.known]),
-    ...(allReargued.length > 0
-      ? { reargued: sortByKeys(allReargued, (entry) => [entry.finding, entry.protected]) }
-      : {}),
-    adjudications: sortByKeys(allAdjudications, (entry) => [entry.finding]),
-  };
-
-  fs.writeFileSync(path.join(ws, 'judgments.json'), `${JSON.stringify(mergedJudgments, null, 2)}\n`);
-
-  const judgeMeta = {
+  const {
+    ws,
     model,
-    family: modelFamily(model),
     effort,
-    reviewerModels,
-    shards: shards.length,
-    totalBundles: bundles.length,
-    cachedBundles,
-    freshBundles: uncached.length,
-    retries,
-    tokens: totalTokens,
-    seconds: Number(totalSeconds.toFixed(1)),
-    costUsd: Number(totalCostUsd.toFixed(6)),
-    completedAt: new Date().toISOString(),
-  };
-  fs.writeFileSync(path.join(ws, 'judge-meta.json'), `${JSON.stringify(judgeMeta, null, 2)}\n`);
+    concurrency,
+    keys,
+    keysRaw,
+    casesDir,
+    noCache,
+    timeoutSeconds,
+    maxCostUsd = null,
+    configs,
+    reference,
+    outReport,
+  } = options;
+  const redactPaths = [keysRaw, keys].filter(Boolean);
 
-  const manifest = readManifest(ws);
-  const reportConfigs =
-    configs ?? (Array.isArray(manifest?.configs) ? manifest.configs.map((item) => item.name) : undefined);
-  const reportReference = reference ?? reportConfigs?.[0];
+  const judgeController = new AbortController();
+  const onSigint = () => judgeController.abort(new Error('Interrupted by SIGINT'));
+  const onSigterm = () => judgeController.abort(new Error('Interrupted by SIGTERM'));
+  process.on('SIGINT', onSigint);
+  process.on('SIGTERM', onSigterm);
 
-  reportCommand(ws, {
-    keys: keys ?? undefined,
-    configs: reportConfigs,
-    reference: reportReference,
-  });
-  if (outReport && path.resolve(outReport) !== path.resolve(path.join(ws, 'report.md'))) {
+  try {
+    findingsCommand(ws);
+    const pairsDoc = pairsCommand(ws, casesDir, { keys: keys ?? undefined });
+
+    const reviewerModels = collectReviewerModels(ws);
+    assertCrossFamilyJudge(model, reviewerModels);
+
+    const caseIds = pairsDoc.cases.map((entry) => entry.case);
+    const viewDir = buildJudgeView(ws, caseIds);
+
+    const judgeInstructions = fs.readFileSync(JUDGE_INSTRUCTIONS_FILE, 'utf8');
+    const instructionsHash = sha256Hex(judgeInstructions);
+    const bundles = buildFindingBundles(pairsDoc, viewDir, { model, effort, instructionsHash });
+
+    const allMatches = [];
+    const allReargued = [];
+    const allAdjudications = [];
+    const uncached = [];
+    let cachedBundles = 0;
+
+    for (const bundle of bundles) {
+      if (!noCache) {
+        const cached = readCacheEntry(ws, 'judgments', bundle.cacheKey);
+        if (
+          cached &&
+          Array.isArray(cached.matches) &&
+          Array.isArray(cached.reargued) &&
+          Array.isArray(cached.adjudications)
+        ) {
+          for (const item of cached.matches) allMatches.push({ ...item, finding: bundle.finding.finding });
+          for (const item of cached.reargued) allReargued.push({ ...item, finding: bundle.finding.finding });
+          for (const item of cached.adjudications) allAdjudications.push({ ...item, finding: bundle.finding.finding });
+          cachedBundles += 1;
+          continue;
+        }
+      }
+      uncached.push(bundle);
+    }
+
+    const shards = packJudgeShards(uncached, MAX_ITEMS_PER_SHARD);
+    let totalTokens = 0;
+    let totalSeconds = 0;
+    let totalCostUsd = 0;
+    let retries = 0;
+    const allServedModels = new Set();
+    const allServedEfforts = new Set();
+
+    await runPool(
+      shards,
+      concurrency,
+      async (shard, _index, signal) => {
+        if (signal.aborted) throw signal.reason ?? new Error('Aborted');
+        const shardPayload = buildShardPayload(shard);
+        const shardRelPath = path.join('shards', `shard-${shard.index}.json`);
+        const shardFile = path.join(viewDir, shardRelPath);
+        fs.writeFileSync(shardFile, `${JSON.stringify(shardPayload, null, 2)}\n`);
+
+        let lastError = null;
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+          if (signal.aborted) throw signal.reason ?? new Error('Aborted');
+          const suffix = attempt === 1 ? `shard-${shard.index}` : `shard-${shard.index}-retry`;
+          const sessionDir = path.join(ws, 'runtime', 'judge-sessions', suffix);
+          fs.rmSync(sessionDir, { recursive: true, force: true });
+          fs.mkdirSync(sessionDir, { recursive: true });
+          const prompt = buildShardPrompt(judgeInstructions, shardRelPath, shardPayload, lastError);
+          const args = [
+            '--cwd',
+            viewDir,
+            '--model',
+            model,
+            '--thinking',
+            effort,
+            '--tools',
+            JUDGE_TOOLS,
+            '--no-extensions',
+            '--no-skills',
+            '--no-rules',
+            '--no-context-files',
+            '--no-lsp',
+            '--no-title',
+            '--approval-mode',
+            'yolo',
+            '--max-time',
+            `${timeoutSeconds}s`,
+            ...(maxCostUsd !== null ? ['--max-cost', String(maxCostUsd)] : []),
+            '--session-dir',
+            sessionDir,
+            '--mode',
+            'json',
+            '-p',
+            prompt,
+          ];
+
+          const proc = await spawnProcessGroup(ompBin, args, {
+            cwd: viewDir,
+            timeoutMs: Math.round(timeoutSeconds * 1000),
+            signal,
+          });
+          if (proc.aborted && signal.aborted) {
+            throw signal.reason ?? new Error('Aborted');
+          }
+          if (proc.timedOut || proc.exitCode !== 0) {
+            const reason = proc.timedOut ? `timed out after ${timeoutSeconds}s` : `exit ${proc.exitCode}`;
+            fail(`judge shard ${shard.index} failed (${reason}): ${(proc.stderr || proc.stdout).trim().slice(0, 400)}`);
+          }
+
+          const execution = extractJudgeExecution({
+            sessionDir,
+            stdout: proc.stdout,
+            durationMs: proc.durationMs,
+            model,
+          });
+          totalTokens += execution.tokens;
+          totalSeconds += execution.seconds;
+          totalCostUsd += execution.costUsd;
+
+          if (!execution.sessionFile || execution.servedModels.length === 0) {
+            fail(
+              `judge shard ${shard.index} produced no session transcript with served model evidence; cannot verify cross-family execution`,
+            );
+          }
+          for (const servedModel of execution.servedModels) {
+            assertCrossFamilyJudge(servedModel, reviewerModels);
+            allServedModels.add(servedModel);
+          }
+          for (const servedEffort of execution.servedEfforts) {
+            allServedEfforts.add(servedEffort);
+          }
+
+          const scope = judgeReadScope(execution.toolCalls, viewDir);
+          if (scope.outside.length > 0) {
+            fail(`judge shard ${shard.index} violated read scope: ${scope.outside.join('; ')}`);
+          }
+
+          try {
+            const parsed = extractJsonObject(execution.text);
+            const validated = validateShardJudgment(parsed, shard);
+            const perBundle = splitValidatedByBundle(validated, shard);
+            for (const bundle of shard.bundles) {
+              const item = perBundle.get(bundle.finding.finding);
+              writeCacheEntry(ws, 'judgments', bundle.cacheKey, {
+                cacheKey: bundle.cacheKey,
+                matches: item.matches.map(({ known, verdict, reason }) => ({ known, verdict, reason })),
+                reargued: item.reargued.map(({ protected: protectedId, verdict, reason }) => ({
+                  protected: protectedId,
+                  verdict,
+                  reason,
+                })),
+                adjudications: item.adjudications.map(({ rating, reason }) => ({ rating, reason })),
+              });
+            }
+            allMatches.push(...validated.matches);
+            allReargued.push(...validated.reargued);
+            allAdjudications.push(...validated.adjudications);
+            logStderr(
+              `[judge shard ${shard.index}/${shards.length}] ${shard.bundles.length} findings (${execution.seconds}s, ${execution.tokens} tok, $${execution.costUsd.toFixed(4)})`,
+            );
+            return;
+          } catch (error) {
+            lastError = error instanceof Error ? error.message : String(error);
+            if (attempt === 2) {
+              fail(`judge shard ${shard.index} returned invalid JSON after retry: ${lastError}`);
+            }
+            retries += 1;
+            logStderr(`[judge shard ${shard.index}] malformed response, retrying once: ${lastError}`);
+          }
+        }
+      },
+      { signal: judgeController.signal },
+    );
+
+    const sortByKeys = (items, keysFn) =>
+      items.slice().sort((left, right) => {
+        const a = keysFn(left);
+        const b = keysFn(right);
+        for (let index = 0; index < a.length; index += 1) {
+          if (a[index] !== b[index]) return a[index] < b[index] ? -1 : 1;
+        }
+        return 0;
+      });
+
+    const mergedJudgments = {
+      matches: sortByKeys(allMatches, (entry) => [entry.finding, entry.known]),
+      ...(allReargued.length > 0
+        ? { reargued: sortByKeys(allReargued, (entry) => [entry.finding, entry.protected]) }
+        : {}),
+      adjudications: sortByKeys(allAdjudications, (entry) => [entry.finding]),
+    };
+
+    fs.writeFileSync(path.join(ws, 'judgments.json'), `${JSON.stringify(mergedJudgments, null, 2)}\n`);
+
+    const judgeMeta = {
+      model,
+      family: modelFamily(model),
+      effort,
+      servedModels: [...allServedModels].sort((left, right) => left.localeCompare(right)),
+      servedEfforts: [...allServedEfforts].sort((left, right) => left.localeCompare(right)),
+      reviewerModels,
+      shards: shards.length,
+      totalBundles: bundles.length,
+      cachedBundles,
+      freshBundles: uncached.length,
+      retries,
+      tokens: totalTokens,
+      seconds: Number(totalSeconds.toFixed(1)),
+      costUsd: Number(totalCostUsd.toFixed(6)),
+      completedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(path.join(ws, 'judge-meta.json'), `${JSON.stringify(judgeMeta, null, 2)}\n`);
+
+    const manifest = readManifest(ws);
+    const reportConfigs =
+      configs ?? (Array.isArray(manifest?.configs) ? manifest.configs.map((item) => item.name) : undefined);
+    const reportReference = reference ?? reportConfigs?.[0];
+
     reportCommand(ws, {
       keys: keys ?? undefined,
       configs: reportConfigs,
       reference: reportReference,
-      out: outReport,
     });
-  }
+    if (outReport && path.resolve(outReport) !== path.resolve(path.join(ws, 'report.md'))) {
+      reportCommand(ws, {
+        keys: keys ?? undefined,
+        configs: reportConfigs,
+        reference: reportReference,
+        out: outReport,
+      });
+    }
 
-  return judgeMeta;
+    return judgeMeta;
+  } catch (error) {
+    const safeMessage = redactSensitiveText(error instanceof Error ? error.message : String(error), redactPaths);
+    if (error instanceof Error && error.message !== safeMessage) {
+      fail(safeMessage);
+    }
+    throw error;
+  } finally {
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
+  }
 }
 
 function invokedDirectly() {

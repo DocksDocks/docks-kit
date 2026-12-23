@@ -1,5 +1,15 @@
 import { spawn } from 'node:child_process';
 
+function isProcessGroupAlive(pid) {
+  if (process.platform === 'win32' || typeof pid !== 'number' || pid <= 0) return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== 'ESRCH';
+  }
+}
+
 function signalProcessGroup(child, signal) {
   if (process.platform !== 'win32' && typeof child.pid === 'number' && child.pid > 0) {
     try {
@@ -61,8 +71,11 @@ export function spawnProcessGroup(command, args = [], options = {}) {
   let timedOut = false;
   let aborted = false;
   let terminating = false;
+  let killSent = false;
   let timeoutTimer;
   let graceTimer;
+  let pollTimer;
+  let finishClose;
 
   const clearTimers = () => {
     if (timeoutTimer !== undefined) {
@@ -73,6 +86,10 @@ export function spawnProcessGroup(command, args = [], options = {}) {
       clearTimeout(graceTimer);
       graceTimer = undefined;
     }
+    if (pollTimer !== undefined) {
+      clearInterval(pollTimer);
+      pollTimer = undefined;
+    }
   };
 
   const terminate = () => {
@@ -82,7 +99,11 @@ export function spawnProcessGroup(command, args = [], options = {}) {
     const graceMs = options.terminationGraceMs ?? 2000;
     graceTimer = setTimeout(() => {
       graceTimer = undefined;
-      signalProcessGroup(child, 'SIGKILL');
+      killSent = true;
+      if (isProcessGroupAlive(child.pid) || process.platform === 'win32') {
+        signalProcessGroup(child, 'SIGKILL');
+      }
+      if (finishClose) finishClose();
     }, graceMs);
     if (typeof graceTimer.unref === 'function') graceTimer.unref();
   };
@@ -107,27 +128,95 @@ export function spawnProcessGroup(command, args = [], options = {}) {
   }
 
   return new Promise((resolve, reject) => {
-    const cleanup = () => {
-      clearTimers();
+    let settled = false;
+    const detachAbort = () => {
       options.signal?.removeEventListener('abort', onAbort);
+    };
+    const clearTimeoutOnly = () => {
+      if (timeoutTimer !== undefined) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
     };
 
     child.on('error', (error) => {
-      cleanup();
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      detachAbort();
       reject(error);
     });
 
     child.on('close', (code, exitSignal) => {
-      cleanup();
-      resolve({
-        exitCode: code ?? (timedOut || aborted ? 124 : 1),
-        signal: exitSignal ?? null,
-        stdout: readStdout(),
-        stderr: readStderr(),
-        timedOut,
-        aborted,
-        durationMs: Date.now() - started,
-      });
+      clearTimeoutOnly();
+      detachAbort();
+      const finalize = () => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        resolve({
+          exitCode: code ?? (timedOut || aborted ? 124 : 1),
+          signal: exitSignal ?? null,
+          stdout: readStdout(),
+          stderr: readStderr(),
+          timedOut,
+          aborted,
+          durationMs: Date.now() - started,
+        });
+      };
+
+      if (!terminating || process.platform === 'win32' || killSent || !isProcessGroupAlive(child.pid)) {
+        finalize();
+        return;
+      }
+
+      finishClose = finalize;
+      pollTimer = setInterval(() => {
+        if (!isProcessGroupAlive(child.pid)) {
+          finalize();
+        }
+      }, 25);
+      if (typeof pollTimer.unref === 'function') pollTimer.unref();
     });
   });
+}
+
+export async function runPool(items, concurrency, worker, { signal } = {}) {
+  const controller = new AbortController();
+  let firstError = null;
+  const onExternalAbort = () => {
+    if (!firstError) {
+      firstError = signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? 'Aborted'));
+    }
+    controller.abort(firstError);
+  };
+  if (signal) {
+    if (signal.aborted) onExternalAbort();
+    else signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  let cursor = 0;
+  const results = Array.from({ length: items.length });
+  const runnerCount = Math.min(concurrency, items.length);
+  const runners = Array.from({ length: runnerCount }, async () => {
+    while (!controller.signal.aborted && cursor < items.length) {
+      const index = cursor;
+      cursor += 1;
+      try {
+        results[index] = await worker(items[index], index, controller.signal);
+      } catch (error) {
+        if (!firstError) firstError = error;
+        controller.abort(error);
+        return;
+      }
+    }
+  });
+
+  try {
+    await Promise.allSettled(runners);
+  } finally {
+    signal?.removeEventListener('abort', onExternalAbort);
+  }
+  if (firstError) throw firstError;
+  return results;
 }

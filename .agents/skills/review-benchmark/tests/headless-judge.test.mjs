@@ -1,10 +1,30 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test } from 'vitest';
-import { judgeReadScope, parseJudgeArgs, runHeadlessJudge } from '../scripts/judge.mjs';
+import { afterEach, test } from 'vitest';
+import {
+  buildJudgeView,
+  judgeReadScope,
+  parseJudgeArgs,
+  runHeadlessJudge,
+  validateShardJudgment,
+} from '../scripts/judge.mjs';
 import { createManifest, writeManifest } from '../scripts/lib/manifest.mjs';
 import { neutralScratch, put, readJson, VERIFIED_OMP } from './helpers.mjs';
+
+const tempDirs = [];
+function makeTempRoot() {
+  const dir = neutralScratch();
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 const BLOCK_WITH_FINDING = [
   '### Code review round 1',
@@ -39,7 +59,15 @@ function buildJudgableWorkspace(root) {
   put(ws, 'code-1/plan.md', '# Plan 101\n\n## Goal\nReturn 2.\n');
   put(ws, 'code-1/full.diff', 'diff --git a/src/app.mjs b/src/app.mjs\n');
   put(ws, 'code-1/snapshot/src/app.mjs', 'export const value = 1;\n');
+  put(ws, 'code-1/snapshot/fixtures/manifest.json', '{"fixture":true}\n');
+  put(ws, 'code-1/snapshot/.agents/skills/review-benchmark/results.md', '# Historical arm leak\n');
+  put(ws, 'code-1/snapshot/.agents/skills/review-benchmark/cases/dev/secret.json', '{"known":[]}\n');
   put(ws, 'code-1/base-instructions/MANIFEST', 'absent AGENTS.md\n');
+
+  const outsideSecret = path.join(root, 'outside-secret.txt');
+  fs.writeFileSync(outsideSecret, 'TOP SECRET\n');
+  fs.symlinkSync(outsideSecret, path.join(ws, 'code-1/snapshot/escape-link.txt'));
+  fs.symlinkSync('src/app.mjs', path.join(ws, 'code-1/snapshot/internal-link.mjs'));
 
   const configs = [
     { name: 'gpt-6.3-astra-medium', model: 'openai-codex/gpt-6.3-astra', effort: 'medium', tier: null },
@@ -78,28 +106,73 @@ function buildJudgableWorkspace(root) {
   return { ws, casesDir };
 }
 
-function writeMockJudgeOmp(root, { mode = 'valid', logFile, counterFile } = {}) {
-  const script = path.join(root, 'mock-judge-omp.mjs');
+function writeMockJudgeOmp(
+  root,
+  { mode = 'valid', servedFallbackModel = null, logFile, counterFile } = {},
+) {
+  const script = path.join(root, `mock-judge-omp-${Math.random().toString(36).slice(2, 8)}.mjs`);
   const code = `#!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
 
 const args = process.argv.slice(2);
 const mode = ${JSON.stringify(mode)};
+const servedFallbackModel = ${JSON.stringify(servedFallbackModel)};
 const logFile = ${JSON.stringify(logFile ?? null)};
 const counterFile = ${JSON.stringify(counterFile ?? null)};
 const version = ${JSON.stringify(VERIFIED_OMP)};
 
-const getArg = (flag) => {
-  const idx = args.indexOf(flag);
-  return idx >= 0 ? args[idx + 1] : null;
-};
+const VALUE_FLAGS = new Set([
+  '--model', '--thinking', '--tools', '--cwd', '--session-dir', '--mode', '--config',
+  '--approval-mode', '--max-time', '--max-cost', '--service-tier', '--system-prompt',
+  '--append-system-prompt', '--output-schema', '--output-schema-mode', '--warn-cost',
+]);
+const SWITCH_FLAGS = new Set([
+  '-p', '--print', '--no-tools', '--no-extensions', '--no-skills', '--no-rules',
+  '--no-context-files', '--no-lsp', '--no-title', '--no-session', '--auto-approve',
+]);
+const ALLOWED_BUILTIN_TOOLS = new Set(['read', 'grep', 'glob', 'web_search']);
 
-const modelSelector = getArg('--model') ?? 'anthropic/claude-opus-5-6';
-const thinking = getArg('--thinking') ?? 'high';
-const sessionDir = getArg('--session-dir');
-const cwd = getArg('--cwd') ?? process.cwd();
-const prompt = args[args.length - 1] ?? '';
+const parsed = {};
+const positionals = [];
+for (let i = 0; i < args.length; i += 1) {
+  const token = args[i];
+  if (SWITCH_FLAGS.has(token)) {
+    parsed[token] = true;
+    continue;
+  }
+  if (VALUE_FLAGS.has(token)) {
+    const val = args[i + 1];
+    if (val === undefined) {
+      console.error('Missing value for ' + token);
+      process.exit(2);
+    }
+    parsed[token] = val;
+    i += 1;
+    continue;
+  }
+  if (token.startsWith('-')) {
+    console.error('Unknown flag: ' + token);
+    process.exit(2);
+  }
+  positionals.push(token);
+}
+
+if (parsed['--tools']) {
+  for (const tool of parsed['--tools'].split(',').map((t) => t.trim()).filter(Boolean)) {
+    if (!ALLOWED_BUILTIN_TOOLS.has(tool)) {
+      console.error('Built-in tool unavailable in this session: ' + tool + '.');
+      process.exit(2);
+    }
+  }
+}
+
+const modelSelector = parsed['--model'] ?? 'anthropic/claude-opus-5-6';
+const thinking = parsed['--thinking'] ?? 'high';
+const sessionDir = parsed['--session-dir'];
+const cwd = parsed['--cwd'] ?? process.cwd();
+const toolsArg = parsed['--tools'] ?? null;
+const prompt = positionals[positionals.length - 1] ?? '';
 
 let count = 0;
 if (counterFile) {
@@ -108,7 +181,7 @@ if (counterFile) {
   fs.writeFileSync(counterFile, String(count));
 }
 if (logFile) {
-  fs.appendFileSync(logFile, JSON.stringify({ cwd, modelSelector, thinking, count }) + '\\n');
+  fs.appendFileSync(logFile, JSON.stringify({ cwd, modelSelector, thinking, toolsArg, count }) + '\\n');
 }
 
 const shardMatch = /Shard input file: ([^\\n]+)/.exec(prompt);
@@ -159,12 +232,60 @@ if (mode === 'malformed-once' && count === 1) {
 
 const toolCalls =
   mode === 'scope-escape'
-    ? [{ type: 'toolCall', id: 'tc1', name: 'read', arguments: { path: '../findings.json' } }]
-    : [{ type: 'toolCall', id: 'tc1', name: 'read', arguments: { path: 'code-1/snapshot/src/app.mjs' } }];
+    ? [{ type: 'toolCall', id: 'tc1', name: 'read', arguments: { path: '../findings.json:raw' } }]
+    : mode === 'glob-escape'
+      ? [{ type: 'toolCall', id: 'tc1', name: 'glob', arguments: { pattern: '{c,../..}/**', path: '.' } }]
+      : [
+          { type: 'toolCall', id: 'tc1', name: 'read', arguments: { path: 'code-1/snapshot/src/app.mjs:1+5' } },
+          { type: 'toolCall', id: 'tc2', name: 'grep', arguments: { path: 'code-1/snapshot' } },
+        ];
+
+const toolResults =
+  mode === 'scope-escape' || mode === 'glob-escape'
+    ? []
+    : [
+        {
+          type: 'message',
+          timestamp: '2026-12-23T12:10:02.000Z',
+          runtime: { version },
+          message: {
+            role: 'toolResult',
+            toolCallId: 'tc2',
+            isError: false,
+            details: {
+              cwd,
+              files: ['code-1/snapshot/src/app.mjs', 'code-1/snapshot/fixtures/manifest.json'],
+            },
+            content: [{ type: 'text', text: 'matched' }],
+          },
+        },
+      ];
 
 const slash = modelSelector.indexOf('/');
 const provider = modelSelector.slice(0, slash);
 const modelId = modelSelector.slice(slash + 1);
+
+const extraFallbackTurn = servedFallbackModel
+  ? (() => {
+      const fbSlash = servedFallbackModel.indexOf('/');
+      return [
+        {
+          type: 'message',
+          timestamp: '2026-12-23T12:10:02.500Z',
+          runtime: { version },
+          message: {
+            role: 'assistant',
+            provider: servedFallbackModel.slice(0, fbSlash),
+            model: servedFallbackModel.slice(fbSlash + 1),
+            serviceTier: 'default',
+            usage: { input: 100, cacheRead: 0, cacheWrite: 0, output: 20, cost: { total: 0.005 } },
+            content: [{ type: 'text', text: 'intermediate fallback turn' }],
+          },
+        },
+      ];
+    })()
+  : [];
+
 const entries = [
   { type: 'session', version: 1 },
   { type: 'model_change', model: modelSelector, runtime: { version } },
@@ -175,6 +296,7 @@ const entries = [
     runtime: { version },
     message: { role: 'user', content: 'judge' },
   },
+  ...extraFallbackTurn,
   {
     type: 'message',
     timestamp: '2026-12-23T12:10:03.000Z',
@@ -188,12 +310,13 @@ const entries = [
       content: [...toolCalls, { type: 'text', text: replyText }],
     },
   },
+  ...toolResults,
 ];
 if (sessionDir) {
   fs.mkdirSync(sessionDir, { recursive: true });
   fs.writeFileSync(path.join(sessionDir, 'judge.jsonl'), entries.map((item) => JSON.stringify(item)).join('\\n') + '\\n');
 }
-console.log(JSON.stringify({ type: 'message_end', message: entries[4].message }));
+console.log(JSON.stringify({ type: 'message_end', message: entries[entries.length - 1 - toolResults.length].message }));
 process.exit(0);
 `;
   fs.writeFileSync(script, code);
@@ -201,49 +324,148 @@ process.exit(0);
   return script;
 }
 
-test('judge.mjs refuses same-family judge before spawning omp', async () => {
-  const root = neutralScratch();
+test('judge.mjs refuses same-family judge before spawning omp AND rejects same-family fallback on any assistant turn', async () => {
+  const root = makeTempRoot();
   const { ws, casesDir } = buildJudgableWorkspace(root);
   const logFile = path.join(root, 'judge-same-family.log');
   const mockOmp = writeMockJudgeOmp(root, { logFile });
 
-  const options = parseJudgeArgs([
+  const sameFamilyOpts = parseJudgeArgs([
     '--ws',
     ws,
     '--model',
-    'openai/gpt-5',
+    'azure-openai/gpt-5',
     '--effort',
     'high',
     '--cases',
     casesDir,
   ]);
 
-  await assert.rejects(() => runHeadlessJudge(options, { ompBin: mockOmp }), /shares model family "openai"/);
+  await assert.rejects(() => runHeadlessJudge(sameFamilyOpts, { ompBin: mockOmp }), /shares model family "openai"/);
   assert.equal(fs.existsSync(logFile), false, 'judge omp must never be spawned for same-family judge');
+
+  const fallbackCounter = path.join(root, 'fallback.count');
+  const fallbackOmp = writeMockJudgeOmp(root, {
+    servedFallbackModel: 'openai-codex/gpt-6.2-sol',
+    counterFile: fallbackCounter,
+  });
+  const crossFamilyOpts = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+  ]);
+  await assert.rejects(
+    () => runHeadlessJudge(crossFamilyOpts, { ompBin: fallbackOmp }),
+    /shares model family "openai"/,
+  );
+  assert.equal(Number(fs.readFileSync(fallbackCounter, 'utf8').trim()), 1, 'same-family fallback must fail immediately without retry');
+  assert.equal(fs.existsSync(path.join(ws, '.cache', 'judgments')), false, 'same-family fallback must never be cached');
 });
 
-test('judgeReadScope rejects paths outside .judge-view, forbidden files, and disallowed tools', () => {
-  const root = neutralScratch();
+test('judgeReadScope rejects home paths, full omp selector escapes, brace globs, search-result escapes, and disallowed tools while allowing snapshot reads/greps', () => {
+  const root = makeTempRoot();
   const viewDir = path.join(root, '.judge-view');
   put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/manifest.json', '{"ok":true}\n');
   put(root, 'findings.json', '{}');
 
-  const ok = judgeReadScope([{ name: 'read', path: 'code-1/snapshot/src/app.mjs:1-5' }], viewDir);
+  const ok = judgeReadScope(
+    [
+      { name: 'read', path: 'code-1/snapshot/src/app.mjs:raw' },
+      { name: 'read', path: 'code-1/snapshot/src/app.mjs:1+5' },
+      { name: 'read', path: 'code-1/snapshot/src/app.mjs:1-20' },
+      { name: 'read', path: '@code-1/snapshot/src/app.mjs:raw' },
+      {
+        name: 'grep',
+        path: 'code-1/snapshot',
+        resultFiles: ['code-1/snapshot/src/app.mjs', 'code-1/snapshot/fixtures/manifest.json'],
+      },
+    ],
+    viewDir,
+  );
   assert.deepEqual(ok.outside, []);
 
   const bad = judgeReadScope(
     [
-      { name: 'read', path: '../findings.json' },
+      { name: 'read', path: '../findings.json:raw' },
+      { name: 'read', path: '../findings.json:1+5' },
+      { name: 'read', path: '@../findings.json' },
+      { name: 'read', path: '~/secret.txt' },
+      { name: 'glob', path: '{c,../..}/**' },
+      { name: 'glob', path: '.', pattern: '{c,../..}/**' },
+      { name: 'grep', path: 'code-1/snapshot', resultFiles: ['../findings.json'] },
+      { name: 'read', path: 'code-1/snapshot/.agents/skills/review-benchmark/results.md' },
+      { name: 'find', path: 'code-1/snapshot' },
       { name: 'bash', path: null },
       { name: 'read', path: path.join(root, 'outside.txt') },
     ],
     viewDir,
   );
-  assert.equal(bad.outside.length, 3);
+  assert.equal(bad.outside.length, 11);
 });
 
-test('judge.mjs builds blinded .judge-view, retries malformed JSON once, caches judgments, and renders report with cost', async () => {
-  const root = neutralScratch();
+test('validateShardJudgment rejects invalid verdict and rating enum values', () => {
+  const shard = {
+    bundles: [
+      {
+        caseEntry: {
+          known: [{ id: 'D1' }],
+          protected: [{ id: 'U1' }],
+        },
+        finding: { finding: 'F-1' },
+        pairs: [{ finding: 'F-1', known: 'D1' }],
+        protectedPairs: [{ finding: 'F-1', protected: 'U1' }],
+      },
+    ],
+  };
+
+  assert.throws(
+    () =>
+      validateShardJudgment(
+        {
+          matches: [{ finding: 'F-1', known: 'D1', verdict: 'maybe', reason: 'unsure' }],
+          reargued: [{ finding: 'F-1', protected: 'U1', verdict: 'no', reason: 'ok' }],
+          adjudications: [{ finding: 'F-1', rating: 'valid', reason: 'ok' }],
+        },
+        shard,
+      ),
+    /invalid verdict maybe/,
+  );
+
+  assert.throws(
+    () =>
+      validateShardJudgment(
+        {
+          matches: [{ finding: 'F-1', known: 'D1', verdict: 'partial', reason: 'half' }],
+          reargued: [{ finding: 'F-1', protected: 'U1', verdict: 'no', reason: 'ok' }],
+          adjudications: [{ finding: 'F-1', rating: 'valid', reason: 'ok' }],
+        },
+        shard,
+      ),
+    /invalid verdict partial/,
+  );
+
+  assert.throws(
+    () =>
+      validateShardJudgment(
+        {
+          matches: [{ finding: 'F-1', known: 'D1', verdict: 'no', reason: 'diff' }],
+          reargued: [{ finding: 'F-1', protected: 'U1', verdict: 'no', reason: 'ok' }],
+          adjudications: [{ finding: 'F-1', rating: 'plausible', reason: 'invalid enum' }],
+        },
+        shard,
+      ),
+    /invalid rating plausible/,
+  );
+});
+
+test('judge.mjs builds symlink-free blinded .judge-view without results.md/cases, retries malformed JSON, records servedModels, and invalidates cache on snapshot edit', async () => {
+  const root = makeTempRoot();
   const { ws, casesDir } = buildJudgableWorkspace(root);
   const logFile = path.join(root, 'judge.log');
   const counterFile = path.join(root, 'judge.count');
@@ -267,10 +489,19 @@ test('judge.mjs builds blinded .judge-view, retries malformed JSON once, caches 
 
   const meta = await runHeadlessJudge(options, { ompBin: mockOmp });
   assert.equal(meta.family, 'anthropic');
+  assert.deepEqual(meta.servedModels, ['anthropic/claude-opus-5-6']);
+  assert.deepEqual(meta.servedEfforts, ['high']);
   assert.equal(meta.retries, 1);
   assert.equal(meta.cachedBundles, 0);
   assert.equal(meta.freshBundles, 4);
   assert.ok(meta.costUsd > 0);
+
+  const logs = fs
+    .readFileSync(logFile, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.equal(logs[0].toolsArg, 'read,grep,glob', 'judge must pass read,grep,glob without find');
 
   const viewDir = path.join(ws, '.judge-view');
   const viewEntries = fs.readdirSync(viewDir, { recursive: true, encoding: 'utf8' });
@@ -278,10 +509,16 @@ test('judge.mjs builds blinded .judge-view, retries malformed JSON once, caches 
     assert.equal(entry.includes('findings.json'), false, `leaked findings.json: ${entry}`);
     assert.equal(entry.includes('meta.json'), false, `leaked meta.json: ${entry}`);
     assert.equal(entry.includes('report.md'), false, `leaked report.md: ${entry}`);
-    assert.equal(entry.includes('manifest.json'), false, `leaked manifest.json: ${entry}`);
+    assert.equal(entry.includes('case.json'), false, `leaked case.json: ${entry}`);
+    assert.equal(entry.includes('results.md'), false, `leaked historical results.md: ${entry}`);
+    assert.equal(entry.includes('review-benchmark/cases'), false, `leaked benchmark cases/: ${entry}`);
     assert.equal(entry.includes('C1-'), false, `leaked arm folder: ${entry}`);
+    assert.equal(entry.includes('escape-link.txt'), false, `escaping symlink must be stripped: ${entry}`);
+    const full = path.join(viewDir, entry);
+    assert.equal(fs.lstatSync(full).isSymbolicLink(), false, `.judge-view must not contain symlinks: ${entry}`);
   }
   assert.equal(fs.existsSync(path.join(viewDir, 'code-1', 'snapshot', 'src', 'app.mjs')), true);
+  assert.equal(fs.existsSync(path.join(viewDir, 'code-1', 'snapshot', 'internal-link.mjs')), true);
   assert.equal(fs.existsSync(path.join(viewDir, 'code-1', 'plan.md')), true);
 
   const judgments = readJson(path.join(ws, 'judgments.json'));
@@ -291,6 +528,7 @@ test('judge.mjs builds blinded .judge-view, retries malformed JSON once, caches 
 
   const judgeMeta = readJson(path.join(ws, 'judge-meta.json'));
   assert.equal(judgeMeta.model, 'anthropic/claude-opus-5-6');
+  assert.deepEqual(judgeMeta.servedModels, ['anthropic/claude-opus-5-6']);
   assert.ok(judgeMeta.tokens > 0);
 
   const report = fs.readFileSync(path.join(ws, 'report.md'), 'utf8');
@@ -305,14 +543,18 @@ test('judge.mjs builds blinded .judge-view, retries malformed JSON once, caches 
   assert.equal(cachedMeta.freshBundles, 0);
   assert.equal(Number(fs.readFileSync(counterFile, 'utf8').trim()), callsBeforeSecond);
 
+  put(ws, 'code-1/snapshot/src/app.mjs', 'export const value = 999;\n');
+  const afterSnapshotEdit = await runHeadlessJudge(options, { ompBin: mockOmp });
+  assert.equal(afterSnapshotEdit.cachedBundles, 0, 'snapshot edit must invalidate judgment cache');
+  assert.equal(afterSnapshotEdit.freshBundles, 4);
+
   const uncachedMeta = await runHeadlessJudge({ ...options, noCache: true }, { ompBin: mockOmp });
   assert.equal(uncachedMeta.cachedBundles, 0);
   assert.equal(uncachedMeta.freshBundles, 4);
-  assert.ok(Number(fs.readFileSync(counterFile, 'utf8').trim()) > callsBeforeSecond);
 });
 
-test('judge.mjs fails immediately when judge reads outside .judge-view', async () => {
-  const root = neutralScratch();
+test('judge.mjs fails immediately when judge escapes .judge-view via selector or brace glob', async () => {
+  const root = makeTempRoot();
   const { ws, casesDir } = buildJudgableWorkspace(root);
   const counterFile = path.join(root, 'escape.count');
   const escapeOmp = writeMockJudgeOmp(root, { mode: 'scope-escape', counterFile });
@@ -330,4 +572,12 @@ test('judge.mjs fails immediately when judge reads outside .judge-view', async (
 
   await assert.rejects(() => runHeadlessJudge(options, { ompBin: escapeOmp }), /violated read scope/);
   assert.equal(Number(fs.readFileSync(counterFile, 'utf8').trim()), 1, 'read-scope violation must not retry');
+
+  const globCounter = path.join(root, 'glob-escape.count');
+  const globEscapeOmp = writeMockJudgeOmp(root, { mode: 'glob-escape', counterFile: globCounter });
+  await assert.rejects(() => runHeadlessJudge(options, { ompBin: globEscapeOmp }), /violated read scope/);
+  assert.equal(Number(fs.readFileSync(globCounter, 'utf8').trim()), 1);
+
+  const viewDir = buildJudgeView(ws, ['code-1']);
+  assert.equal(fs.existsSync(path.join(viewDir, 'code-1/snapshot/escape-link.txt')), false);
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test } from 'vitest';
+import { afterEach, test } from 'vitest';
 import {
   DEV_SMOKE_16,
   DEV_SMOKE_CODE_8,
@@ -12,18 +12,24 @@ import {
 import { modelFamily, parseConfigSelectors, sameModelFamily } from '../scripts/lib/selectors.mjs';
 import { deepEquals, parseYaml, stringifyYaml } from '../scripts/lib/yaml.mjs';
 import * as score from '../scripts/score.mjs';
-import {
-  CONFIGS,
-  MODEL,
-  put,
-  scratch,
-  scoreCli,
-  SKILL_DIR,
-  VERIFIED_OMP,
-} from './helpers.mjs';
+import { CONFIGS, MODEL, put, scratch, scoreCli, SKILL_DIR, VERIFIED_OMP } from './helpers.mjs';
 
 const CASES_DIR = path.join(SKILL_DIR, 'cases');
 const EMPTY_PASS_BLOCK = '### Code review round 1\n\nCode-review: pass\n\n## Standards\n\nNone.\n\n## Spec\n\nNone.\n';
+
+const tempDirs = [];
+function makeTempRoot() {
+  const dir = scratch();
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('dev-smoke-16 resolves 16 valid dev cases with 0 held-out and 0 duplicate plans per reviewer', () => {
   const all = resolvePreset('dev-smoke-16', CASES_DIR);
@@ -56,14 +62,47 @@ test('resolveCaseSelection rejects invalid combinations and unknown presets', ()
   assert.throws(() => resolvePreset('no-such-preset', CASES_DIR), /unknown preset/);
 });
 
-test('selectors parse model configs and enforce cross-family extraction', () => {
-  assert.equal(modelFamily('openai-codex/gpt-6.3-astra'), 'openai');
-  assert.equal(modelFamily('openai/gpt-5'), 'openai');
-  assert.equal(modelFamily('anthropic/claude-opus-5-6'), 'anthropic');
-  assert.equal(modelFamily('google/gemini-3-pro'), 'google');
-  assert.equal(modelFamily('google-gemini-cli/gemini-3-pro'), 'google');
-  assert.equal(modelFamily('antigravity/gemini-4-neon'), 'google');
-  assert.equal(sameModelFamily('openai-codex/gpt-6.3-astra', 'openai/gpt-5'), true);
+test('selectors parse model configs and accurately classify routed provider selectors', () => {
+  for (const selector of [
+    'anthropic/claude-opus-5-6',
+    'amazon-bedrock/us.anthropic.claude-opus-4-6-v1',
+    'google-vertex/claude-opus-5-6',
+    'google-antigravity/claude-opus-5-6',
+    'cursor/claude-4.5-sonnet',
+    'kilo/anthropic/claude-opus-5-6',
+    'openrouter/anthropic/claude-opus-5-6',
+  ]) {
+    assert.equal(modelFamily(selector), 'anthropic', `${selector} must classify as anthropic`);
+  }
+
+  for (const selector of [
+    'openai-codex/gpt-6.3-astra',
+    'openai/gpt-5',
+    'azure-openai/my-deployment',
+    'azure-openai-responses/gpt-5',
+    'vercel-ai-gateway/openai/gpt-5',
+    'cursor/gpt-5',
+    'openrouter/o1-preview',
+    'openrouter/o3-mini',
+    'custom/o4-mini',
+    'custom/codex-latest',
+  ]) {
+    assert.equal(modelFamily(selector), 'openai', `${selector} must classify as openai`);
+  }
+
+  for (const selector of [
+    'google/gemini-3-pro',
+    'google-gemini-cli/gemini-3-pro',
+    'google-vertex/gemini-2.5-pro',
+    'openrouter/google/gemini-2.5-pro',
+    'antigravity/gemini-4-neon',
+  ]) {
+    assert.equal(modelFamily(selector), 'google', `${selector} must classify as google`);
+  }
+
+  assert.equal(sameModelFamily('openai-codex/gpt-6.3-astra', 'azure-openai/my-deployment'), true);
+  assert.equal(sameModelFamily('anthropic/claude-opus-5-6', 'google-vertex/claude-opus-5-6'), true);
+  assert.equal(sameModelFamily('google-vertex/claude-opus-5-6', 'google-vertex/gemini-2.5-pro'), false);
   assert.equal(sameModelFamily('openai-codex/gpt-6.3-astra', 'anthropic/claude-opus-5-6'), false);
   assert.equal(sameModelFamily('google-gemini-cli/gemini-3-pro', 'antigravity/gemini-4-neon'), true);
 
@@ -148,7 +187,7 @@ test('transcriptFacts extracts costUsd when present and omits it when absent', (
 });
 
 test('score.mjs report surfaces Cost USD total and honors --out', () => {
-  const root = scratch();
+  const root = makeTempRoot();
   const ws = path.join(root, 'ws');
   const casesDir = path.join(root, 'cases');
   const customOut = path.join(root, 'reports', 'custom-report.md');

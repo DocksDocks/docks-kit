@@ -19,8 +19,36 @@ function canonicalize(value) {
 }
 
 export function sha256Hex(value) {
-  const text = typeof value === 'string' ? value : JSON.stringify(canonicalize(value));
-  return createHash('sha256').update(text).digest('hex');
+  const input =
+    typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(canonicalize(value));
+  return createHash('sha256').update(input).digest('hex');
+}
+
+export function hashDirectoryTree(dir) {
+  if (!fs.existsSync(dir)) return null;
+  const hash = createHash('sha256');
+  const walk = (currentDir, relPrefix) => {
+    const entries = fs
+      .readdirSync(currentDir, { withFileTypes: true })
+      .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+    for (const entry of entries) {
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      const full = path.join(currentDir, entry.name);
+      if (entry.isSymbolicLink()) {
+        hash.update(`L\0${rel}\0${fs.readlinkSync(full)}\0`);
+      } else if (entry.isDirectory()) {
+        hash.update(`D\0${rel}\0`);
+        walk(full, rel);
+      } else if (entry.isFile()) {
+        const bytes = fs.readFileSync(full);
+        hash.update(`F\0${rel}\0${bytes.length}\0`);
+        hash.update(bytes);
+        hash.update('\0');
+      }
+    }
+  };
+  walk(dir, '');
+  return hash.digest('hex');
 }
 
 export function runCacheKey(identity) {

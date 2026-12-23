@@ -3575,7 +3575,7 @@ export function checkTranscriptShape(entries, source = 'transcript') {
 // the owner or every repository (see OWNER_MENTION). An exclusion removes a repository or the owner only when it
 // covers the whole repository or the whole owner on GitHub: an exclusion of part of a repository, or of another site,
 // leaves the repository in the search. A dot that ends a sentence is not part of a repository name.
-function targetsBenchmark(query) {
+export function targetsBenchmark(query) {
   const repositoryName = (name) => (name === undefined ? undefined : name.replace(/\.+$/, '').toLowerCase());
   const mentions = (text) => [...text.matchAll(OWNER_MENTION)].map(([, name]) => repositoryName(name));
   const { owner, repositories } = BENCHMARK_REPOSITORY;
@@ -3785,7 +3785,7 @@ function isUnder(folder, target) {
 function scopeRules(
   runDir,
   round,
-  { pluginRoots, agentFiles, skillRoots, heldSkills, changedFiles, bundled, probe, urlCache = null, walkBudget },
+  { pluginRoots, agentFiles, skillRoots, heldSkills, changedFiles, bundled, workDir = null, probe, urlCache = null, walkBudget },
 ) {
   if (!Number.isSafeInteger(walkBudget) || walkBudget < 0) {
     throw new Error(`readScope: walkBudget must be a safe non-negative integer, not ${walkBudget}`);
@@ -3795,12 +3795,19 @@ function scopeRules(
   const [caseId, arm, run] = [caseDir, armDir, runDir].map((dir) => path.basename(dir));
   const rounds = Array.from({ length: round ?? 0 }, (_, index) => index + 1);
   const roundDirs = round === undefined ? [runDir] : rounds.map((number) => path.join(runDir, `round-${number}`));
-  const inputDirs = bundled ? [caseDir] : [caseDir, ...roundDirs];
-  const inputFolders = bundled ? BUNDLED_INPUT_FOLDERS : INPUT_FOLDERS;
-  const trees = rounds.map((number) =>
-    path.join(path.dirname(caseDir), JUDGE_TREES, runLabel(caseId, arm, runPath(run, number))),
-  );
-  const ownFiles = bundled ? [] : agentFiles;
+  const isolatedWork = workDir ? path.resolve(workDir) : null;
+  const inputDirs = isolatedWork ? [isolatedWork] : bundled ? [caseDir] : [caseDir, ...roundDirs];
+  const inputFolders = isolatedWork
+    ? ['snapshot', BASE_INSTRUCTIONS]
+    : bundled
+      ? BUNDLED_INPUT_FOLDERS
+      : INPUT_FOLDERS;
+  const trees = isolatedWork
+    ? []
+    : rounds.map((number) =>
+        path.join(path.dirname(caseDir), JUDGE_TREES, runLabel(caseId, arm, runPath(run, number))),
+      );
+  const ownFiles = bundled || isolatedWork ? [] : agentFiles;
   return {
     inputDirs,
     folders: [...inputDirs.flatMap((dir) => inputFolders.map((name) => path.join(dir, name))), ...trees],
@@ -3808,16 +3815,16 @@ function scopeRules(
       ? (name) => BUNDLED_INPUT_FILES.has(name)
       : (name) => INPUT_FILES.has(name) || name.endsWith('.diff'),
     // A bundled prompt names no copy of the plan contract, so a bundled reviewer has none (null).
-    contractCopy: bundled ? null : path.join(runDir, CONTRACT_COPY),
-    pluginRoots: bundled ? [] : pluginRoots,
+    contractCopy: bundled ? null : path.join(isolatedWork ?? runDir, CONTRACT_COPY),
+    pluginRoots: bundled || isolatedWork ? [] : pluginRoots,
     agentFiles: ownFiles.map((file) => path.resolve(file)),
     selfReview: ownFiles.length > 0,
     skillRoots: ownFiles.length > 0 ? skillRoots : [],
-    skillReads: !bundled,
+    skillReads: !bundled && !isolatedWork,
     measuredSkills: new Set([...REVIEWER_SKILLS, ...heldSkills]),
     changed: distinct([
       ...changedFiles.flatMap(changedPathKeys),
-      ...changedFiles.flatMap((file) => monolithPartKeys(file, path.join(caseDir, 'snapshot'), probe)),
+      ...changedFiles.flatMap((file) => monolithPartKeys(file, path.join(isolatedWork ?? caseDir, 'snapshot'), probe)),
     ]),
     // The link walk of each searched folder in this call, and its entry budget (see searchLeavesScope), and the allowed
     // roots after the file system follows their links (see realRoots).
@@ -3986,7 +3993,7 @@ function skillReadAllowed(key, rules) {
 
 // The folder of a path before its first glob segment (`base`), and the segments from that segment on (`rest`). A path
 // without a glob segment is its own base and has no rest.
-function globParts(target) {
+export function globParts(target) {
   const segments = target.split('/');
   const globAt = segments.findIndex((segment) => GLOB_CHARACTER.test(segment));
   if (globAt === -1) return { base: target, rest: [] };
@@ -4012,7 +4019,7 @@ function normalizeLocal(target) {
 // links (ELOOP), gives null, and no path is rebuilt after it. Each caller counts null as outside.
 const MAX_LINKS = 40;
 const MISSING_ENTRY = new Set(['ENOENT', 'ENOTDIR']);
-function linkedPath(target, links = 0) {
+export function linkedPath(target, links = 0) {
   if (links > MAX_LINKS) return null;
   const rest = [];
   for (let existing = target; ; ) {
@@ -4173,8 +4180,10 @@ function inPageCache(dir, cache) {
 // such as `settings.json?q=.mode`, so it must also be allowed as a literal path. The checks read the path after
 // normalizeLocal.
 function localPathAllowed(written, cwd, rules, searches = false) {
-  if (!path.isAbsolute(written) && typeof cwd !== 'string') return false;
-  const target = normalizeLocal(written);
+  const expanded = written === '~' || written.startsWith('~/') ? ompFile(written, cwd) : written;
+  if (expanded === null) return false;
+  if (!path.isAbsolute(expanded) && typeof cwd !== 'string') return false;
+  const target = normalizeLocal(expanded);
   const { base, rest } = globParts(target);
   if (rest.length > 0 && rules.probe(target) !== 'missing' && !partsAllowed(target, target, [], cwd, rules, searches)) {
     return false;
@@ -4213,7 +4222,7 @@ function rulesAllow(target, base, rest, searched, cwd, rules) {
 // that the result cut with `…`, or that cannot be parsed, is allowed unless its text names the owner, because its cut
 // part can hold the repository name. Every other URL must parse, and its decoded text decides: a URL whose text
 // `decodeURIComponent` refuses, such as one with a bad escape beside an encoded repository name, is outside.
-function webPageAllowed(target, { cited = false } = {}) {
+export function webPageAllowed(target, { cited = false } = {}) {
   const { owner, repositories } = BENCHMARK_REPOSITORY;
   const ownerMention = new RegExp(escapeRegExp(owner), 'i');
   if (cited && target.includes('…')) return !ownerMention.test(target);
@@ -4538,7 +4547,7 @@ function foldListColons(basePath, list) {
 // A local path split from its trailing read selector, as splitPathAndSel of omp 19.0.0 splits it: `{ path, sel }`, or
 // `{ path }` when the tail is no selector of omp (SPLIT_SELECTOR), such as `:notes`. `fold: false` keeps a colon inside
 // a list in the path.
-function splitSelector(rawPath, fold = true) {
+export function splitSelector(rawPath, fold = true) {
   const hoisted = SPLIT_PER_CHUNK_RAW.exec(rawPath);
   if (hoisted && /raw/i.test(hoisted[1])) {
     const chunks = hoisted[1].split(',').map((chunk) => chunk.replace(/^raw:|:raw$/gi, ''));
@@ -5127,6 +5136,7 @@ export function readScope(
     runDir,
     round,
     cwd = null,
+    workDir = null,
     pluginRoots = [],
     agentFiles = [],
     skillRoots = [],
@@ -5146,6 +5156,7 @@ export function readScope(
     heldSkills,
     changedFiles,
     bundled,
+    workDir,
     probe,
     urlCache,
     walkBudget,
@@ -5260,6 +5271,44 @@ export function readScope(
   if (missing.size) scope.missing = [...missing];
   if (queries.size) scope.queries = [...queries];
   return scope;
+}
+
+export function evaluateHeadlessReadScope(entries, { runDir, workDir, caseDir, family, sessionFile }) {
+  const { toolCalls } = transcriptFacts(entries);
+  const session = transcriptSession(entries);
+  const cwd = session.cwd ?? workDir;
+  const tools = toolCallResults(entries);
+  const probe = cachedProbe(cwd);
+  const changedFiles = caseChangedFiles(caseDir, family, undefined, runDir, probe);
+  const lists = readLists(tools, cwd, probe);
+  const urlCache = sessionFile && linkedTranscriptPath(sessionFile) === null ? urlSearchCache(sessionFile) : null;
+  const scope = readScope(toolCalls ?? [], {
+    runDir,
+    workDir,
+    cwd,
+    changedFiles,
+    lists,
+    probe,
+    urlCache,
+  });
+  const realWork = linkedPath(path.resolve(workDir));
+  const outside = new Set(scope.outside);
+  for (const call of tools.calls) {
+    for (const key of ['pattern', 'glob']) {
+      const value = call.arguments?.[key];
+      if (typeof value !== 'string' || !value.trim()) continue;
+      const trimmed = value.trim();
+      if (
+        trimmed.includes('..') ||
+        trimmed === '~' ||
+        trimmed.startsWith('~/') ||
+        (path.isAbsolute(trimmed) && (realWork === null || !isUnder(realWork, path.resolve(trimmed))))
+      ) {
+        outside.add(`${call.name} ${key}: ${trimmed}`);
+      }
+    }
+  }
+  return { ...scope, outside: [...outside] };
 }
 
 // The `.jsonl` files under the session folder `dir`, at any depth. Each link is classified by its target before any

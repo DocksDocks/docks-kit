@@ -1,11 +1,12 @@
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { readCacheEntry, runCacheKey, sha256Hex, writeCacheEntry } from './lib/cache.mjs';
-import { createManifest, updateManifest, writeManifest } from './lib/manifest.mjs';
+import { hashDirectoryTree, readCacheEntry, runCacheKey, sha256Hex, writeCacheEntry } from './lib/cache.mjs';
+import { createManifest, redactSensitiveText, updateManifest, writeManifest } from './lib/manifest.mjs';
 import { resolveCaseSelection } from './lib/presets.mjs';
-import { spawnProcessGroup } from './lib/process.mjs';
+import { runPool, spawnProcessGroup } from './lib/process.mjs';
 import { hasProvider, modelFamily, parseConfigSelectors, sameModelFamily } from './lib/selectors.mjs';
 import { stringifyYaml } from './lib/yaml.mjs';
 import {
@@ -13,8 +14,6 @@ import {
   EFFORT_LEVELS,
   OMP_COMMAND,
   OMP_VERSION_OUTPUT,
-  PATH_LIST_TOOLS,
-  READ_TOOL,
   ompPins,
   tierFamily,
   verifiedPinAdvice,
@@ -27,7 +26,16 @@ import {
   checkModelEfforts,
   prepareStandaloneCaseWorkspace,
 } from './prepare.mjs';
-import { parseTranscript, reportCommand, transcriptEntries, transcriptFacts } from './score.mjs';
+import {
+  caseFamily,
+  evaluateHeadlessReadScope,
+  findingsCommand,
+  linkedPath,
+  parseTranscript,
+  reportCommand,
+  transcriptEntries,
+  transcriptFacts,
+} from './score.mjs';
 
 const SCRIPT_DIR = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
 const SKILL_DIR = path.dirname(SCRIPT_DIR);
@@ -35,7 +43,9 @@ const REPO_ROOT = path.resolve(SKILL_DIR, '../../..');
 const DEFAULT_CASES_DIR = path.join(SKILL_DIR, 'cases');
 const PLUGIN_ROOT = path.join(REPO_ROOT, 'SoT/.omp/plugin');
 
-const REVIEWER_TOOLS = 'read,grep,glob,find';
+const CODE_REVIEWER_TOOLS = 'read,grep,glob';
+const PLAN_REVIEWER_TOOLS = 'read,grep,glob,web_search';
+const CODE_LENS_REFS = ['correctness.md', 'spec-and-tests.md', 'text-and-safety.md'];
 const DEFAULT_RUNS = 1;
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_TIMEOUT_SECONDS = 300;
@@ -60,9 +70,23 @@ function resolveOmpBin(override) {
   return override ?? process.env.OMP_BENCH_OMP_BIN ?? OMP_COMMAND;
 }
 
+function reviewerToolsForKind(kind) {
+  return kind.startsWith('plan') ? PLAN_REVIEWER_TOOLS : CODE_REVIEWER_TOOLS;
+}
+
 function isInsideDir(candidate, parent) {
   const rel = path.relative(path.resolve(parent), path.resolve(candidate));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isInsideDirReal(candidate, parent) {
+  const resolvedCandidate = path.resolve(candidate);
+  const resolvedParent = path.resolve(parent);
+  if (isInsideDir(resolvedCandidate, resolvedParent)) return true;
+  const realCandidate = linkedPath(resolvedCandidate);
+  const realParent = linkedPath(resolvedParent);
+  if (realCandidate === null || realParent === null) return false;
+  return isInsideDir(realCandidate, realParent);
 }
 
 function parsePositiveInt(value, flag, max = Infinity) {
@@ -167,6 +191,7 @@ export function parseRunArgs(argv) {
     timeoutSeconds,
     maxCostUsd,
     baselineRef: options['--baseline-ref'] ?? null,
+    keysRaw: options['--keys'] ?? null,
     keys: options['--keys'] ? path.resolve(options['--keys']) : null,
     skipProbe: options['--skip-probe'] === true,
     noCache: options['--no-cache'] === true,
@@ -204,6 +229,18 @@ function resolveGitValue(repoRoot, args, fallback = null) {
   if (result.status !== 0) return fallback;
   const text = (result.stdout || '').trim();
   return text || fallback;
+}
+
+function checkWorkspaceOutPath(ws, repoRoot) {
+  const gitCommonDir = resolveGitValue(repoRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const gitDir = resolveGitValue(repoRoot, ['rev-parse', '--path-format=absolute', '--git-dir']);
+  const allowedGitReviewDirs = [gitCommonDir, gitDir]
+    .filter(Boolean)
+    .map((dir) => path.join(path.resolve(dir), 'docks-review'));
+  const inAllowedGitReviewDir = allowedGitReviewDirs.some((dir) => isInsideDirReal(ws, dir));
+  if (isInsideDirReal(ws, repoRoot) && !inAllowedGitReviewDir) {
+    fail(`--out ${ws} must be outside the repository checkout ${repoRoot} (or under <git-common-dir>/docks-review/)`);
+  }
 }
 
 function ensureTierConfigFile(ws, config) {
@@ -246,11 +283,9 @@ function extractTextFromContent(content) {
 
 function parseJsonStreamOutput(stdout) {
   let finalText = '';
-  const messages = [];
   let tokens = 0;
   let costUsd = 0;
   let hasCost = false;
-  let thinkingLevel = null;
   for (const line of stdout.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -260,19 +295,10 @@ function parseJsonStreamOutput(stdout) {
     } catch {
       continue;
     }
-    if (event.type === 'thinking_level_change' && typeof event.thinkingLevel === 'string') {
-      thinkingLevel = event.thinkingLevel;
-      continue;
-    }
     const message = event.type === 'message_end' ? event.message : event.type === 'message' ? event.message : null;
     if (!message || message.role !== 'assistant') continue;
     const text = extractTextFromContent(message.content).trim();
     if (text) finalText = text;
-    const provider = typeof message.provider === 'string' ? message.provider : '';
-    const model = typeof message.model === 'string' ? (provider ? `${provider}/${message.model}` : message.model) : null;
-    const servedTier = message.serviceTier ?? null;
-    const effort = message.thinkingLevel ?? thinkingLevel;
-    messages.push({ model, effort, servedTier });
     if (message.usage && typeof message.usage === 'object') {
       for (const key of ['input', 'cacheRead', 'cacheWrite', 'output']) {
         if (typeof message.usage[key] === 'number' && Number.isFinite(message.usage[key])) {
@@ -286,7 +312,7 @@ function parseJsonStreamOutput(stdout) {
       }
     }
   }
-  return { finalText, messages, tokens, costUsd: hasCost ? Number(costUsd.toFixed(6)) : null };
+  return { finalText, tokens, costUsd: hasCost ? Number(costUsd.toFixed(6)) : null };
 }
 
 function unwrapFencedMarkdown(text) {
@@ -295,53 +321,110 @@ function unwrapFencedMarkdown(text) {
   return match ? match[1].trim() : trimmed;
 }
 
-function checkHeadlessReadScope(toolCalls, caseDir) {
-  const realRoot = fs.existsSync(caseDir) ? fs.realpathSync(caseDir) : path.resolve(caseDir);
-  const outside = [];
-  const missing = [];
-  for (const call of toolCalls ?? []) {
-    if (typeof call?.path !== 'string' || !call.path.trim()) continue;
-    const rawPaths = PATH_LIST_TOOLS.has(call.name)
-      ? call.path
-          .split(';')
-          .map((item) => item.trim())
-          .filter((item) => item && !item.startsWith('!'))
-      : [call.path.trim()];
-    for (const rawTarget of rawPaths) {
-      if (/^(?:artifact|local):\/\//i.test(rawTarget)) continue;
-      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawTarget)) {
-        outside.push(`${call.name}: ${rawTarget}`);
+function copyContainedTree(srcDir, destDir, srcRootReal = fs.realpathSync(srcDir), visitedDirs = new Set()) {
+  const currentReal = fs.realpathSync(srcDir);
+  if (visitedDirs.has(currentReal)) return;
+  visitedDirs.add(currentReal);
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isSymbolicLink()) {
+      let targetReal;
+      try {
+        targetReal = fs.realpathSync(srcPath);
+      } catch {
         continue;
       }
-      const cleaned = call.name === READ_TOOL ? rawTarget.replace(/(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$/, '') : rawTarget;
-      const resolved = path.isAbsolute(cleaned) ? path.resolve(cleaned) : path.resolve(realRoot, cleaned);
-      const lexicalRel = path.relative(realRoot, resolved);
-      if (lexicalRel.startsWith('..') || path.isAbsolute(lexicalRel)) {
-        if (call.error && !fs.existsSync(resolved)) missing.push(rawTarget);
-        else outside.push(`${call.name}: ${rawTarget}`);
-        continue;
+      if (!isInsideDir(targetReal, srcRootReal)) continue;
+      const stat = fs.statSync(targetReal);
+      if (stat.isDirectory()) {
+        copyContainedTree(targetReal, destPath, srcRootReal, visitedDirs);
+      } else if (stat.isFile()) {
+        fs.copyFileSync(targetReal, destPath, fs.constants.COPYFILE_FICLONE);
+        fs.chmodSync(destPath, stat.mode & 0o777);
       }
-      if (fs.existsSync(resolved)) {
-        const realRel = path.relative(realRoot, fs.realpathSync(resolved));
-        if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
-          outside.push(`${call.name}: ${rawTarget}`);
-        }
-      } else if (call.error) {
-        missing.push(rawTarget);
-      }
+    } else if (entry.isDirectory()) {
+      copyContainedTree(srcPath, destPath, srcRootReal, visitedDirs);
+    } else if (entry.isFile()) {
+      const stat = fs.lstatSync(srcPath);
+      fs.copyFileSync(srcPath, destPath, fs.constants.COPYFILE_FICLONE);
+      fs.chmodSync(destPath, stat.mode & 0o777);
     }
   }
-  return { outside, missing };
+  visitedDirs.delete(currentReal);
 }
 
-function extractHeadlessResult({ sessionDir, stdout, durationMs, config, ompVersion, caseDir }) {
+function buildWorkPaths(workDir, casePaths, contractCopy) {
+  const focus = casePaths.focus
+    ? Object.fromEntries(
+        Object.entries(casePaths.focus).map(([lens, file]) => [lens, path.join(workDir, path.basename(file))]),
+      )
+    : undefined;
+  return {
+    snapshot: path.join(workDir, 'snapshot'),
+    plan: path.join(workDir, 'plan.md'),
+    baseInstructions: casePaths.baseInstructions ? path.join(workDir, 'base-instructions') : undefined,
+    fullDiff: casePaths.fullDiff ? path.join(workDir, path.basename(casePaths.fullDiff)) : undefined,
+    deltaDiff: casePaths.deltaDiff ? path.join(workDir, path.basename(casePaths.deltaDiff)) : undefined,
+    planDiff: casePaths.planDiff ? path.join(workDir, path.basename(casePaths.planDiff)) : undefined,
+    focus,
+    previousReview: casePaths.previousReview ? path.join(workDir, path.basename(casePaths.previousReview)) : undefined,
+    rejection: casePaths.rejection ? path.join(workDir, path.basename(casePaths.rejection)) : undefined,
+    contract: contractCopy ? path.join(workDir, 'plan-contract.md') : undefined,
+  };
+}
+
+function stageIsolatedRunWorkDir(runDir, prepared) {
+  const workDir = path.join(runDir, 'work');
+  const contractCopy = path.join(runDir, 'plan-contract.md');
+  const hasContract = fs.existsSync(contractCopy);
+  const tempDir = path.join(runDir, `.work-${process.pid}-${randomBytes(4).toString('hex')}`);
+  fs.mkdirSync(tempDir, { recursive: true });
+  try {
+    copyContainedTree(prepared.paths.snapshot, path.join(tempDir, 'snapshot'));
+    fs.copyFileSync(prepared.paths.plan, path.join(tempDir, 'plan.md'), fs.constants.COPYFILE_FICLONE);
+    if (prepared.paths.baseInstructions && fs.existsSync(prepared.paths.baseInstructions)) {
+      copyContainedTree(prepared.paths.baseInstructions, path.join(tempDir, 'base-instructions'));
+    }
+    const optionalFiles = [
+      prepared.paths.fullDiff,
+      prepared.paths.deltaDiff,
+      prepared.paths.planDiff,
+      prepared.paths.previousReview,
+      prepared.paths.rejection,
+      ...Object.values(prepared.paths.focus ?? {}),
+    ];
+    for (const file of optionalFiles) {
+      if (file && fs.existsSync(file)) {
+        fs.copyFileSync(file, path.join(tempDir, path.basename(file)), fs.constants.COPYFILE_FICLONE);
+      }
+    }
+    if (hasContract) {
+      fs.copyFileSync(contractCopy, path.join(tempDir, 'plan-contract.md'), fs.constants.COPYFILE_FICLONE);
+    }
+    const oldDir = path.join(runDir, `.work-old-${process.pid}-${randomBytes(4).toString('hex')}`);
+    if (fs.existsSync(workDir)) fs.renameSync(workDir, oldDir);
+    fs.renameSync(tempDir, workDir);
+    if (fs.existsSync(oldDir)) fs.rmSync(oldDir, { recursive: true, force: true });
+  } catch (error) {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    throw error;
+  }
+  return { workDir, workPaths: buildWorkPaths(workDir, prepared.paths, hasContract ? contractCopy : null) };
+}
+
+function extractHeadlessResult({ sessionDir, stdout, durationMs, config, runDir, workDir, caseDir, kind }) {
   const sessionFile = findLatestSessionJsonl(sessionDir);
   const stream = parseJsonStreamOutput(stdout);
   if (sessionFile) {
     const raw = fs.readFileSync(sessionFile, 'utf8');
     const entries = transcriptEntries(raw, sessionFile);
-    const { toolCalls, ...facts } = transcriptFacts(entries);
-    const timing = parseTranscript(entries, sessionFile, config.model);
+    const { toolCalls: _toolCalls, ...facts } = transcriptFacts(entries);
+    let timing = { seconds: Math.round(durationMs / 100) / 10, tokens: 0 };
+    try {
+      timing = parseTranscript(entries, sessionFile, config.model);
+    } catch {}
     let finalText = '';
     for (const entry of entries) {
       if (entry.type === 'message' && entry.message?.role === 'assistant') {
@@ -350,12 +433,21 @@ function extractHeadlessResult({ sessionDir, stdout, durationMs, config, ompVers
       }
     }
     const blockText = unwrapFencedMarkdown(finalText || stream.finalText);
+    const readScope =
+      runDir && workDir && caseDir && kind
+        ? evaluateHeadlessReadScope(entries, {
+            runDir,
+            workDir,
+            caseDir,
+            family: caseFamily(kind),
+            sessionFile,
+          })
+        : { outside: [] };
     const entry = {
       seconds: timing.seconds ?? Math.round(durationMs / 100) / 10,
       tokens: timing.tokens,
       ...facts,
-      ompVersion: facts.ompVersion ?? ompVersion,
-      readScope: caseDir ? checkHeadlessReadScope(toolCalls, caseDir) : { outside: [], missing: [] },
+      readScope,
     };
     if (entry.costUsd === undefined && stream.costUsd !== null) {
       entry.costUsd = stream.costUsd;
@@ -363,19 +455,10 @@ function extractHeadlessResult({ sessionDir, stdout, durationMs, config, ompVers
     return { blockText, entry, sessionFile };
   }
   const blockText = unwrapFencedMarkdown(stream.finalText);
-  const messages = stream.messages.map((message) => ({
-    model: message.model ?? config.model,
-    effort: message.effort ?? config.effort,
-    servedTier: message.servedTier ?? config.tier ?? null,
-  }));
   const entry = {
     seconds: Math.round(durationMs / 100) / 10,
     tokens: stream.tokens,
-    requestedTier: config.tier ?? null,
-    messages,
-    sideCalls: [],
-    ompVersion,
-    readScope: { outside: [], missing: [] },
+    readScope: { outside: ['missing session transcript'] },
   };
   if (stream.costUsd !== null) entry.costUsd = stream.costUsd;
   return { blockText, entry, sessionFile: null };
@@ -389,29 +472,50 @@ function stripFrontmatter(text) {
   return lf.slice(end + 4).trim();
 }
 
-function readOptionalFile(file) {
-  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : '';
+function resolvePluginRoot(repoRoot) {
+  const candidate = path.join(repoRoot, 'SoT/.omp/plugin');
+  return fs.existsSync(path.join(candidate, 'agents', 'code-reviewer.md')) ? candidate : PLUGIN_ROOT;
 }
 
-function buildReviewerInstructions(kind, mode) {
+function buildReviewerInstructions(kind, mode, pluginRoot) {
   const role = kind.startsWith('plan') ? 'plan-reviewer' : 'code-reviewer';
-  const agentFile = path.join(PLUGIN_ROOT, 'agents', `${role}.md`);
-  const skillFile = path.join(PLUGIN_ROOT, 'skills', role, 'SKILL.md');
-  const sections = [stripFrontmatter(fs.readFileSync(agentFile, 'utf8'))];
-  const skillText = readOptionalFile(skillFile);
-  if (skillText) sections.push(stripFrontmatter(skillText));
-  const refsDir = path.join(PLUGIN_ROOT, 'skills', role, 'references');
-  if (mode === 'delta') {
-    const deltaRef = readOptionalFile(path.join(refsDir, 'delta.md'));
-    if (deltaRef) sections.push(deltaRef);
-  } else if (role === 'plan-reviewer') {
-    const checklistRef = readOptionalFile(path.join(refsDir, 'checklist.md'));
-    if (checklistRef) sections.push(checklistRef);
+  const agentRel = path.join('agents', `${role}.md`);
+  const skillRel = path.join('skills', role, 'SKILL.md');
+  const injectedFiles = {};
+  const sections = [];
+
+  const loadFile = (relPath, stripFm = false) => {
+    const full = path.join(pluginRoot, relPath);
+    if (!fs.existsSync(full)) return;
+    const raw = fs.readFileSync(full, 'utf8');
+    injectedFiles[relPath] = sha256Hex(raw);
+    const text = stripFm ? stripFrontmatter(raw) : raw.trim();
+    if (text) sections.push(text);
+  };
+
+  loadFile(agentRel, true);
+  loadFile(skillRel, true);
+
+  if (role === 'code-reviewer') {
+    for (const refName of CODE_LENS_REFS) {
+      loadFile(path.join('skills', role, 'references', refName), false);
+    }
+    if (mode === 'delta') {
+      loadFile(path.join('skills', role, 'references', 'delta.md'), false);
+    }
+  } else if (mode === 'delta') {
+    loadFile(path.join('skills', role, 'references', 'delta.md'), false);
+  } else {
+    loadFile(path.join('skills', role, 'references', 'checklist.md'), false);
   }
-  return sections.join('\n\n');
+
+  return {
+    text: sections.join('\n\n'),
+    hash: sha256Hex(injectedFiles),
+  };
 }
 
-function hashCaseInputs(caseDir, paths) {
+function hashCaseInputs(paths, contractFile = null) {
   const parts = {};
   for (const [label, file] of Object.entries({
     caseFile: paths.caseFile,
@@ -421,19 +525,23 @@ function hashCaseInputs(caseDir, paths) {
     planDiff: paths.planDiff,
     previousReview: paths.previousReview,
     rejection: paths.rejection,
+    contract: contractFile,
+    ...Object.fromEntries(Object.entries(paths.focus ?? {}).map(([lens, focusFile]) => [`focus:${lens}`, focusFile])),
   })) {
     if (file && fs.existsSync(file)) {
-      parts[label] = sha256Hex(fs.readFileSync(file, 'utf8'));
+      parts[label] = sha256Hex(fs.readFileSync(file));
     }
   }
-  const manifestPath = path.join(caseDir, 'base-instructions', 'MANIFEST');
-  if (fs.existsSync(manifestPath)) {
-    parts.baseInstructions = sha256Hex(fs.readFileSync(manifestPath, 'utf8'));
+  const snapshotHash = hashDirectoryTree(paths.snapshot);
+  if (snapshotHash !== null) parts.snapshot = snapshotHash;
+  if (paths.baseInstructions) {
+    const baseHash = hashDirectoryTree(paths.baseInstructions);
+    if (baseHash !== null) parts.baseInstructions = baseHash;
   }
   return sha256Hex(parts);
 }
 
-async function runProbe({ ompBin, ws, configs, ompVersion }) {
+async function runProbe({ ompBin, ws, configs, probeTools, signal }) {
   const seen = new Set();
   for (const config of configs) {
     const key = `${config.model}|${config.effort}|${config.tier ?? ''}`;
@@ -447,7 +555,8 @@ async function runProbe({ ompBin, ws, configs, ompVersion }) {
       '-p',
       '--mode',
       'json',
-      '--no-tools',
+      '--tools',
+      probeTools,
       '--no-extensions',
       '--no-skills',
       '--no-rules',
@@ -464,8 +573,13 @@ async function runProbe({ ompBin, ws, configs, ompVersion }) {
       'Reply with ok.',
     ];
     logStderr(`[probe] ${config.name} (${config.model}:${config.effort}${config.tier ? `@${config.tier}` : ''})`);
-    const result = await spawnProcessGroup(ompBin, args, { cwd: probeSessionDir, timeoutMs: PROBE_TIMEOUT_MS });
+    const result = await spawnProcessGroup(ompBin, args, {
+      cwd: probeSessionDir,
+      timeoutMs: PROBE_TIMEOUT_MS,
+      signal,
+    });
     if (result.timedOut) fail(`probe timed out for ${config.name}`);
+    if (result.aborted) fail(`probe aborted for ${config.name}`);
     if (result.exitCode !== 0) {
       fail(`probe failed for ${config.name} (exit ${result.exitCode}): ${(result.stderr || result.stdout).trim()}`);
     }
@@ -474,14 +588,17 @@ async function runProbe({ ompBin, ws, configs, ompVersion }) {
       stdout: result.stdout,
       durationMs: result.durationMs,
       config,
-      ompVersion,
     });
-    const served = extracted.entry.messages.filter((message) => !message.failed && !message.aborted);
+    if (!extracted.sessionFile) {
+      fail(`probe for ${config.name} wrote no session transcript; cannot verify served model or thinking level`);
+    }
+    const messages = Array.isArray(extracted.entry.messages) ? extracted.entry.messages : [];
+    const served = messages.filter((message) => !message.failed && !message.aborted);
     if (served.length === 0) fail(`probe for ${config.name} returned no served assistant message`);
     const badModel = served.find((message) => message.model !== config.model);
     if (badModel) fail(`probe for ${config.name} served model ${badModel.model}, expected ${config.model}`);
-    const badEffort = served.find((message) => message.effort !== config.effort);
-    if (badEffort) fail(`probe for ${config.name} served effort ${badEffort.effort}, expected ${config.effort}`);
+    const badEffort = messages.find((message) => message.effort !== config.effort);
+    if (badEffort) fail(`probe for ${config.name} served thinking level ${badEffort.effort}, expected ${config.effort}`);
     if (config.tier !== null) {
       const badTier = served.find((message) => message.servedTier !== config.tier);
       if (badTier) fail(`probe for ${config.name} served tier ${badTier.servedTier}, expected ${config.tier}`);
@@ -489,22 +606,9 @@ async function runProbe({ ompBin, ws, configs, ompVersion }) {
   }
 }
 
-async function runPool(items, concurrency, worker) {
-  let cursor = 0;
-  const results = Array.from({ length: items.length });
-  const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (cursor < items.length) {
-      const index = cursor;
-      cursor += 1;
-      results[index] = await worker(items[index], index);
-    }
-  });
-  await Promise.all(runners);
-  return results;
-}
-
 export async function runHeadlessBenchmark(options, deps = {}) {
   const repoRoot = path.resolve(deps.repoRoot ?? REPO_ROOT);
+  const pluginRoot = resolvePluginRoot(repoRoot);
   const ompBin = resolveOmpBin(deps.ompBin);
   const {
     out: ws,
@@ -518,288 +622,380 @@ export async function runHeadlessBenchmark(options, deps = {}) {
     timeoutSeconds,
     maxCostUsd,
     baselineRef,
+    keysRaw,
     keys,
     skipProbe,
     noCache,
     judge,
     outReport,
   } = options;
+  const redactPaths = [keysRaw, keys].filter(Boolean);
 
-  if (isInsideDir(ws, repoRoot)) {
-    fail(`--out ${ws} must be outside the repository checkout ${repoRoot}`);
+  checkWorkspaceOutPath(ws, repoRoot);
+
+  if (outReport && !judge && !fs.existsSync(path.join(ws, 'judgments.json'))) {
+    fail(
+      `--out-report without --judge-model requires an existing ${path.join(ws, 'judgments.json')}; pass --judge-model and --judge-effort or supply judgments.json first`,
+    );
   }
+  if (keys && (!fs.existsSync(keys) || !fs.statSync(keys).isDirectory())) {
+    fail('--keys directory does not exist');
+  }
+
   const selectedCases = resolveCaseSelection({ preset, cases, split }, casesDir);
   if (selectedCases.length === 0) fail('case selection resolved 0 cases');
 
   const ompVersion = checkVerifiedOmpVersion(ompBin, repoRoot);
 
-  if (!skipProbe) {
-    const checkTargets = [...configs, ...(judge ? [{ model: judge.model, effort: judge.effort }] : [])];
-    checkModelEfforts(checkTargets, {
-      cwd: repoRoot,
-      run: (args, opts) => runOmpSync(ompBin, args, typeof opts === 'string' ? opts : opts?.cwd),
-    });
-    await runProbe({ ompBin, ws, configs, ompVersion });
-  }
-
-  const repoCommit = resolveGitValue(repoRoot, ['rev-parse', 'HEAD'], 'unknown');
-  const resolvedBaseline =
-    baselineRef ??
-    resolveGitValue(repoRoot, ['describe', '--tags', '--match', 'cli-v*', '--abbrev=0', 'origin/main']) ??
-    repoCommit;
-
-  const manifest = createManifest({
-    repoCommit,
-    ompVersion,
-    preset: preset ?? null,
-    cases: selectedCases.map(({ id, arm, kind, split: caseSplit }) => ({ id, arm, kind, split: caseSplit })),
-    configs,
-    runs,
-    concurrency,
-    timeoutSeconds,
-    maxCostUsd,
-    baselineRef: resolvedBaseline,
-    judge,
-    hasExternalKeys: Boolean(keys),
-  });
-  writeManifest(ws, manifest);
-
   const preparedCases = new Map();
   for (const item of selectedCases) {
-    const prepared = prepareStandaloneCaseWorkspace({
-      repo: repoRoot,
-      casePath: item.file,
-      keys,
-      ws,
-    });
-    preparedCases.set(item.id, {
-      ...item,
-      ...prepared,
-      inputsHash: hashCaseInputs(prepared.caseDir, prepared.paths),
-    });
-  }
-
-  const tasks = [];
-  for (let runIndex = 1; runIndex <= runs; runIndex += 1) {
-    for (const item of selectedCases) {
-      const prepared = preparedCases.get(item.id);
-      const spec = ARMS[prepared.caseData.kind][item.arm];
-      for (const config of configs) {
-        for (const reviewer of spec.reviewers) {
-          tasks.push({
-            caseId: item.id,
-            arm: item.arm,
-            spec,
-            config,
-            runIndex,
-            reviewer,
-            prepared,
-          });
-        }
-      }
+    try {
+      const prepared = prepareStandaloneCaseWorkspace({
+        repo: repoRoot,
+        casePath: item.file,
+        keys,
+        ws,
+      });
+      preparedCases.set(item.id, {
+        ...item,
+        ...prepared,
+      });
+    } catch (error) {
+      const message = redactSensitiveText(error instanceof Error ? error.message : String(error), redactPaths);
+      fail(message);
     }
   }
 
-  let completedCount = 0;
-  let cachedCount = 0;
-  let failedCount = 0;
-  let totalCostUsd = 0;
+  const runController = new AbortController();
+  const onSigint = () => runController.abort(new Error('Interrupted by SIGINT'));
+  const onSigterm = () => runController.abort(new Error('Interrupted by SIGTERM'));
+  process.on('SIGINT', onSigint);
+  process.on('SIGTERM', onSigterm);
 
   try {
-    await runPool(tasks, concurrency, async (task) => {
-      const { caseId, arm, spec, config, runIndex, reviewer, prepared } = task;
-      const folderName = `${arm}-${config.name}`;
-      const runDir = path.join(prepared.caseDir, folderName, `run-${runIndex}`);
-      const promptsDir = path.join(runDir, 'prompts');
-      const blocksDir = path.join(runDir, 'blocks');
-      const sessionDir = path.join(runDir, 'session');
-      fs.mkdirSync(promptsDir, { recursive: true });
-      fs.mkdirSync(blocksDir, { recursive: true });
-
-      const promptFileText = buildPromptFile({
-        caseData: prepared.caseData,
-        arm,
-        spec,
-        config: config.name,
-        reviewer,
-        paths: prepared.paths,
-        mode: spec.mode,
+    if (!skipProbe) {
+      const checkTargets = [...configs, ...(judge ? [{ model: judge.model, effort: judge.effort }] : [])];
+      checkModelEfforts(checkTargets, {
+        cwd: repoRoot,
+        run: (args, opts) => runOmpSync(ompBin, args, typeof opts === 'string' ? opts : opts?.cwd),
       });
-      fs.writeFileSync(path.join(promptsDir, `${reviewer}.txt`), promptFileText);
-
-      const opening = buildOpening(prepared.caseData, prepared.paths, prepared.caseData.round);
-      const tail = buildTail({
-        caseData: prepared.caseData,
-        side: spec.side,
-        mode: spec.mode,
-        round: prepared.caseData.round,
-        reviewer,
-        paths: prepared.paths,
-      });
-      const instructions = buildReviewerInstructions(prepared.caseData.kind, spec.mode);
-      const headlessPrompt = `${instructions}\n\n${opening}\n\n${tail}`;
-      const cacheKey = runCacheKey({
-        caseId,
-        arm,
-        reviewer,
-        runIndex,
-        config: { model: config.model, effort: config.effort, tier: config.tier ?? null },
-        ompVersion,
-        inputsHash: prepared.inputsHash,
-        promptHash: sha256Hex(headlessPrompt),
-      });
-
-      const metaFile = path.join(runDir, 'meta.json');
-      const blockFile = path.join(blocksDir, `${reviewer}.md`);
-
-      if (!noCache) {
-        const cached = readCacheEntry(ws, 'runs', cacheKey);
-        if (cached && typeof cached.blockText === 'string' && cached.entry && typeof cached.entry === 'object') {
-          fs.writeFileSync(blockFile, `${cached.blockText.trimEnd()}\n`);
-          const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
-          meta.config = { name: config.name, model: config.model, effort: config.effort, tier: config.tier ?? null };
-          meta.reviewers = { ...meta.reviewers, [reviewer]: cached.entry };
-          fs.writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
-          completedCount += 1;
-          cachedCount += 1;
-          if (typeof cached.entry.costUsd === 'number') totalCostUsd += cached.entry.costUsd;
-          logStderr(`[cache ${completedCount}/${tasks.length}] ${caseId}/${folderName}/run-${runIndex}/${reviewer}`);
-          return { cached: true, task };
-        }
-      }
-
-      fs.rmSync(sessionDir, { recursive: true, force: true });
-      fs.mkdirSync(sessionDir, { recursive: true });
-      const tierConfigFile = ensureTierConfigFile(ws, config);
-      const args = [
-        '--cwd',
-        prepared.caseDir,
-        '--session-dir',
-        sessionDir,
-        '--model',
-        config.model,
-        '--thinking',
-        config.effort,
-        '--tools',
-        REVIEWER_TOOLS,
-        '--no-extensions',
-        '--no-skills',
-        '--no-rules',
-        '--no-context-files',
-        '--no-lsp',
-        '--no-title',
-        '--approval-mode',
-        'yolo',
-        '--max-time',
-        `${timeoutSeconds}s`,
-        ...(maxCostUsd !== null ? ['--max-cost', String(maxCostUsd)] : []),
-        ...(tierConfigFile ? ['--config', tierConfigFile] : []),
-        '--mode',
-        'json',
-        '-p',
-        headlessPrompt,
-      ];
-
-      const proc = await spawnProcessGroup(ompBin, args, {
-        cwd: prepared.caseDir,
-        timeoutMs: Math.round(timeoutSeconds * 1000),
-      });
-
-      if (proc.timedOut || proc.exitCode !== 0) {
-        failedCount += 1;
-        const reason = proc.timedOut ? `timed out after ${timeoutSeconds}s` : `exit ${proc.exitCode}`;
-        fail(`headless review failed for ${caseId}/${folderName}/run-${runIndex}/${reviewer} (${reason}): ${(proc.stderr || proc.stdout).trim().slice(0, 400)}`);
-      }
-
-      const extracted = extractHeadlessResult({
-        sessionDir,
-        stdout: proc.stdout,
-        durationMs: proc.durationMs,
-        config,
-        ompVersion,
-        caseDir: prepared.caseDir,
-      });
-
-      fs.writeFileSync(blockFile, `${extracted.blockText.trimEnd()}\n`);
-      const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
-      meta.config = { name: config.name, model: config.model, effort: config.effort, tier: config.tier ?? null };
-      meta.reviewers = { ...meta.reviewers, [reviewer]: extracted.entry };
-      fs.writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
-
-      writeCacheEntry(ws, 'runs', cacheKey, {
-        cacheKey,
-        caseId,
-        arm,
-        config: meta.config,
-        reviewer,
-        blockText: extracted.blockText,
-        entry: extracted.entry,
-      });
-
-      completedCount += 1;
-      if (typeof extracted.entry.costUsd === 'number') totalCostUsd += extracted.entry.costUsd;
-      const costText = typeof extracted.entry.costUsd === 'number' ? `, $${extracted.entry.costUsd.toFixed(4)}` : '';
-      logStderr(
-        `[done ${completedCount}/${tasks.length}] ${caseId}/${folderName}/run-${runIndex}/${reviewer} (${extracted.entry.seconds}s, ${extracted.entry.tokens} tok${costText})`,
-      );
-      return { cached: false, task };
-    });
-
-    let judgeSummary = null;
-    if (judge) {
-      const { runHeadlessJudge } = await import('./judge.mjs');
-      judgeSummary = await runHeadlessJudge(
-        {
-          ws,
-          model: judge.model,
-          effort: judge.effort,
-          concurrency: judge.concurrency,
-          casesDir,
-          keys,
-          noCache,
-          outReport,
-          timeoutSeconds,
-          configs: configs.map((config) => config.name),
-          reference: configs[0]?.name,
-        },
-        deps,
-      );
-    } else if (outReport) {
-      reportCommand(ws, {
-        keys: keys ?? undefined,
-        configs: configs.map((config) => config.name),
-        reference: configs[0]?.name,
-        out: outReport,
-      });
+      const probeTools = selectedCases.some((item) => item.kind.startsWith('plan'))
+        ? PLAN_REVIEWER_TOOLS
+        : CODE_REVIEWER_TOOLS;
+      await runProbe({ ompBin, ws, configs, probeTools, signal: runController.signal });
     }
 
-    const finalManifest = updateManifest(ws, {
-      status: 'completed',
-      endedAt: new Date().toISOString(),
-      summary: {
-        totalTasks: tasks.length,
-        completedTasks: completedCount,
-        cachedTasks: cachedCount,
-        failedTasks: failedCount,
-        totalCostUsd: Number(totalCostUsd.toFixed(6)),
-      },
-      judgeSummary,
+    const repoCommit = resolveGitValue(repoRoot, ['rev-parse', 'HEAD'], 'unknown');
+    const resolvedBaseline =
+      baselineRef ??
+      resolveGitValue(repoRoot, ['describe', '--tags', '--match', 'cli-v*', '--abbrev=0', 'origin/main']) ??
+      repoCommit;
+
+    const manifest = createManifest({
+      repoCommit,
+      ompVersion,
+      preset: preset ?? null,
+      cases: selectedCases.map(({ id, arm, kind, split: caseSplit }) => ({ id, arm, kind, split: caseSplit })),
+      configs,
+      runs,
+      concurrency,
+      timeoutSeconds,
+      maxCostUsd,
+      baselineRef: resolvedBaseline,
+      judge,
+      hasExternalKeys: Boolean(keys),
     });
-    return finalManifest;
-  } catch (error) {
-    updateManifest(ws, {
-      status: 'failed',
-      endedAt: new Date().toISOString(),
-      error: error instanceof Error ? error.message : String(error),
-      summary: {
-        totalTasks: tasks.length,
-        completedTasks: completedCount,
-        cachedTasks: cachedCount,
-        failedTasks: failedCount,
-        totalCostUsd: Number(totalCostUsd.toFixed(6)),
-      },
+    writeManifest(ws, manifest, { redactPaths });
+
+    const tasks = [];
+    for (let runIndex = 1; runIndex <= runs; runIndex += 1) {
+      for (const item of selectedCases) {
+        const prepared = preparedCases.get(item.id);
+        const spec = ARMS[prepared.caseData.kind][item.arm];
+        for (const config of configs) {
+          for (const reviewer of spec.reviewers) {
+            tasks.push({
+              caseId: item.id,
+              arm: item.arm,
+              spec,
+              config,
+              runIndex,
+              reviewer,
+              prepared,
+            });
+          }
+        }
+      }
+    }
+
+    const stagedWorkDirs = new Map();
+    const ensureWorkDir = (runDir, prepared) => {
+      if (!stagedWorkDirs.has(runDir)) {
+        stagedWorkDirs.set(runDir, stageIsolatedRunWorkDir(runDir, prepared));
+      }
+      return stagedWorkDirs.get(runDir);
+    };
+
+    let completedCount = 0;
+    let cachedCount = 0;
+    let failedCount = 0;
+    let freshCostUsd = 0;
+    let cachedCostUsd = 0;
+
+    const buildSummary = () => ({
+      totalTasks: tasks.length,
+      completedTasks: completedCount,
+      freshTasks: completedCount - cachedCount,
+      cachedTasks: cachedCount,
+      failedTasks: failedCount,
+      totalCostUsd: Number((freshCostUsd + cachedCostUsd).toFixed(6)),
+      freshCostUsd: Number(freshCostUsd.toFixed(6)),
+      cachedCostUsd: Number(cachedCostUsd.toFixed(6)),
     });
-    throw error;
+
+    try {
+      await runPool(
+        tasks,
+        concurrency,
+        async (task, _index, signal) => {
+          if (signal.aborted) throw signal.reason ?? new Error('Aborted');
+          const { caseId, arm, spec, config, runIndex, reviewer, prepared } = task;
+          const folderName = `${arm}-${config.name}`;
+          const runDir = path.join(prepared.caseDir, folderName, `run-${runIndex}`);
+          const promptsDir = path.join(runDir, 'prompts');
+          const blocksDir = path.join(runDir, 'blocks');
+          const sessionDir = path.join(runDir, 'session');
+          fs.mkdirSync(promptsDir, { recursive: true });
+          fs.mkdirSync(blocksDir, { recursive: true });
+
+          const { workDir, workPaths } = ensureWorkDir(runDir, prepared);
+          const contractFile = workPaths.contract && fs.existsSync(workPaths.contract) ? workPaths.contract : null;
+          const inputsHash = hashCaseInputs(prepared.paths, contractFile);
+
+          const promptFileText = buildPromptFile({
+            caseData: prepared.caseData,
+            arm,
+            spec,
+            config: config.name,
+            reviewer,
+            paths: workPaths,
+            mode: spec.mode,
+          });
+          fs.writeFileSync(path.join(promptsDir, `${reviewer}.txt`), promptFileText);
+
+          const opening = buildOpening(prepared.caseData, workPaths, prepared.caseData.round);
+          const tail = buildTail({
+            caseData: prepared.caseData,
+            side: spec.side,
+            mode: spec.mode,
+            round: prepared.caseData.round,
+            reviewer,
+            paths: workPaths,
+          });
+          const instructions = buildReviewerInstructions(prepared.caseData.kind, spec.mode, pluginRoot);
+          const headlessPrompt = `${instructions.text}\n\n${opening}\n\n${tail}`;
+          const cacheKey = runCacheKey({
+            caseId,
+            arm,
+            reviewer,
+            runIndex,
+            config: { model: config.model, effort: config.effort, tier: config.tier ?? null },
+            ompVersion,
+            inputsHash,
+            instructionsHash: instructions.hash,
+            promptHash: sha256Hex(headlessPrompt),
+          });
+
+          const metaFile = path.join(runDir, 'meta.json');
+          const blockFile = path.join(blocksDir, `${reviewer}.md`);
+
+          if (!noCache) {
+            const cached = readCacheEntry(ws, 'runs', cacheKey);
+            if (
+              cached &&
+              typeof cached.blockText === 'string' &&
+              cached.blockText.trim().length > 0 &&
+              cached.entry &&
+              typeof cached.entry === 'object' &&
+              Array.isArray(cached.entry.messages) &&
+              cached.entry.messages.length > 0
+            ) {
+              fs.writeFileSync(blockFile, `${cached.blockText.trimEnd()}\n`);
+              const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
+              meta.config = { name: config.name, model: config.model, effort: config.effort, tier: config.tier ?? null };
+              meta.reviewers = { ...meta.reviewers, [reviewer]: cached.entry };
+              fs.writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
+              completedCount += 1;
+              cachedCount += 1;
+              if (typeof cached.entry.costUsd === 'number') cachedCostUsd += cached.entry.costUsd;
+              logStderr(`[cache ${completedCount}/${tasks.length}] ${caseId}/${folderName}/run-${runIndex}/${reviewer}`);
+              return { cached: true, task };
+            }
+          }
+
+          fs.rmSync(sessionDir, { recursive: true, force: true });
+          fs.mkdirSync(sessionDir, { recursive: true });
+          const tierConfigFile = ensureTierConfigFile(ws, config);
+          const args = [
+            '--cwd',
+            workDir,
+            '--session-dir',
+            sessionDir,
+            '--model',
+            config.model,
+            '--thinking',
+            config.effort,
+            '--tools',
+            reviewerToolsForKind(prepared.caseData.kind),
+            '--no-extensions',
+            '--no-skills',
+            '--no-rules',
+            '--no-context-files',
+            '--no-lsp',
+            '--no-title',
+            '--approval-mode',
+            'yolo',
+            '--max-time',
+            `${timeoutSeconds}s`,
+            ...(maxCostUsd !== null ? ['--max-cost', String(maxCostUsd)] : []),
+            ...(tierConfigFile ? ['--config', tierConfigFile] : []),
+            '--mode',
+            'json',
+            '-p',
+            headlessPrompt,
+          ];
+
+          const proc = await spawnProcessGroup(ompBin, args, {
+            cwd: workDir,
+            timeoutMs: Math.round(timeoutSeconds * 1000),
+            signal,
+          });
+
+          if (proc.aborted && signal.aborted) {
+            throw signal.reason ?? new Error('Aborted');
+          }
+          if (proc.timedOut || proc.exitCode !== 0) {
+            failedCount += 1;
+            const reason = proc.timedOut ? `timed out after ${timeoutSeconds}s` : `exit ${proc.exitCode}`;
+            fail(
+              `headless review failed for ${caseId}/${folderName}/run-${runIndex}/${reviewer} (${reason}): ${(proc.stderr || proc.stdout).trim().slice(0, 400)}`,
+            );
+          }
+
+          const extracted = extractHeadlessResult({
+            sessionDir,
+            stdout: proc.stdout,
+            durationMs: proc.durationMs,
+            config,
+            runDir,
+            workDir,
+            caseDir: prepared.caseDir,
+            kind: prepared.caseData.kind,
+          });
+
+          if (!extracted.blockText.trim()) {
+            failedCount += 1;
+            fail(
+              `headless review returned an empty assistant reply for ${caseId}/${folderName}/run-${runIndex}/${reviewer}`,
+            );
+          }
+
+          fs.writeFileSync(blockFile, `${extracted.blockText.trimEnd()}\n`);
+          const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
+          meta.config = { name: config.name, model: config.model, effort: config.effort, tier: config.tier ?? null };
+          meta.reviewers = { ...meta.reviewers, [reviewer]: extracted.entry };
+          fs.writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
+
+          const canCache =
+            extracted.sessionFile !== null &&
+            Array.isArray(extracted.entry.messages) &&
+            extracted.entry.messages.length > 0 &&
+            (extracted.entry.readScope?.outside?.length ?? 0) === 0;
+          if (canCache) {
+            writeCacheEntry(ws, 'runs', cacheKey, {
+              cacheKey,
+              caseId,
+              arm,
+              config: meta.config,
+              reviewer,
+              blockText: extracted.blockText,
+              entry: extracted.entry,
+            });
+          }
+
+          completedCount += 1;
+          if (typeof extracted.entry.costUsd === 'number') freshCostUsd += extracted.entry.costUsd;
+          const costText = typeof extracted.entry.costUsd === 'number' ? `, $${extracted.entry.costUsd.toFixed(4)}` : '';
+          logStderr(
+            `[done ${completedCount}/${tasks.length}] ${caseId}/${folderName}/run-${runIndex}/${reviewer} (${extracted.entry.seconds}s, ${extracted.entry.tokens} tok${costText})`,
+          );
+          return { cached: false, task };
+        },
+        { signal: runController.signal },
+      );
+
+      let judgeSummary = null;
+      if (judge) {
+        const { runHeadlessJudge } = await import('./judge.mjs');
+        judgeSummary = await runHeadlessJudge(
+          {
+            ws,
+            model: judge.model,
+            effort: judge.effort,
+            concurrency: judge.concurrency,
+            casesDir,
+            keys,
+            keysRaw,
+            noCache,
+            outReport,
+            timeoutSeconds,
+            maxCostUsd,
+            configs: configs.map((config) => config.name),
+            reference: configs[0]?.name,
+          },
+          deps,
+        );
+      } else if (outReport) {
+        findingsCommand(ws);
+        reportCommand(ws, {
+          keys: keys ?? undefined,
+          configs: configs.map((config) => config.name),
+          reference: configs[0]?.name,
+          out: outReport,
+        });
+      }
+
+      const finalManifest = updateManifest(
+        ws,
+        {
+          status: 'completed',
+          endedAt: new Date().toISOString(),
+          summary: buildSummary(),
+          judgeSummary,
+        },
+        { redactPaths },
+      );
+      return finalManifest;
+    } catch (error) {
+      const safeMessage = redactSensitiveText(error instanceof Error ? error.message : String(error), redactPaths);
+      updateManifest(
+        ws,
+        {
+          status: 'failed',
+          endedAt: new Date().toISOString(),
+          error: safeMessage,
+          summary: buildSummary(),
+        },
+        { redactPaths },
+      );
+      if (error instanceof Error && error.message !== safeMessage) {
+        fail(safeMessage);
+      }
+      throw error;
+    }
+  } finally {
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
   }
 }
 
