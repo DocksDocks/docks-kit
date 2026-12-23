@@ -9,10 +9,11 @@ import { test } from 'vitest';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
 import {
   agentsOnBun,
+  cachedTemplateRepo,
   CONFIGS,
   copyScripts,
   fakeOmp,
-  frontmatterValue,
+  frontmatter,
   gitIn,
   KIT_ROOT,
   loopRepo,
@@ -56,17 +57,19 @@ const PINS = readJson(path.join(REPO_ROOT, 'SoT', 'toolchain.json')).tools.omp;
 // checkout, in the kit layout, and an empty project folder.
 function kitRepo(projectName = 'project') {
   const root = neutralScratch();
-  const repo = path.join(root, 'repo');
+  const dest = path.join(root, 'repo');
   const project = path.join(root, projectName);
   fs.mkdirSync(project);
-  gitIn(root, 'init', '-q', '-b', 'main', repo);
-  const source = path.join(REPO_ROOT, KIT_ROOT);
-  fs.cpSync(path.join(source, 'agents'), path.join(repo, KIT_ROOT, 'agents'), { recursive: true });
-  for (const skill of KIT_SKILLS) {
-    fs.cpSync(path.join(source, 'skills', skill), path.join(repo, KIT_ROOT, 'skills', skill), { recursive: true });
-  }
-  gitIn(repo, 'add', '-A');
-  gitIn(repo, 'commit', '-q', '-m', 'kit plugin');
+  cachedTemplateRepo('kit-repo', dest, (repo) => {
+    gitIn(repo, 'init', '-q', '-b', 'main');
+    const source = path.join(REPO_ROOT, KIT_ROOT);
+    fs.cpSync(path.join(source, 'agents'), path.join(repo, KIT_ROOT, 'agents'), { recursive: true });
+    for (const skill of KIT_SKILLS) {
+      fs.cpSync(path.join(source, 'skills', skill), path.join(repo, KIT_ROOT, 'skills', skill), { recursive: true });
+    }
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '-q', '-m', 'kit plugin');
+  });
   const options = {
     'baseline-ref': 'HEAD',
     model: MODEL,
@@ -75,20 +78,7 @@ function kitRepo(projectName = 'project') {
     'baseline-dir': path.join(root, 'baseline-plugin'),
     project,
   };
-  return { root, repo, project, options, agentDir: path.join(project, '.omp', 'agents') };
-}
-
-// The frontmatter of an agent file: each top-level `key: value` line, its value read as frontmatterValue reads it.
-function frontmatterOf(file) {
-  const match = /^---\n([\s\S]*?)\n---\n/.exec(readText(file));
-  assert.ok(match, `${file} has no frontmatter`);
-  return Object.fromEntries(
-    match[1]
-      .split('\n')
-      .map((line) => /^([A-Za-z][\w-]*):\s*(.*)$/.exec(line))
-      .filter(Boolean)
-      .map(([, key, value]) => [key, frontmatterValue(value)]),
-  );
+  return { root, repo: dest, project, options, agentDir: path.join(project, '.omp', 'agents') };
 }
 
 test('agents renders every generated agent with omp 19 frontmatter, lowercase tools, and no installed reviewer skill', () => {
@@ -113,7 +103,7 @@ test('agents renders every generated agent with omp 19 frontmatter, lowercase to
   const pluginCopies = [kinds.baseline, kinds.candidate, kinds.variant];
   for (const file of files) {
     const text = readText(path.join(agentDir, file));
-    const fields = frontmatterOf(path.join(agentDir, file));
+    const fields = frontmatter(path.join(agentDir, file));
     const unknown = Object.keys(fields).filter((key) => !OMP_AGENT_KEYS.has(key));
     assert.deepEqual(unknown, [], `${file} has frontmatter keys that omp 19 does not read`);
     assert.equal(fields.name, file.replace(/\.md$/, ''));

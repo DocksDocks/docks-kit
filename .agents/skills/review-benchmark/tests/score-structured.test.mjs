@@ -29,7 +29,7 @@ import {
   readJson,
   readText,
   reads,
-  SCRIPTS_DIR,
+  scoreCli,
   scratch,
   sessionRecord,
   taskMessage,
@@ -236,13 +236,8 @@ function bundledWorkspace(runs) {
   return { ws, sessions };
 }
 
-// Runs a command of the score.mjs command line (`script`, by default the score.mjs of this checkout) on Bun and gives
-// the child process.
-const scoreChild = (args, script = path.join(SCRIPTS_DIR, 'score.mjs')) =>
-  spawnSync(BUN_RUNTIME, [script, ...args], { encoding: 'utf8' });
-// Runs a command of the score.mjs command line on Bun and gives its output.
-function scoreCli(...args) {
-  const child = scoreChild(args);
+function scoreOutput(...args) {
+  const child = scoreCli(...args);
   assert.equal(child.status, 0, child.stderr);
   return child.stdout.trim();
 }
@@ -261,7 +256,7 @@ test('transcripts folds what omp accepted from each yield call of a bundled run 
       ],
     },
   ]);
-  assert.equal(scoreCli('transcripts', ws, '--omp-sessions', sessions), 'meta.json: 1 reviewers updated');
+  assert.equal(scoreOutput('transcripts', ws, '--omp-sessions', sessions), 'meta.json: 1 reviewers updated');
   const run = path.join(ws, 'bundled-bug-01', 'R1-low', 'run-1');
   // The finding and the three verdict sections, without the refused call, in the order of the calls.
   assert.deepEqual(readJson(path.join(run, 'blocks', 'reviewer.md')), {
@@ -274,7 +269,7 @@ test('transcripts folds what omp accepted from each yield call of a bundled run 
   assert.equal(entry.replyError, undefined);
   assert.equal(entry.ompVersion, VERIFIED_OMP);
   // `findings` reads the block as a structured reply.
-  assert.equal(scoreCli('findings', ws), 'findings.json: 1 findings in 1 blocks (0 missing, 0 unreadable)');
+  assert.equal(scoreOutput('findings', ws), 'findings.json: 1 findings in 1 blocks (0 missing, 0 unreadable)');
   const { blocks, findings } = readJson(path.join(ws, 'findings.json'));
   assert.deepEqual(
     blocks.map((block) => [block.reviewer, block.verdict, block.findings]),
@@ -360,7 +355,7 @@ test('transcripts marks invalid a bundled run with an unreadable reply, and find
   const runDir = (id) => path.join(ws, id, 'R1-low', 'run-1');
   // An earlier block of the run of another omp goes away.
   put(runDir('bundled-bug-04'), 'blocks/reviewer.md', JSON.stringify(REVIEWER_REPLY));
-  assert.equal(scoreCli('transcripts', ws, '--omp-sessions', sessions), 'meta.json: 7 reviewers updated');
+  assert.equal(scoreOutput('transcripts', ws, '--omp-sessions', sessions), 'meta.json: 7 reviewers updated');
   const replyError = (id) => readJson(path.join(runDir(id), 'meta.json')).reviewers.reviewer.replyError;
   const expected = {
     'bundled-bug-02': 'the result fails the output schema of reviewer: no overall_correctness, no explanation, no confidence',
@@ -385,7 +380,7 @@ test('transcripts marks invalid a bundled run with an unreadable reply, and find
     unreadable: expected['bundled-bug-08'],
     reply: { aborted: true, error: EMPTY_ABORT },
   });
-  assert.equal(scoreCli('findings', ws), 'findings.json: 1 findings in 7 blocks (1 missing, 5 unreadable)');
+  assert.equal(scoreOutput('findings', ws), 'findings.json: 1 findings in 7 blocks (1 missing, 5 unreadable)');
   const doc = readJson(path.join(ws, 'findings.json'));
   assert.deepEqual(
     doc.blocks.map((item) => [item.case, item.verdict, item.findings]),
@@ -445,7 +440,7 @@ test('transcripts gives a bundled reviewer the read scope of its prompt: the sna
     readPaths: [...allowed, ...outside],
   });
   put(sessions, `${dispatchName(id, 'R1-low', 'run-1', 'reviewer')}.jsonl`, transcript);
-  scoreCli('transcripts', ws, '--omp-sessions', sessions);
+  scoreOutput('transcripts', ws, '--omp-sessions', sessions);
   const entry = readJson(path.join(caseDir, 'R1-low', 'run-1', 'meta.json')).reviewers.reviewer;
   assert.deepEqual(entry.readScope, { outside });
   // A reviewer of a kit arm in the same run folder keeps its scope: the plan, its prompts, the contract copy of its run,
@@ -470,11 +465,11 @@ test('transcripts and findings refuse a bundled run prepared for the vendored ag
   const before = readText(path.join(run('bundled-bug-10'), 'meta.json'));
   const refusal = (command) =>
     `${command}: 1 bundled runs were prepared for the vendored agents of another omp release than omp ${BUNDLED_OMP_VERSION} of this score.mjs, whose output schemas can differ: bundled-bug-11/R1-low/run-1 (omp 19.0.0); score them with the score.mjs of their omp release`;
-  const transcripts = scoreChild(['transcripts', ws, '--omp-sessions', sessions]);
+  const transcripts = scoreCli('transcripts', ws, '--omp-sessions', sessions);
   assert.equal(transcripts.status, 1, transcripts.stderr);
   assert.equal(transcripts.stderr.trim(), refusal('transcripts'));
   assert.equal(readText(path.join(run('bundled-bug-10'), 'meta.json')), before, 'transcripts wrote a meta.json');
-  const findings = scoreChild(['findings', ws]);
+  const findings = scoreCli('findings', ws);
   assert.equal(findings.status, 1, findings.stderr);
   assert.equal(findings.stderr.trim(), refusal('findings'));
   assert.equal(fs.existsSync(path.join(ws, 'findings.json')), false);
@@ -494,11 +489,11 @@ test('transcripts and findings refuse a bundled run without a meta.json or witho
   const before = readText(path.join(run('bundled-bug-15'), 'meta.json'));
   const refusal = (command) =>
     `${command}: 2 bundled runs have no record of the omp release of their vendored agents (\`bundledOmp\` in meta.json): bundled-bug-13/R1-low/run-1, bundled-bug-14/R1-low/run-1; restore their meta.json from a trusted copy, or prepare and dispatch new runs into a fresh workspace with prepare.mjs case, which records omp ${BUNDLED_OMP_VERSION}`;
-  const transcripts = scoreChild(['transcripts', ws, '--omp-sessions', sessions]);
+  const transcripts = scoreCli('transcripts', ws, '--omp-sessions', sessions);
   assert.equal(transcripts.status, 1, transcripts.stderr);
   assert.equal(transcripts.stderr.trim(), refusal('transcripts'));
   assert.equal(readText(path.join(run('bundled-bug-15'), 'meta.json')), before, 'transcripts wrote a meta.json');
-  const findings = scoreChild(['findings', ws]);
+  const findings = scoreCli('findings', ws);
   assert.equal(findings.status, 1, findings.stderr);
   assert.equal(findings.stderr.trim(), refusal('findings'));
   assert.equal(fs.existsSync(path.join(ws, 'findings.json')), false);
@@ -530,7 +525,7 @@ test('transcripts and findings name every bundled run without a release record a
     ['transcripts', ws, '--omp-sessions', sessions],
     ['findings', ws],
   ]) {
-    const child = scoreChild(args);
+    const child = scoreCli(...args);
     assert.equal(child.status, 1, child.stderr);
     assert.equal(child.stderr.trim(), refusal(args[0]));
   }
@@ -552,7 +547,7 @@ test('transcripts and findings keep a bundled refusal on one line and tell apart
     ['transcripts', ws, '--omp-sessions', sessions],
     ['findings', ws],
   ]) {
-    const child = scoreChild(args);
+    const child = scoreCli(...args);
     assert.equal(child.status, 1, child.stderr);
     const lines = child.stderr.trim().split(/\r?\n|\u0085|\u2028|\u2029/);
     assert.equal(lines.length, 1, child.stderr);
@@ -638,7 +633,7 @@ test('findings and transcripts refuse a vendored output schema of a form that th
       ['findings', ws],
       ['transcripts', ws, '--omp-sessions', sessions],
     ]) {
-      const child = scoreChild(args, script);
+      const child = spawnSync(BUN_RUNTIME, [script, ...args], { encoding: 'utf8' });
       assert.equal(child.status, 1, child.stderr);
       assert.equal(child.stderr.trim(), message);
     }
