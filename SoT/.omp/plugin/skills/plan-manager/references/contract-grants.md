@@ -159,13 +159,12 @@ The grant does not answer these questions; ask each as this contract says:
 - A temporary workaround.
 - A fact that only the user holds, such as the meaning of an ambiguous request
   or the target account.
-- The dirty-checkout question of Linked branch.
 - A failed repository hook.
 
 Ask a question that is on both lists.
 
 In a yolo run, ask no kept question before the merge. Yolo runs settles the
-path, the Mode, the effects, and the dirty checkout. A production cleanup keeps
+path, the Mode, and the effects. A production cleanup keeps
 its own question after the merge. For every other kept question, do not take
 the action. When the repository cannot settle a fact that only the user holds,
 write a `Blocked:` line in Open questions and block the run.

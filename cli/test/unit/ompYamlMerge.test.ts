@@ -159,14 +159,47 @@ describe("omp YAML merge", () => {
   it("gives the omp files of release 0.40.0 the shipped model roles and the GPT-6.3 Astra ladder", () => {
     const sotDir = join(REPO_DIR, "SoT", ".omp");
     const sotConfig = read(sotDir, "config.yml");
-    const config = mergeConfig(sotConfig, read(RELEASE_HOME, "config.yml"));
+    const releaseConfigText = read(RELEASE_HOME, "config.yml");
+    const config = mergeConfig(sotConfig, releaseConfigText);
     const sot: unknown = parse(sotConfig);
     if (!Predicate.isObject(sot)) throw new Error("Expected an omp config mapping");
     const display = sot["display"];
     if (display !== undefined && display !== null && typeof display !== "object") {
       throw new Error("Expected an omp display mapping");
     }
-    expect(parse(config)).toEqual({ ...sot, display: { ...display, showTokenUsage: true } });
+    const toPatterns = (raw: unknown): Array<{ match: string; approval: string }> => {
+      if (!Predicate.isObject(raw) || !Predicate.isObject(raw["bash"])) {
+        throw new Error("Expected bash config");
+      }
+      const patterns = raw["bash"]["patterns"];
+      if (!Array.isArray(patterns)) throw new Error("Expected array bash.patterns");
+      return patterns.map((entry: unknown) => {
+        if (
+          !Predicate.isObject(entry) ||
+          typeof entry["match"] !== "string" ||
+          typeof entry["approval"] !== "string"
+        ) {
+          throw new Error("Malformed bash pattern entry");
+        }
+        return { match: entry["match"], approval: entry["approval"] };
+      });
+    };
+    const sotPatterns = toPatterns(sot);
+    const preservedFromRelease = toPatterns(parse(releaseConfigText)).filter(
+      (rule) =>
+        !sotPatterns.some((kit) => kit.match === rule.match && kit.approval === rule.approval),
+    );
+    expect(parse(config)).toEqual({
+      ...sot,
+      display: { ...display, showTokenUsage: true },
+      bash: {
+        patterns: [
+          ...sotPatterns.filter((rule) => rule.approval === "deny"),
+          ...preservedFromRelease,
+          ...sotPatterns.filter((rule) => rule.approval === "allow"),
+        ],
+      },
+    });
     expect(parse(config)).toMatchObject({
       modelRoles: {
         astra: "openai-codex/gpt-6.3-astra:xhigh",

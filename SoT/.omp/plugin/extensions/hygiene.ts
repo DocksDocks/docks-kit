@@ -39,6 +39,7 @@ import {
   toError,
 } from "./docks-kit-cli-core.ts";
 import {
+  createDockerCheckCache,
   createdStashes,
   creationReminder,
   detectResources,
@@ -52,12 +53,14 @@ import {
   stillExists,
   stopReminder,
 } from "./hygiene-core.ts";
+import { guardBashSegments, guardEvalCode } from "./hygiene-guards-core.ts";
 import {
   commandBaseName,
   lastAbsoluteLine,
   matchesTrigger,
-  QUOTED_OR_ESCAPED,
-  splitShellSegments,
+  ROOT_SCOPE,
+  type ScopedSegment,
+  scopedSegments,
 } from "./hygiene-shell-core.ts";
 import { claimSweep, mtimeMs, STAMP_FILE, sweepDue } from "./hygiene-sweep-core.ts";
 
@@ -74,6 +77,7 @@ function installVersion(): string | undefined {
 const MAX_REMINDED = 1_024;
 const MAX_PENDING_LEDGER = 1_024;
 const MAX_STASH_SNAPSHOTS = 256;
+const MAX_PARSED_SEGMENTS = 256;
 
 function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
   map.delete(key);
@@ -142,6 +146,7 @@ function recordResource(resource: HygieneResource): void {
  * tool_result, so that handler removes the snapshot of such a call.
  */
 const stashSnapshots = new Map<string, ReadonlyMap<string, ReadonlySet<string>>>();
+const parsedSegmentsCache = new Map<string, ReadonlyArray<ScopedSegment>>();
 
 function textResult(
   text: string,
@@ -165,9 +170,8 @@ function bashCall(
   return { command, cwd: ctx.cwd };
 }
 
-function mayStash(command: string): boolean {
-  if (!QUOTED_OR_ESCAPED.test(command)) return command.includes("stash");
-  return splitShellSegments(command).some(
+function mayStashSegments(segments: ReadonlyArray<ScopedSegment>): boolean {
+  return segments.some(
     (segment) =>
       segment.words.some((word) => commandBaseName(word).toLowerCase() === "git") &&
       segment.words.includes("stash"),
@@ -189,11 +193,15 @@ function mayStash(command: string): boolean {
  * list git cannot read in that time gets no snapshot, so the call then
  * records no stash there.
  */
-async function stashesBefore(event: ToolCallEvent, ctx: ExtensionContext): Promise<void> {
+async function stashesBefore(
+  event: ToolCallEvent,
+  ctx: ExtensionContext,
+  segments: ReadonlyArray<ScopedSegment>,
+): Promise<void> {
   if (event.toolName !== "bash" || event.toolCallId === undefined) return;
   const command = event.input?.["command"];
-  if (typeof command !== "string" || !mayStash(command)) return;
-  const { stashes } = detectResources(command, ctx.cwd, "", homedir());
+  if (typeof command !== "string" || !mayStashSegments(segments)) return;
+  const { stashes } = detectResources(command, ctx.cwd, "", homedir(), process.platform, segments);
   if (stashes.length === 0) return;
   const snapshot = new Map<string, ReadonlySet<string>>();
   await Promise.all(
@@ -215,7 +223,11 @@ async function resourceLines(
 ): Promise<Array<string>> {
   const id = event.toolCallId;
   const snapshot = id === undefined ? undefined : stashSnapshots.get(id);
-  if (id !== undefined) stashSnapshots.delete(id);
+  const cachedSegments = id === undefined ? undefined : parsedSegmentsCache.get(id);
+  if (id !== undefined) {
+    stashSnapshots.delete(id);
+    parsedSegmentsCache.delete(id);
+  }
   const failed = Object.is(event.isError, true);
   // A failed call can still have added a stash entry, as in
   // `git stash push -q && false`, so the stash lists are compared also then.
@@ -236,6 +248,8 @@ async function resourceLines(
             })
             .join("\n"),
     homedir(),
+    process.platform,
+    cachedSegments,
   );
   const resources: Array<HygieneResource> = failed ? [] : detected.resources;
   resources.push(...(await createdStashes(detected.stashes, snapshot)));
@@ -324,12 +338,33 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
   });
 
   pi.on("tool_call", async (event, ctx) => {
-    // omp blocks the call when a tool_call handler throws, so a failed stash
-    // read must end here. The call then records no stash.
-    try {
-      await stashesBefore(event, ctx);
-    } catch {
-      // Nothing to do: createdStashes finds no snapshot.
+    const isSubagent = ctx.agent?.kind === "sub";
+    if (event.toolName === "bash") {
+      const command = event.input?.["command"];
+      if (typeof command === "string") {
+        const segments = scopedSegments(command, ROOT_SCOPE);
+        const blocked = guardBashSegments(segments, ctx.cwd, homedir(), process.env, isSubagent);
+        if (blocked !== undefined) return blocked;
+        if (event.toolCallId !== undefined) {
+          setBounded(parsedSegmentsCache, event.toolCallId, segments, MAX_PARSED_SEGMENTS);
+        }
+        // omp blocks the call when a tool_call handler throws, so a failed stash
+        // read must end here. The call then records no stash.
+        try {
+          await stashesBefore(event, ctx, segments);
+        } catch {
+          // Nothing to do: createdStashes finds no snapshot.
+        }
+      }
+      return undefined;
+    }
+    if (event.toolName === "eval") {
+      const code = event.input?.["code"];
+      if (typeof code === "string") {
+        const blocked = guardEvalCode(code, ctx.cwd, homedir(), process.env, isSubagent);
+        if (blocked !== undefined) return blocked;
+      }
+      return undefined;
     }
     return undefined;
   });
@@ -349,7 +384,10 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
   });
 
   pi.on("tool_execution_end", async (event) => {
-    if (event.toolCallId !== undefined) stashSnapshots.delete(event.toolCallId);
+    if (event.toolCallId !== undefined) {
+      stashSnapshots.delete(event.toolCallId);
+      parsedSegmentsCache.delete(event.toolCallId);
+    }
     return undefined;
   });
 
@@ -360,11 +398,12 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
       // Each check holds the resource as it was when this stop started.
       const pending = [...pendingLedger.entries()];
       const stashCache: StashListCache = new Map();
+      const dockerCache = createDockerCheckCache(pending.map(([, resource]) => resource));
       const states = await Promise.all(
         pending.map(async ([key, resource]) => ({
           key,
           resource,
-          exists: await stillExists(resource, stashCache),
+          exists: await stillExists(resource, stashCache, dockerCache),
         })),
       );
       const verified: Array<HygieneResource> = [];

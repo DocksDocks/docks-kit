@@ -143,11 +143,10 @@ bash:
   # yolo, so every rm shape that the critical check can flag is a deny.
   patterns:
     # Deny: rm of the home directory or the filesystem root, sudo before rm,
-    # rm with an r or f option before an absolute path, recursive rm (bare, by
-    # path, or after any word such as env, xargs, find -exec, or git), bulk
-    # removal through find -delete, find -exec rm, and xargs rm, HOME
-    # reassignment, a force push to main or master, and a $ or a backtick
-    # after git push.
+    # recursive rm before an absolute path, recursive rm (bare, by path, or
+    # after any word such as env, xargs, find -exec, or git), bulk removal
+    # through find -delete, find -exec rm, and xargs rm, HOME reassignment,
+    # and a force push to main or master.
     - { match: "rm /", approval: deny }
     - { match: "rm / *", approval: deny }
     - { match: "rm * /", approval: deny }
@@ -252,18 +251,12 @@ bash:
     - { match: "*/sudo */rm *", approval: deny }
     - { match: "rm *-*r* /*", approval: deny }
     - { match: "rm *-*R* /*", approval: deny }
-    - { match: "rm *-*f* /*", approval: deny }
-    - { match: "rm *-*F* /*", approval: deny }
     - { match: "rm *--no-preserve-root*", approval: deny }
     - { match: "* rm *-*r* /*", approval: deny }
     - { match: "* rm *-*R* /*", approval: deny }
-    - { match: "* rm *-*f* /*", approval: deny }
-    - { match: "* rm *-*F* /*", approval: deny }
     - { match: "* rm *--no-preserve-root*", approval: deny }
     - { match: "*/rm *-*r* /*", approval: deny }
     - { match: "*/rm *-*R* /*", approval: deny }
-    - { match: "*/rm *-*f* /*", approval: deny }
-    - { match: "*/rm *-*F* /*", approval: deny }
     - { match: "*/rm *--no-preserve-root*", approval: deny }
     - { match: "rm *-r *", approval: deny }
     - { match: "rm *-r", approval: deny }
@@ -457,14 +450,5 @@ bash:
     - { match: "git push -f origin main *", approval: deny }
     - { match: "git push -f origin master", approval: deny }
     - { match: "git push -f origin master *", approval: deny }
-    # A $ or a backtick anywhere after git push: the matcher reads the text
-    # before the shell expands it, so it cannot tell a branch name from +main
-    # or --force. An unquoted value inside a word also splits into more words.
-    # A deny, not a prompt: the agent reads the refusal and writes the ref
-    # literally (git push -u origin HEAD). No person is asked.
-    # The leading * also reaches a git push after a shell keyword such as do,
-    # after a wrapper such as env, and after a path such as /usr/bin/git.
-    - { match: "*git push *$*", approval: deny }
-    - { match: "*git push *`*", approval: deny }
     # Allow: the macOS trash command.
     - { match: "trash *", approval: allow }

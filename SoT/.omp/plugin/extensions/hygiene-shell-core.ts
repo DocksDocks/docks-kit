@@ -251,8 +251,21 @@ export function scopedSegments(command: string, rootScope: string): Array<Scoped
       } else if (char === "`") {
         index = readBacktick(index);
       } else {
-        current.text += char;
+        const chunkStart = index;
         index++;
+        while (index < command.length) {
+          const inner = command[index];
+          if (
+            inner === '"' ||
+            inner === "\\" ||
+            inner === "`" ||
+            (inner === "$" && command[index + 1] === "(")
+          ) {
+            break;
+          }
+          index++;
+        }
+        current.text += command.slice(chunkStart, index);
       }
     }
     return index + 1;
@@ -346,17 +359,41 @@ export function scopedSegments(command: string, rootScope: string): Array<Scoped
       }
     } else {
       const current = startToken();
-      if (
-        char === "(" &&
-        words.length === 0 &&
-        !current.quoted &&
-        FUNCTION_NAME.test(current.text)
-      ) {
-        skipsCommands = true;
+      if (char === "(") {
+        if (words.length === 0 && !current.quoted && FUNCTION_NAME.test(current.text)) {
+          skipsCommands = true;
+        }
+        current.text += "(";
+        current.lastUnquoted = index;
+        index++;
+      } else {
+        const chunkStart = index;
+        index++;
+        while (index < command.length) {
+          const inner = command[index];
+          if (
+            inner === "'" ||
+            inner === '"' ||
+            inner === "\\" ||
+            inner === "`" ||
+            inner === " " ||
+            inner === "\t" ||
+            inner === "\r" ||
+            inner === "\n" ||
+            inner === "(" ||
+            inner === ")" ||
+            inner === ";" ||
+            inner === "|" ||
+            inner === "&" ||
+            (inner === "$" && command[index + 1] === "(")
+          ) {
+            break;
+          }
+          index++;
+        }
+        current.text += command.slice(chunkStart, index);
+        current.lastUnquoted = index - 1;
       }
-      current.text += char;
-      current.lastUnquoted = index;
-      index++;
     }
   }
   finishSegment(undefined);

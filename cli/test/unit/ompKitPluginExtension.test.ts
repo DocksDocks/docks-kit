@@ -2838,6 +2838,7 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
     for (const file of [
       "hygiene.ts",
       "hygiene-core.ts",
+      "hygiene-guards-core.ts",
       "hygiene-shell-core.ts",
       "hygiene-sweep-core.ts",
       "docks-kit-cli-core.ts",

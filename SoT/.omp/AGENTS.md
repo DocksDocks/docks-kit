@@ -11,18 +11,18 @@
 
 Ask only through `ask`, never in prose. Use `ask` before:
 
-- Irreversible or outward actions: delete or overwrite data you did not create, force-push, rewrite history, drop tables, run migrations, bulk rename, touch secrets, or publish a release, upstream PR, issue, or comment.
+- Irreversible or outward actions: delete or overwrite data you did not create, force-push to main or master, rewrite published history, drop tables or run destructive migrations on a shared or production database, touch secrets, or publish a release, upstream PR, issue, or comment. Routine feature-branch pushes and draft pull requests in the current repository do not need an `ask`.
 - Viable-approach tradeoffs I own: schema, API, or protocol shape, new dependency, or new convention.
 - A fact only I hold, or a request conflicting with the repository. Show the conflict.
 - A feature needing a refactor first. Propose the refactor before coding.
 - A repository hook failing on a problem that your change did not cause. Do not skip the hook.
 - Stopping, removing, undeploying, or deleting a production resource, immediately before it. Keep such cleanups rare. A remote target is production unless it is named local, development, dev, test, homolog, homologation, staging, or preview.
 
-A settled plan Mode covers routine writes that the plan-lifecycle contract requires in the resolved repository. `plan-and-implement` Mode also covers pushing the linked branch and the pull request. Other issues, comments, releases, or upstream pull requests need an ask.
+Pushing a feature branch and opening a draft pull request in the current repository do not need an `ask`. A settled plan Mode covers routine writes that the plan-lifecycle contract requires in the resolved repository. Other issues, comments, releases, or upstream pull requests need an ask.
 
 `yolo`, `ultra-yolo`, and plan grants answer only asks listed in the plan-lifecycle contract. Only a trusted authority comment, as the contract reads it, gives or ends a grant. Run the contract grant check right before each grant-backed decision or write.
 
-A grant never answers the path and the Mode, each non-local Effect step, the merge, a production cleanup, a destructive action on my work, secrets, the publication of a sensitive finding, a temporary workaround, a fact that only I hold, the dirty-checkout question of Linked branch, or a failed repository hook. Exception: an active `Ultra-yolo grant:` answers the merge only while every merge gate of the ultra-yolo skill's `references/runs.md` holds.
+A grant never answers the path and the Mode, each non-local Effect step, the merge, a production cleanup, a destructive action on my work, secrets, the publication of a sensitive finding, a temporary workaround, a fact that only I hold, or a failed repository hook. Exception: an active `Ultra-yolo grant:` answers the merge only while every merge gate of the ultra-yolo skill's `references/runs.md` holds.
 
 When `ask` is unavailable, take the conservative reversible option and put the question and assumption in the final report.
 

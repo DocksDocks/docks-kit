@@ -55,6 +55,18 @@ const STASH_LIST_FORMAT = "--format=%H%x00%h%x00%gs";
 export const SCRATCH_TIMEOUT_MS = 60_000;
 export const REPORT_TIMEOUT_MS = 120_000;
 const COMMAND_TEXT_LIMIT = 120;
+const HEX_CONTAINER_ID = /^[0-9a-f]{12,64}$/i;
+
+export const NON_PRODUCTION_TARGETS: ReadonlySet<string> = new Set([
+  "local",
+  "development",
+  "dev",
+  "test",
+  "homolog",
+  "homologation",
+  "staging",
+  "preview",
+]);
 
 const RM_NOTE = "Add `--rm` to `docker run` so that Docker removes the container when it stops.";
 const SCRATCH_NOTE =
@@ -198,6 +210,7 @@ export function detectResources(
   output: string | (() => string),
   home: string,
   platform: NodeJS.Platform = process.platform,
+  preparsedSegments?: ReadonlyArray<ScopedSegment>,
 ): { resources: Array<HygieneResource>; notes: Array<string>; stashes: Array<string> } {
   const found = new Map<string, HygieneResource>();
   const notes: Array<string> = [];
@@ -230,7 +243,7 @@ export function detectResources(
     return state;
   };
 
-  const segments = scopedSegments(command, ROOT_SCOPE);
+  const segments = preparsedSegments ?? scopedSegments(command, ROOT_SCOPE);
   const owned = ownedOutput(segments, output);
   for (const segment of segments) {
     const { assignments, words, assignsShell } = commandWords(segment.words);
@@ -291,9 +304,17 @@ export function detectResources(
           : dockerEnvironment(state.dockerEnvironment, assignments),
     };
     detectCreation(context, home, owned, platform, findings);
-    const text = segment.words.map(quote).join(" ").slice(0, COMMAND_TEXT_LIMIT);
-    for (const rule of otherRules(context, segment.background)) {
-      findings.resource({ kind: "other", category: rule.category, command: text, hint: rule.hint });
+    const matchedOther = otherRules(context, segment.background);
+    if (matchedOther.length > 0) {
+      const text = segment.words.map(quote).join(" ").slice(0, COMMAND_TEXT_LIMIT);
+      for (const rule of matchedOther) {
+        findings.resource({
+          kind: "other",
+          category: rule.category,
+          command: text,
+          hint: rule.hint,
+        });
+      }
     }
     const stash = stashDirectory(context, home);
     if (stash !== undefined) stashes.add(stash);
@@ -881,11 +902,51 @@ async function commonGitDir(directory: string): Promise<string | undefined> {
   }
 }
 
+async function dockerContainerIds(target: DockerTarget): Promise<ReadonlySet<string> | undefined> {
+  try {
+    const result = await run("docker", [...target.options, "ps", "-aq"], {
+      env: { ...process.env, ...target.environment },
+      timeoutMs: DOCKER_CHECK_TIMEOUT_MS,
+    });
+    if (result.code !== 0) return undefined;
+    const ids = new Set<string>();
+    for (const raw of result.stdout.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (line !== "") ids.add(line);
+    }
+    return ids;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface DockerCheckCache {
+  readonly batchedTargets: ReadonlySet<string>;
+  readonly containerIds: Map<string, Promise<ReadonlySet<string> | undefined>>;
+}
+
+export function createDockerCheckCache(
+  resources: ReadonlyArray<HygieneResource>,
+): DockerCheckCache {
+  const counts = new Map<string, number>();
+  for (const resource of resources) {
+    if (resource.kind !== "container") continue;
+    const prefix = dockerPrefix(resource.docker);
+    counts.set(prefix, (counts.get(prefix) ?? 0) + 1);
+  }
+  const batchedTargets = new Set<string>();
+  for (const [prefix, count] of counts) {
+    if (count > 1) batchedTargets.add(prefix);
+  }
+  return { batchedTargets, containerIds: new Map() };
+}
+
 export type StashListCache = Map<string, Promise<Array<StashEntry> | undefined>>;
 
 export async function stillExists(
   resource: HygieneResource,
   stashCache?: StashListCache,
+  dockerCache?: DockerCheckCache,
 ): Promise<boolean> {
   let exists: boolean | Promise<boolean>;
   switch (resource.kind) {
@@ -903,9 +964,36 @@ export async function stillExists(
         `label=com.docker.compose.project.working_dir=${resource.workingDir}`,
       ]);
       break;
-    case "container":
-      exists = dockerListsAny(resource.docker, ["ps", "-aq", "--filter", `id=${resource.id}`]);
+    case "container": {
+      const prefix = dockerPrefix(resource.docker);
+      if (dockerCache?.batchedTargets.has(prefix) === true) {
+        let pending = dockerCache.containerIds.get(prefix);
+        if (pending === undefined) {
+          pending = dockerContainerIds(resource.docker);
+          dockerCache.containerIds.set(prefix, pending);
+        }
+        const ids = await pending;
+        if (ids === undefined || ids.size === 0) {
+          exists = false;
+        } else {
+          let matched = false;
+          for (const line of ids) {
+            if (
+              !HEX_CONTAINER_ID.test(line) ||
+              line.startsWith(resource.id) ||
+              resource.id.startsWith(line)
+            ) {
+              matched = true;
+              break;
+            }
+          }
+          exists = matched;
+        }
+      } else {
+        exists = dockerListsAny(resource.docker, ["ps", "-aq", "--filter", `id=${resource.id}`]);
+      }
       break;
+    }
     case "stash": {
       // The read uses the common git directory, so it also works after the
       // agent removes the worktree where the command ran. A failed read gives

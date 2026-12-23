@@ -208,7 +208,55 @@ describe("retired omp config keys", () => {
     );
     const upgraded = Result.getOrThrow(prepareConfig(sot, release));
     expect(upgraded.pruned).toEqual(["display.showTokenUsage"]);
-    expect(parse(upgraded.text)).toEqual(parse(sot));
+    const toPatterns = (raw: unknown): Array<{ match: string; approval: string }> => {
+      if (typeof raw !== "object" || raw === null || !("bash" in raw)) {
+        throw new Error("Expected bash config");
+      }
+      const { bash } = raw;
+      if (typeof bash !== "object" || bash === null || !("patterns" in bash)) {
+        throw new Error("Expected bash.patterns");
+      }
+      const { patterns } = bash;
+      if (!Array.isArray(patterns)) throw new Error("Expected array bash.patterns");
+      return patterns.map((entry: unknown) => {
+        if (
+          typeof entry !== "object" ||
+          entry === null ||
+          !("match" in entry) ||
+          !("approval" in entry) ||
+          typeof entry.match !== "string" ||
+          typeof entry.approval !== "string"
+        ) {
+          throw new Error("Malformed bash pattern entry");
+        }
+        return { match: entry.match, approval: entry.approval };
+      });
+    };
+    const parsedUpgraded: unknown = parse(upgraded.text);
+    const parsedSot: unknown = parse(sot);
+    if (
+      typeof parsedUpgraded !== "object" ||
+      parsedUpgraded === null ||
+      typeof parsedSot !== "object" ||
+      parsedSot === null
+    ) {
+      throw new Error("Expected config mappings");
+    }
+    const sotPatterns = toPatterns(parsedSot);
+    const preservedFromRelease = toPatterns(parse(release)).filter(
+      (rule) =>
+        !sotPatterns.some((kit) => kit.match === rule.match && kit.approval === rule.approval),
+    );
+    expect(parsedUpgraded).toEqual({
+      ...parsedSot,
+      bash: {
+        patterns: [
+          ...sotPatterns.filter((rule) => rule.approval === "deny"),
+          ...preservedFromRelease,
+          ...sotPatterns.filter((rule) => rule.approval === "allow"),
+        ],
+      },
+    });
 
     const chosen = Result.getOrThrow(prepareConfig(sot, "display:\n  showTokenUsage: false\n"));
     expect(chosen.pruned).toEqual([]);
