@@ -121,7 +121,7 @@ through `/fast`.
 
 The four review agents inherit the live tier of the main session. In a new
 session after a toggle, they request the tier of `tier.openai`. GPT-6.3 Astra
-serves Fast but not Ultrafast, so under `ultrafast` omp 19.8.9 sends their
+serves Fast but not Ultrafast, so under `ultrafast` omp 19.8.11 sends their
 GPT-6.3 Astra requests at `priority`. A running session keeps the tier that it
 started with.
 
