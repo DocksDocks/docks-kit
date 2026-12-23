@@ -53,7 +53,12 @@ import {
   stillExists,
   stopReminder,
 } from "./hygiene-core.ts";
-import { guardBashSegments, guardEvalCode } from "./hygiene-guards-core.ts";
+import {
+  extractAskPromptText,
+  guardBashSegments,
+  guardEvalCode,
+  isAskApprovalValid,
+} from "./hygiene-guards-core.ts";
 import {
   commandBaseName,
   lastAbsoluteLine,
@@ -79,6 +84,7 @@ const MAX_REMINDED = 1_024;
 const MAX_PENDING_LEDGER = 1_024;
 const MAX_STASH_SNAPSHOTS = 256;
 const MAX_PARSED_SEGMENTS = 256;
+const MAX_ASK_PROMPTS = 64;
 
 function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
   map.delete(key);
@@ -274,8 +280,11 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
    */
   let sweepError: string | undefined;
   let cliNotice: Promise<string | undefined> | undefined;
-  let pendingAskCommand: string | undefined;
+  let pendingAsk:
+    | { readonly toolName: string; readonly command: string; readonly key: string }
+    | undefined;
   let approvedAskCommand: string | undefined;
+  const askPrompts = new Map<string, string>();
 
   const applyGuardBlock = (
     blocked:
@@ -289,14 +298,15 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
     if (isSubagent || blocked.tier === "hard") {
       return { block: true, reason: blocked.reason };
     }
-    const key = `${toolName}\u0000${rawText.trim()}`;
+    const trimmed = rawText.trim();
+    const key = `${toolName}\u0000${trimmed}`;
     if (approvedAskCommand === key) {
       approvedAskCommand = undefined;
-      pendingAskCommand = undefined;
+      pendingAsk = undefined;
       return undefined;
     }
     approvedAskCommand = undefined;
-    pendingAskCommand = key;
+    pendingAsk = { toolName, command: trimmed, key };
     return { block: true, reason: blocked.reason };
   };
 
@@ -366,6 +376,28 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
   pi.on("tool_call", async (event, ctx) => {
     try {
       const isSubagent = ctx.agent?.kind === "sub";
+      if (!isSubagent && event.toolName === "ask") {
+        if (event.toolCallId !== undefined) {
+          setBounded(
+            askPrompts,
+            event.toolCallId,
+            extractAskPromptText(event.input),
+            MAX_ASK_PROMPTS,
+          );
+        }
+        return undefined;
+      }
+      if (!isSubagent && approvedAskCommand !== undefined) {
+        const currentKey =
+          event.toolName === "bash" && typeof event.input?.["command"] === "string"
+            ? `bash\u0000${event.input["command"].trim()}`
+            : event.toolName === "eval" && typeof event.input?.["code"] === "string"
+              ? `eval\u0000${event.input["code"].trim()}`
+              : undefined;
+        if (currentKey !== approvedAskCommand) {
+          approvedAskCommand = undefined;
+        }
+      }
       if (event.toolName === "bash") {
         const command = event.input?.["command"];
         if (typeof command === "string") {
@@ -413,14 +445,28 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
   });
 
   pi.on("tool_result", async (event, ctx) => {
-    if (
-      ctx.agent?.kind !== "sub" &&
-      event.toolName === "ask" &&
-      !Object.is(event.isError, true) &&
-      pendingAskCommand !== undefined
-    ) {
-      approvedAskCommand = pendingAskCommand;
-      pendingAskCommand = undefined;
+    const recordedAskPrompt =
+      event.toolCallId === undefined ? undefined : askPrompts.get(event.toolCallId);
+    if (event.toolCallId !== undefined) {
+      askPrompts.delete(event.toolCallId);
+    }
+    if (ctx.agent?.kind !== "sub" && event.toolName === "ask" && pendingAsk !== undefined) {
+      if (
+        isAskApprovalValid(
+          pendingAsk.toolName,
+          pendingAsk.command,
+          recordedAskPrompt,
+          event,
+          ctx.cwd,
+          homedir(),
+          process.env,
+        )
+      ) {
+        approvedAskCommand = pendingAsk.key;
+        pendingAsk = undefined;
+      } else {
+        approvedAskCommand = undefined;
+      }
     }
     let lines: Array<string>;
     try {
@@ -439,13 +485,15 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
     if (event.toolCallId !== undefined) {
       stashSnapshots.delete(event.toolCallId);
       parsedSegmentsCache.delete(event.toolCallId);
+      askPrompts.delete(event.toolCallId);
     }
     return undefined;
   });
 
   pi.on("session_stop", async (event) => {
-    pendingAskCommand = undefined;
+    pendingAsk = undefined;
     approvedAskCommand = undefined;
+    askPrompts.clear();
     try {
       if (Object.is(event.stop_hook_active, true)) return undefined;
       if (pendingLedger.size === 0) return undefined;

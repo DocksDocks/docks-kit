@@ -513,6 +513,7 @@ const AWS_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--ca-bundle",
   "--cli-read-timeout",
   "--cli-connect-timeout",
+  "--cli-binary-format",
   "--color",
   "--query",
   "--cli-input-json",
@@ -561,6 +562,7 @@ const GH_DESTRUCTIVE_GROUPS: ReadonlySet<string> = new Set([
   "secret",
   "variable",
   "codespace",
+  "cs",
   "gist",
   "issue",
   "label",
@@ -574,6 +576,23 @@ const GH_DESTRUCTIVE_GROUPS: ReadonlySet<string> = new Set([
   "extension",
   "alias",
   "attestation",
+]);
+const GH_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
+  "-y",
+  "--yes",
+  "-f",
+  "--force",
+  "--confirm",
+  "-w",
+  "--web",
+  "-d",
+  "--draft",
+  "-p",
+  "--prerelease",
+  "--cleanup-tag",
+  "-h",
+  "--help",
+  "--version",
 ]);
 const GH_NESTED_DELETE_RESOURCES: ReadonlySet<string> = new Set([
   "deploy-key",
@@ -1279,9 +1298,16 @@ function hasHomeExpansion(operand: string): boolean {
   );
 }
 
+function isTempSubdirPath(normalizedParent: string): boolean {
+  return (
+    /^\/(?:var\/)?tmp\/[^/]+(?:\/|$)/.test(normalizedParent) ||
+    /^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\/[^/]+(?:\/|$)/.test(normalizedParent)
+  );
+}
+
 function isProtectedGlobDir(normalizedParent: string, normalizedHome: string): boolean {
   const clean = normalizedParent === "/" ? "/" : normalizedParent.replace(/\/+$/, "");
-  if (/^\/(?:var\/)?tmp\/[^/]+(?:\/|$)/.test(clean)) return false;
+  if (isTempSubdirPath(clean)) return false;
   if (clean === normalizedHome) return true;
   if (PROTECTED_SYSTEM_GLOB_DIRS.has(clean)) return true;
   if (/^\/(?:home|Users)\/[^/]+$/.test(clean)) return true;
@@ -1302,7 +1328,7 @@ function checkGlobOperand(
     const normalizedPrefix = posix.normalize(beforeGlob);
     const parentRaw = beforeGlob.endsWith("/") ? normalizedPrefix : posix.dirname(normalizedPrefix);
     const parent = parentRaw === "/" ? "/" : parentRaw.replace(/\/+$/, "");
-    if (/^\/tmp\/[^/]+(?:\/|$)/.test(parent) || /^\/var\/tmp\/[^/]+(?:\/|$)/.test(parent)) {
+    if (isTempSubdirPath(parent)) {
       return undefined;
     }
     const depth = parent === "/" ? 0 : parent.split("/").filter((part) => part !== "").length;
@@ -2530,24 +2556,53 @@ function guardDatabaseClient(
   );
 }
 
+function stripGhGlobalFlags(args: ReadonlyArray<string>): Array<string> {
+  const result: Array<string> = [];
+  let optionsEnded = false;
+  for (let index = 0; index < args.length; index++) {
+    const word = args[index] ?? "";
+    if (!optionsEnded && word === "--") {
+      optionsEnded = true;
+      result.push(word);
+      continue;
+    }
+    if (!optionsEnded) {
+      if (word === "-R" || word === "--repo" || word === "--hostname") {
+        index++;
+        continue;
+      }
+      if (
+        (word.startsWith("-R") && word.length > 2) ||
+        word.startsWith("--repo=") ||
+        word.startsWith("--hostname=")
+      ) {
+        continue;
+      }
+    }
+    result.push(word);
+  }
+  return result;
+}
+
 function guardGh(args: ReadonlyArray<string>, isSubagent: boolean): GuardBlock | undefined {
-  const sub0 = args[0];
-  const sub1 = args[1];
+  const normalizedArgs = stripGhGlobalFlags(args);
+  const sub0 = normalizedArgs[0];
+  const sub1 = normalizedArgs[1];
   if (sub0 === undefined) return undefined;
   if (GH_READONLY_SUBCOMMANDS.has(sub0)) return undefined;
   if ((sub0 === "run" || sub0 === "cache") && sub1 === "delete") return undefined;
 
   if (sub0 === "api") {
     let optionsEnded = false;
-    for (let index = 1; index < args.length; index++) {
-      const word = args[index] ?? "";
+    for (let index = 1; index < normalizedArgs.length; index++) {
+      const word = normalizedArgs[index] ?? "";
       if (!optionsEnded && word === "--") {
         optionsEnded = true;
         continue;
       }
       if (optionsEnded) break;
       if (word === "-X" || word === "--method") {
-        if ((args[index + 1] ?? "").toUpperCase() === "DELETE") {
+        if ((normalizedArgs[index + 1] ?? "").toUpperCase() === "DELETE") {
           return block(
             isSubagent
               ? "In a subagent, do not run gh api -X DELETE. Report it in your final answer."
@@ -2581,11 +2636,17 @@ function guardGh(args: ReadonlyArray<string>, isSubagent: boolean): GuardBlock |
   if (!GH_DESTRUCTIVE_GROUPS.has(sub0)) return undefined;
 
   const subPositionals: Array<string> = [];
-  for (let index = 1; index < args.length; index++) {
-    const word = args[index] ?? "";
+  for (let index = 1; index < normalizedArgs.length; index++) {
+    const word = normalizedArgs[index] ?? "";
     if (word === "--") break;
     if (word.startsWith("-")) {
-      if (!word.includes("=")) index++;
+      if (
+        !word.includes("=") &&
+        !(word.length > 2 && !word.startsWith("--")) &&
+        !GH_BOOLEAN_FLAGS.has(word)
+      ) {
+        index++;
+      }
       continue;
     }
     subPositionals.push(word);
@@ -2779,7 +2840,8 @@ function guardRemoteProvider(
         continue;
       }
       flyPositionals.push(word);
-      if (flyPositionals.length >= 2) break;
+      const maxPositionals = flyPositionals[0]?.toLowerCase() === "extensions" ? 3 : 2;
+      if (flyPositionals.length >= maxPositionals) break;
     }
     if (flyPositionals.some((word) => isDestructiveProviderVerb(name, word))) {
       hasDestructive = true;
@@ -2801,7 +2863,13 @@ function guardRemoteProvider(
       if (word.startsWith("-")) {
         const eq = word.indexOf("=");
         const flag = eq > 0 ? word.slice(0, eq) : word;
-        if (eq < 0 && (REMOTE_TARGET_FLAGS.has(flag) || REMOTE_GENERIC_VALUE_FLAGS.has(flag))) {
+        const isVercelBoolean =
+          name === "vercel" && (flag === "-f" || flag === "--force" || flag === "--yes");
+        if (
+          eq < 0 &&
+          !isVercelBoolean &&
+          (REMOTE_TARGET_FLAGS.has(flag) || REMOTE_GENERIC_VALUE_FLAGS.has(flag))
+        ) {
           index++;
         }
         continue;
@@ -2942,11 +3010,14 @@ function guardSsh(
         isRemoteProductionHostDestructiveSegment(seg, depth + 1, isSubagent),
       )
     ) {
+      const tier = innerBlocked?.tier === "hard" ? "hard" : "ask";
       return block(
         isSubagent
           ? "In a subagent, do not run destructive commands over ssh against a production host. Report them in your final answer."
-          : "Do not run destructive commands over ssh against a production host without asking first.",
-        "ask",
+          : tier === "hard" && innerBlocked !== undefined
+            ? innerBlocked.reason
+            : "Do not run destructive commands over ssh against a production host without asking first.",
+        tier,
       );
     }
   }
@@ -4115,4 +4186,553 @@ export function guardEvalCode(
   }
 
   return firstAskBlock;
+}
+
+const ASK_REFUSAL_RE =
+  /\b(?:no|nope|nah|cancel(?:led|ed)?|abort(?:ed)?|reject(?:ed)?|deny|denied|skip(?:ped)?|keep|leave|stop|don['’]t|do\s+not|decline(?:d)?|never|refuse(?:d)?|negative)\b/i;
+const ASK_AFFIRMATIVE_RE =
+  /\b(?:yes|yeah|yep|yup|sure|allow(?:ed)?|approve(?:d)?|proceed|confirm(?:ed)?|run|ok(?:ay)?|continue|go\s+ahead|do\s+it|delete|reset|clean|drop|remove|restore|destroy|discard|clear|purge|prune|terminate|uninstall|apply|sync|execute)\b/i;
+const ASK_ABORT_CONTENT_RE =
+  /\b(?:timed\s+out|no\s+answer\s+before\s+the\s+timeout|ask\s+interrupted\s+by\s+message|cancelled\s+by\s+the\s+user|was\s+cancelled)\b/i;
+const ASK_ACTION_WORDS: ReadonlySet<string> = new Set([
+  "restore",
+  "reset",
+  "clean",
+  "checkout",
+  "stash",
+  "drop",
+  "clear",
+  "rm",
+  "branch",
+  "delete",
+  "destroy",
+  "uninstall",
+  "down",
+  "purge",
+  "sync",
+  "prune",
+  "truncate",
+  "flushall",
+  "flushdb",
+  "dropdatabase",
+  "dropdb",
+  "stop",
+  "terminate",
+  "remove",
+  "undeploy",
+  "wipe",
+  "deprovision",
+  "teardown",
+  "cleanup",
+  "deletefile",
+  "rb",
+  "rmdir",
+  "del",
+  "api",
+  "release",
+  "issue",
+  "secret",
+  "repo",
+  "codespace",
+  "cs",
+  "compose",
+  "hard",
+]);
+const ASK_ENV_TARGET_KEYS: ReadonlySet<string> = new Set([
+  "PGHOST",
+  "PGSERVICE",
+  "MYSQL_HOST",
+  "DOCKER_HOST",
+  "DOCKER_CONTEXT",
+  "CONTAINER_HOST",
+  "DATABASE_URL",
+  "AWS_PROFILE",
+]);
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replaceAll("&amp;", "&")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&#39;", "'")
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&apos;", "'")
+    .replaceAll("&nbsp;", " ");
+}
+
+function stripHtmlTags(text: string): string {
+  return decodeHtmlEntities(text.replace(/<[^>]+>/g, " "))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function extractAskPromptText(input: unknown): string {
+  if (typeof input === "string") return stripHtmlTags(input);
+  if (!isPlainRecord(input)) return "";
+  const parts: Array<string> = [];
+  if (typeof input["html"] === "string") {
+    parts.push(stripHtmlTags(input["html"]));
+  }
+  const questions = input["questions"];
+  if (Array.isArray(questions)) {
+    for (const item of questions) {
+      if (typeof item === "string") {
+        parts.push(item);
+      } else if (isPlainRecord(item)) {
+        if (typeof item["question"] === "string") parts.push(item["question"]);
+        if (typeof item["header"] === "string") parts.push(item["header"]);
+        if (typeof item["prompt"] === "string") parts.push(item["prompt"]);
+        const options = item["options"];
+        if (Array.isArray(options)) {
+          for (const opt of options) {
+            if (typeof opt === "string") parts.push(opt);
+            else if (isPlainRecord(opt)) {
+              if (typeof opt["label"] === "string") parts.push(opt["label"]);
+              if (typeof opt["description"] === "string") parts.push(opt["description"]);
+            }
+          }
+        }
+      }
+    }
+  }
+  for (const key of ["question", "prompt", "message"] as const) {
+    if (typeof input[key] === "string") parts.push(input[key]);
+  }
+  return parts.join(" ").replace(/\s+/g, " ").trim();
+}
+
+function normalizeAskText(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasAskToken(haystack: string, token: string): boolean {
+  const lower = token.toLowerCase().trim();
+  if (lower.length < 2) return false;
+  return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(lower)}(?:$|[^a-z0-9])`).test(haystack);
+}
+
+function extractAnswerValueText(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (Array.isArray(value)) {
+    const items = value
+      .map((entry) => extractAnswerValueText(entry))
+      .filter((entry) => entry !== "");
+    return items.join(" ").trim();
+  }
+  return "";
+}
+
+function extractStructuredEntryAnswer(entry: Readonly<Record<string, unknown>>): string {
+  for (const key of ["answer", "selected", "value", "label", "text"] as const) {
+    if (Object.hasOwn(entry, key)) {
+      return extractAnswerValueText(entry[key]);
+    }
+  }
+  return "";
+}
+
+function extractContentText(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  const parts: Array<string> = [];
+  for (const item of content) {
+    if (isPlainRecord(item) && item["type"] === "text" && typeof item["text"] === "string") {
+      parts.push(item["text"]);
+    }
+  }
+  return parts.join("\n").trim();
+}
+
+function extractAnswerFromContentText(contentText: string): string {
+  const trimmed = contentText.trim();
+  if (trimmed === "") return "";
+  const match = /^User answers:\s*(\{[\s\S]*\})(?:\s+Option notes:[\s\S]*)?$/i.exec(trimmed);
+  if (match?.[1] !== undefined) {
+    try {
+      const parsed: unknown = JSON.parse(match[1]);
+      if (isPlainRecord(parsed)) {
+        const values = Object.values(parsed);
+        if (values.length === 0) return "";
+        const parts: Array<string> = [];
+        for (const value of values) {
+          const text = extractAnswerValueText(value);
+          if (text === "") return "";
+          parts.push(text);
+        }
+        return parts.join(" ").trim();
+      }
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
+function collectSegmentSignature(
+  segment: ScopedSegment,
+  cwd: string,
+  home: string,
+  env: Readonly<Record<string, string | undefined>>,
+  depth: number,
+): { primary: string; actions: Set<string>; targets: Set<string> } | undefined {
+  if (depth > MAX_SHELL_DEPTH) return undefined;
+  const unwrapped = unwrapSegment(segment.words, depth, cwd, home, env, false);
+  if (unwrapped === undefined || unwrapped.name === "") return undefined;
+
+  const primary = unwrapped.name.toLowerCase();
+  const args = unwrapped.words.slice(1);
+  const actions = new Set<string>();
+  const targets = new Set<string>();
+
+  for (const assignment of unwrapped.assignments) {
+    const eq = assignment.indexOf("=");
+    if (eq <= 0) continue;
+    const key = assignment.slice(0, eq);
+    const val = assignment.slice(eq + 1).trim();
+    if (ASK_ENV_TARGET_KEYS.has(key) && val !== "") {
+      targets.add(val);
+      const urlHost = extractUrlHost(val);
+      if (urlHost !== undefined) targets.add(urlHost);
+    }
+  }
+
+  if (SHELL_INTERPRETERS.has(primary)) {
+    const inner = shellInterpreterCommandArg(args);
+    if (inner !== undefined) {
+      const innerSegs = scopedSegments(inner, ROOT_SCOPE);
+      for (const innerSeg of innerSegs) {
+        const nested = collectSegmentSignature(innerSeg, cwd, home, env, depth + 1);
+        if (nested !== undefined) return nested;
+      }
+    }
+  }
+
+  if (primary === "eval" && args.length > 0) {
+    const innerSegs = scopedSegments(args.join(" "), ROOT_SCOPE);
+    for (const innerSeg of innerSegs) {
+      const nested = collectSegmentSignature(innerSeg, cwd, home, env, depth + 1);
+      if (nested !== undefined) return nested;
+    }
+  }
+
+  if (primary === "dropdb") {
+    actions.add("drop");
+    actions.add("dropdb");
+  }
+
+  if (primary === "ssh") {
+    let idx = 0;
+    while (idx < args.length) {
+      const word = args[idx] ?? "";
+      if (word === "--") {
+        idx++;
+        break;
+      }
+      if (!word.startsWith("-") || word === "-") break;
+      let tookNext = false;
+      for (let pos = 1; pos < word.length; pos++) {
+        const letter = word[pos] ?? "";
+        if (SSH_VALUE_OPTIONS.includes(letter)) {
+          if (pos === word.length - 1) tookNext = true;
+          break;
+        }
+      }
+      idx += tookNext ? 2 : 1;
+    }
+    const host = args[idx];
+    if (host !== undefined) {
+      const hostName = host.includes("@") ? host.slice(host.indexOf("@") + 1) : host;
+      if (hostName !== "") targets.add(hostName);
+    }
+    const remoteArgs = args.slice(idx + 1);
+    const remoteCommand = remoteArgs.length === 1 ? (remoteArgs[0] ?? "") : remoteArgs.join(" ");
+    if (remoteCommand.trim() !== "") {
+      const innerSegs = scopedSegments(remoteCommand, ROOT_SCOPE);
+      for (const innerSeg of innerSegs) {
+        const nested = collectSegmentSignature(innerSeg, "/", "/", {}, depth + 1);
+        if (nested !== undefined) {
+          actions.add(nested.primary);
+          for (const a of nested.actions) actions.add(a);
+          for (const t of nested.targets) targets.add(t);
+        }
+      }
+    }
+    return { primary, actions, targets };
+  }
+
+  let positionalCount = 0;
+  for (const word of args) {
+    if (word === "--") continue;
+    if (word.startsWith("-")) {
+      const eq = word.indexOf("=");
+      if (eq > 0) {
+        const val = word.slice(eq + 1).trim();
+        if (val.length >= 2) targets.add(val);
+      } else if (word === "--hard") {
+        actions.add("hard");
+      } else if (word === "--delete" || word === "-destroy" || word === "--destroy") {
+        actions.add(word.replace(/^-+/, ""));
+      } else if (word.startsWith("-h") && word.length > 2) {
+        targets.add(word.slice(2));
+      } else if (word.startsWith("-H") && word.length > 2) {
+        const hostVal = word.slice(2);
+        targets.add(hostVal);
+        const urlHost = extractUrlHost(hostVal);
+        if (urlHost !== undefined) targets.add(urlHost);
+      } else if (word.startsWith("-R") && word.length > 2) {
+        targets.add(word.slice(2));
+      } else if (
+        (word.startsWith("-c") || word.startsWith("-e")) &&
+        word.length > 2 &&
+        SQL_DESTRUCTIVE.test(word.slice(2))
+      ) {
+        const sqlTokens = word.slice(2).match(/\b[A-Za-z_][A-Za-z0-9_.-]*\b/g) ?? [];
+        for (const sqlTok of sqlTokens) {
+          const low = sqlTok.toLowerCase();
+          if (low === "drop" || low === "truncate") actions.add(low);
+          else if (low !== "table" && low !== "database" && low !== "schema" && low.length >= 2) {
+            targets.add(low);
+          }
+        }
+      }
+      continue;
+    }
+    const lower = word.toLowerCase();
+    const urlHost = extractUrlHost(word);
+    if (urlHost !== undefined) targets.add(urlHost);
+    const libpqHost = LIBPQ_HOST_RE.exec(word)?.[1];
+    if (libpqHost !== undefined) targets.add(libpqHost);
+    const libpqService = LIBPQ_SERVICE_RE.exec(word)?.[1];
+    if (libpqService !== undefined) targets.add(libpqService);
+
+    if (SQL_DESTRUCTIVE.test(word)) {
+      const sqlTokens = word.match(/\b[A-Za-z_][A-Za-z0-9_.-]*\b/g) ?? [];
+      for (const sqlTok of sqlTokens) {
+        const low = sqlTok.toLowerCase();
+        if (low === "drop" || low === "truncate") actions.add(low);
+        else if (low !== "table" && low !== "database" && low !== "schema" && low.length >= 2) {
+          targets.add(low);
+        }
+      }
+      continue;
+    }
+    if (MONGO_DESTRUCTIVE.test(word)) {
+      actions.add("drop");
+      actions.add("dropdatabase");
+      continue;
+    }
+    if (REDIS_DESTRUCTIVE.test(word)) {
+      actions.add(lower);
+      continue;
+    }
+
+    if (
+      ASK_ACTION_WORDS.has(lower) ||
+      isDestructiveProviderVerb(primary, lower) ||
+      (positionalCount === 0 && /^[a-z][a-z0-9-]*$/.test(lower))
+    ) {
+      actions.add(lower);
+    } else if (lower.length >= 2) {
+      targets.add(word);
+    }
+    positionalCount++;
+  }
+
+  return { primary, actions, targets };
+}
+
+function segmentMatchesReference(
+  segment: ScopedSegment,
+  normRef: string,
+  cwd: string,
+  home: string,
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const sig = collectSegmentSignature(segment, cwd, home, env, 0);
+  if (sig === undefined) return false;
+  const hasPrimary = hasAskToken(normRef, sig.primary);
+  const matchedAction = [...sig.actions].some((token) => hasAskToken(normRef, token));
+  const matchedTarget = [...sig.targets].some((token) => hasAskToken(normRef, token));
+  if (hasPrimary) {
+    if (sig.actions.size === 0 && sig.targets.size === 0) return true;
+    return matchedAction || matchedTarget;
+  }
+  const distinctiveTargetMatched = [...sig.targets].some(
+    (token) =>
+      (token.length >= 3 || /[.:/_-]/.test(token)) &&
+      !ASK_ACTION_WORDS.has(token.toLowerCase()) &&
+      hasAskToken(normRef, token),
+  );
+  return distinctiveTargetMatched && matchedAction;
+}
+
+function textReferencesPendingCommand(
+  pendingToolName: string,
+  pendingCommand: string,
+  referenceText: string,
+  cwd: string,
+  home: string,
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const normRef = normalizeAskText(referenceText);
+  if (normRef === "") return false;
+  const normCmd = normalizeAskText(pendingCommand);
+  if (normCmd !== "" && normRef.includes(normCmd)) return true;
+
+  if (pendingToolName === "bash") {
+    const segments = scopedSegments(pendingCommand, ROOT_SCOPE);
+    if (segments.length === 0) return false;
+    const offending =
+      segments.length <= 1
+        ? segments
+        : segments.filter((seg) => guardBashSegments([seg], cwd, home, env, false) !== undefined);
+    const toCheck = offending.length > 0 ? offending : segments;
+    return toCheck.every((seg) => segmentMatchesReference(seg, normRef, cwd, home, env));
+  }
+
+  if (pendingToolName === "eval") {
+    const { tokens } = tokenizeEvalCode(pendingCommand);
+    const embeddedCommands: Array<string> = [];
+    for (const token of tokens) {
+      if (token.kind === "string" || token.kind === "template") {
+        const inner = unescapeStringLiteral(token.text);
+        if (inner.trim() !== "" && guardBashCommand(inner, cwd, home, env, false) !== undefined) {
+          embeddedCommands.push(inner);
+        }
+      }
+    }
+    if (embeddedCommands.length > 0) {
+      return embeddedCommands.every((inner) =>
+        textReferencesPendingCommand("bash", inner, referenceText, cwd, home, env),
+      );
+    }
+    const idents = tokens
+      .filter((token) => token.kind === "ident" && token.text.length >= 2)
+      .map((token) => token.text.toLowerCase());
+    const uniqueIdents = [...new Set(idents)];
+    return (
+      uniqueIdents.length >= 2 &&
+      uniqueIdents.filter((ident) => hasAskToken(normRef, ident)).length >= 2
+    );
+  }
+
+  return false;
+}
+
+export function isAskApprovalValid(
+  pendingToolName: string,
+  pendingCommand: string,
+  recordedQuestionText: string | undefined,
+  event: {
+    readonly isError?: unknown;
+    readonly details?: unknown;
+    readonly content?: unknown;
+    readonly input?: unknown;
+  },
+  cwd: string,
+  home: string,
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  if (Object.is(event.isError, true)) return false;
+
+  const contentText = extractContentText(event.content);
+  if (ASK_ABORT_CONTENT_RE.test(contentText)) return false;
+
+  const details = isPlainRecord(event.details) ? event.details : undefined;
+  if (details !== undefined) {
+    if (
+      details["timedOut"] === true ||
+      details["cancelled"] === true ||
+      details["canceled"] === true ||
+      details["aborted"] === true ||
+      details["interrupted"] === true
+    ) {
+      return false;
+    }
+  }
+
+  const answerParts: Array<string> = [];
+  const detailQuestionParts: Array<string> = [];
+  let sawStructured = false;
+
+  if (details !== undefined) {
+    for (const listKey of ["answers", "results"] as const) {
+      const list = details[listKey];
+      if (!Array.isArray(list)) continue;
+      sawStructured = true;
+      if (list.length === 0) return false;
+      for (const entry of list) {
+        if (!isPlainRecord(entry)) return false;
+        if (
+          entry["timedOut"] === true ||
+          entry["cancelled"] === true ||
+          entry["canceled"] === true ||
+          entry["skipped"] === true ||
+          entry["answered"] === false
+        ) {
+          return false;
+        }
+        const entryAnswer = extractStructuredEntryAnswer(entry);
+        if (entryAnswer === "") return false;
+        answerParts.push(entryAnswer);
+        if (typeof entry["question"] === "string" && entry["question"].trim() !== "") {
+          detailQuestionParts.push(entry["question"].trim());
+        } else if (typeof entry["prompt"] === "string" && entry["prompt"].trim() !== "") {
+          detailQuestionParts.push(entry["prompt"].trim());
+        }
+      }
+    }
+
+    const notes = details["notes"];
+    if (Array.isArray(notes)) {
+      for (const note of notes) {
+        if (
+          isPlainRecord(note) &&
+          note["unchosen"] !== true &&
+          typeof note["text"] === "string" &&
+          ASK_REFUSAL_RE.test(note["text"])
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+
+  const answerText = sawStructured
+    ? answerParts.join(" ").trim()
+    : extractAnswerFromContentText(contentText);
+
+  if (answerText === "") return false;
+  if (ASK_REFUSAL_RE.test(answerText)) return false;
+
+  const hasAffirmative =
+    ASK_AFFIRMATIVE_RE.test(answerText) ||
+    textReferencesPendingCommand(pendingToolName, pendingCommand, answerText, cwd, home, env);
+  if (!hasAffirmative) return false;
+
+  const inputPromptText = extractAskPromptText(event.input);
+  const capturedQuestion = [recordedQuestionText ?? "", inputPromptText, ...detailQuestionParts]
+    .map((part) => part.trim())
+    .filter((part) => part !== "")
+    .join(" ");
+  const referenceText = capturedQuestion !== "" ? capturedQuestion : contentText;
+
+  return textReferencesPendingCommand(
+    pendingToolName,
+    pendingCommand,
+    referenceText,
+    cwd,
+    home,
+    env,
+  );
 }

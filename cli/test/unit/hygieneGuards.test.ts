@@ -121,6 +121,8 @@ describe("guardBashCommand catastrophic blocks", () => {
     "rm -f /usr/local/bin/*",
     "rm -f /etc/ssl/certs/*",
     "rm -f /tmp/../usr/local/bin/*",
+    "rm -f /var/*",
+    "rm -f /var/log/*",
     "rm -f /tmp/*",
     "rm -f /var/tmp/*",
     "grep -rn '<<' src\nrm -f /home/docks/*",
@@ -316,10 +318,15 @@ describe("guardBashCommand catastrophic blocks", () => {
     "aws s3 rb s3://prod-bucket",
     "aws ec2 stop-instances --instance-ids i-123",
     "aws ec2 terminate-instances --instance-ids i-123",
+    "aws --cli-binary-format raw-in-base64-out ec2 terminate-instances --instance-ids i-1",
     "gcloud compute instances delete vm-1",
     "gcloud compute instances stop x",
     "az group delete --name prod",
     "fly apps destroy my-app",
+    "fly extensions sentry destroy x",
+    "vercel -f rm x",
+    "vercel --force rm x",
+    "vercel --yes rm x",
     "rclone purge prod:bucket",
     "rclone --config /tmp/remote.conf purge prod:assets",
     "rclone sync ./dist prod:bucket",
@@ -327,6 +334,12 @@ describe("guardBashCommand catastrophic blocks", () => {
     "rclone sync --transfers 4 staging:assets prod:assets",
     "gh repo delete org/repo",
     "gh release delete v1.0.0",
+    "gh -R o/r release delete v1 --yes",
+    "gh --repo=o/r release delete v1 --yes",
+    "gh --repo o/r issue delete 5",
+    "gh -R o/r secret delete KEY",
+    "gh issue -Ro/r delete 5",
+    "gh cs delete -c x",
     "gh api -X DELETE repos/org/repo",
     "gh api --method=DELETE repos/org/repo",
     'psql -h prod.db.internal -c "DROP TABLE users"',
@@ -360,6 +373,8 @@ describe("guardBashCommand autonomy unlocks", () => {
     "rm *.log",
     "rm -f /tmp/sub/*.log",
     "rm -f /var/tmp/sub/*.log",
+    "rm -f /var/folders/a/b/T/x/*.tmp",
+    "rm -f /private/var/folders/a/b/T/x/*.tmp",
     "rm /workspace/repo/temp.log",
     "rm -f /dev/null",
     "shred --random-source /dev/urandom /tmp/artifact.bin",
@@ -616,6 +631,8 @@ describe("guardEvalCode", () => {
     expect(checkBash("kubectl delete pod web-1")?.tier).toBe("ask");
     expect(checkBash("docker -H ssh://prod rm c")?.tier).toBe("ask");
     expect(checkBash("git reset --hard && rm -rf /tmp/x")?.tier).toBe("hard");
+    expect(checkBash("ssh prod 'git restore .; docker system prune'")?.tier).toBe("hard");
+    expect(checkBash("ssh prod 'git restore .'")?.tier).toBe("ask");
   });
 });
 
@@ -628,6 +645,24 @@ describe("hygiene.ts tool_call integration, caching, and Docker stop batching", 
     expect(toolCall).toBeDefined();
     expect(toolResult).toBeDefined();
     expect(sessionStop).toBeDefined();
+
+    const approveCommand = async (id: string, command: string) => {
+      const html = `<form><fieldset><legend>Run ${command}?</legend><label><input type="radio" name="confirm" value="yes"> Yes</label></fieldset></form>`;
+      await toolCall?.({ toolName: "ask", toolCallId: id, input: { html } }, { cwd: CWD });
+      await toolResult?.(
+        {
+          toolName: "ask",
+          toolCallId: id,
+          isError: false,
+          input: { html },
+          details: {
+            answers: [{ name: "confirm", question: `Run ${command}?`, answer: "Yes" }],
+          },
+          content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "yes"\n}' }],
+        },
+        { cwd: CWD },
+      );
+    };
 
     const first = await toolCall?.(
       { toolName: "bash", toolCallId: "a1", input: { command: "git reset --hard" } },
@@ -651,10 +686,7 @@ describe("hygiene.ts tool_call integration, caching, and Docker stop batching", 
     );
     expect(afterFailedAsk).toMatchObject({ block: true });
 
-    await toolResult?.(
-      { toolName: "ask", toolCallId: "ask-1", isError: false, content: [] },
-      { cwd: CWD },
-    );
+    await approveCommand("ask-1", "git reset --hard");
 
     const subagentAttempt = await toolCall?.(
       { toolName: "bash", toolCallId: "sub-1", input: { command: "git reset --hard" } },
@@ -674,10 +706,7 @@ describe("hygiene.ts tool_call integration, caching, and Docker stop batching", 
     );
     expect(secondRetry).toMatchObject({ block: true });
 
-    await toolResult?.(
-      { toolName: "ask", toolCallId: "ask-2", isError: false, content: [] },
-      { cwd: CWD },
-    );
+    await approveCommand("ask-2", "git reset --hard");
     const differentAsk = await toolCall?.(
       { toolName: "bash", toolCallId: "a6", input: { command: "git clean -fdx" } },
       { cwd: CWD },
@@ -689,10 +718,7 @@ describe("hygiene.ts tool_call integration, caching, and Docker stop batching", 
     );
     expect(invalidatedPrior).toMatchObject({ block: true });
 
-    await toolResult?.(
-      { toolName: "ask", toolCallId: "ask-3", isError: false, content: [] },
-      { cwd: CWD },
-    );
+    await approveCommand("ask-3", "git reset --hard");
     await sessionStop?.({}, { cwd: CWD });
     const afterStop = await toolCall?.(
       { toolName: "bash", toolCallId: "a8", input: { command: "git reset --hard" } },
@@ -705,15 +731,200 @@ describe("hygiene.ts tool_call integration, caching, and Docker stop batching", 
       { cwd: CWD },
     );
     expect(hardFirst).toMatchObject({ block: true });
-    await toolResult?.(
-      { toolName: "ask", toolCallId: "ask-hard", isError: false, content: [] },
-      { cwd: CWD },
-    );
+    await approveCommand("ask-hard", "rm -rf /tmp/x");
     const hardAfterAsk = await toolCall?.(
       { toolName: "bash", toolCallId: "h2", input: { command: "rm -rf /tmp/x" } },
       { cwd: CWD },
     );
     expect(hardAfterAsk).toMatchObject({ block: true });
+
+    const sshHardCommand = "ssh prod 'git restore .; docker system prune'";
+    const sshHardFirst = await toolCall?.(
+      { toolName: "bash", toolCallId: "h3", input: { command: sshHardCommand } },
+      { cwd: CWD },
+    );
+    expect(sshHardFirst).toMatchObject({ block: true });
+    await approveCommand("ask-ssh-hard", sshHardCommand);
+    const sshHardAfterAsk = await toolCall?.(
+      { toolName: "bash", toolCallId: "h4", input: { command: sshHardCommand } },
+      { cwd: CWD },
+    );
+    expect(sshHardAfterAsk).toMatchObject({ block: true });
+  });
+
+  it("rejects negative, empty, timed-out, unrelated, and stale ask approvals for git restore .", async () => {
+    const { handlers } = await extensionRegistrations(join(EXTENSIONS_DIR, "hygiene.ts"));
+    const toolCall = handlers.get("tool_call");
+    const toolResult = handlers.get("tool_result");
+    expect(toolCall).toBeDefined();
+    expect(toolResult).toBeDefined();
+
+    const restoreCmd = "git restore .";
+    const restoreHtml =
+      '<form><fieldset><legend>Run git restore .?</legend><label><input type="radio" name="confirm" value="yes"> Yes</label><label><input type="radio" name="confirm" value="no"> No</label></fieldset></form>';
+
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "r0", input: { command: restoreCmd } },
+        { cwd: CWD },
+      ),
+    ).toMatchObject({ block: true });
+
+    await toolCall?.(
+      { toolName: "ask", toolCallId: "ask-no", input: { html: restoreHtml } },
+      { cwd: CWD },
+    );
+    await toolResult?.(
+      {
+        toolName: "ask",
+        toolCallId: "ask-no",
+        isError: false,
+        input: { html: restoreHtml },
+        details: { answers: [{ name: "confirm", question: "Run git restore .?", answer: "No" }] },
+        content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "No"\n}' }],
+      },
+      { cwd: CWD },
+    );
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "r1", input: { command: restoreCmd } },
+        { cwd: CWD },
+      ),
+    ).toMatchObject({ block: true });
+
+    await toolCall?.(
+      { toolName: "ask", toolCallId: "ask-empty", input: { html: restoreHtml } },
+      { cwd: CWD },
+    );
+    await toolResult?.(
+      {
+        toolName: "ask",
+        toolCallId: "ask-empty",
+        isError: false,
+        input: { html: restoreHtml },
+        details: { answers: [] },
+        content: [{ type: "text", text: "Error: the form has no named controls." }],
+      },
+      { cwd: CWD },
+    );
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "r2", input: { command: restoreCmd } },
+        { cwd: CWD },
+      ),
+    ).toMatchObject({ block: true });
+
+    await toolCall?.(
+      { toolName: "ask", toolCallId: "ask-timeout", input: { html: restoreHtml } },
+      { cwd: CWD },
+    );
+    await toolResult?.(
+      {
+        toolName: "ask",
+        toolCallId: "ask-timeout",
+        isError: false,
+        input: { html: restoreHtml },
+        details: {
+          answers: [{ name: "confirm", question: "Run git restore .?", answer: "Yes" }],
+          timedOut: true,
+        },
+        content: [
+          {
+            type: "text",
+            text: 'No answer before the timeout; submitted the form\'s current values:\n{\n  "confirm": "yes"\n}',
+          },
+        ],
+      },
+      { cwd: CWD },
+    );
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "r3", input: { command: restoreCmd } },
+        { cwd: CWD },
+      ),
+    ).toMatchObject({ block: true });
+
+    const unrelatedHtml =
+      '<form><fieldset><legend>Use dark mode?</legend><label><input type="radio" name="theme" value="yes"> Yes</label></fieldset></form>';
+    await toolCall?.(
+      { toolName: "ask", toolCallId: "ask-unrelated", input: { html: unrelatedHtml } },
+      { cwd: CWD },
+    );
+    await toolResult?.(
+      {
+        toolName: "ask",
+        toolCallId: "ask-unrelated",
+        isError: false,
+        input: { html: unrelatedHtml },
+        details: { answers: [{ name: "theme", question: "Use dark mode?", answer: "Yes" }] },
+        content: [{ type: "text", text: 'User answers:\n{\n  "theme": "yes"\n}' }],
+      },
+      { cwd: CWD },
+    );
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "r4", input: { command: restoreCmd } },
+        { cwd: CWD },
+      ),
+    ).toMatchObject({ block: true });
+
+    await toolCall?.(
+      { toolName: "ask", toolCallId: "ask-stale", input: { html: restoreHtml } },
+      { cwd: CWD },
+    );
+    await toolResult?.(
+      {
+        toolName: "ask",
+        toolCallId: "ask-stale",
+        isError: false,
+        input: { html: restoreHtml },
+        details: { answers: [{ name: "confirm", question: "Run git restore .?", answer: "Yes" }] },
+        content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "yes"\n}' }],
+      },
+      { cwd: CWD },
+    );
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "r-status", input: { command: "git status" } },
+        { cwd: CWD },
+      ),
+    ).toBeUndefined();
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "r5", input: { command: restoreCmd } },
+        { cwd: CWD },
+      ),
+    ).toMatchObject({ block: true });
+
+    await toolCall?.(
+      { toolName: "ask", toolCallId: "ask-ok", input: { html: restoreHtml } },
+      { cwd: CWD },
+    );
+    await toolResult?.(
+      {
+        toolName: "ask",
+        toolCallId: "ask-ok",
+        isError: false,
+        input: { html: restoreHtml },
+        details: {
+          answers: [{ name: "confirm", question: "Run git restore .?", answer: "Yes, proceed" }],
+        },
+        content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "yes"\n}' }],
+      },
+      { cwd: CWD },
+    );
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "r6", input: { command: restoreCmd } },
+        { cwd: CWD },
+      ),
+    ).toBeUndefined();
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "r7", input: { command: restoreCmd } },
+        { cwd: CWD },
+      ),
+    ).toMatchObject({ block: true });
   });
   it("blocks dangerous bash and eval calls through tool_call and allows valid ones", async () => {
     const { handlers } = await extensionRegistrations(join(EXTENSIONS_DIR, "hygiene.ts"));

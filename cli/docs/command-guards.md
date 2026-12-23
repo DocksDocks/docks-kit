@@ -36,7 +36,7 @@ trigger rules apply to eval too.
 | `find ... -delete`, `find ... -exec rm` (also `-execdir`, `-ok`, `-okdir`), `xargs rm` | deny |
 | `git push` on feature branches (including `$branch`, `&&`, `--force-with-lease`) | run (parsed `hygiene.ts` guards block force pushes to `main`/`master` and bare `--force`/`-f`) |
 | `git worktree add` | `hygiene.ts` silently allows `<data>/agent-worktrees/<repo>/<name>` and blocks invalid locations |
-| `git clean`, `git reset --hard`, `git stash drop\|clear`, `git rm -r`, hook skips (`--no-verify`, `commit`/`am -n`, `core.hooksPath=...`) | blocked by `hygiene.ts` `tool_call` and `git-safety.md` trigger rule |
+| `git clean`, `git reset --hard`, `git stash drop\|clear`, `git rm -r`, hook skips (`--no-verify`, `commit`/`am -n`, `core.hooksPath=...`) | blocked by `hygiene.ts` `tool_call` and `git-safety.md` trigger rule; `git rm -r` is also statically denied by `bash.patterns` (`* rm *-r *`) |
 | Bulk `git checkout -- .`, `git restore .`, `git config --unset core.hooksPath` | blocked by the parsed `hygiene.ts` `tool_call` guard |
 | `git rm -- <path>`, `git worktree remove -- <path>`, `gio trash` | run |
 | `docks-kit scratch remove <path>` | run; the command removes only a path inside the scratch root, the system temporary directory, `/tmp`, or `/var/tmp` (on Windows, only the first two) |
@@ -55,11 +55,15 @@ two tiers:
   `eval` deletion, and nesting-limit overflows.
 - **Ask-gated blocks** stay permanently blocked in subagents, and in the main
   session stay blocked until an `ask` tool call succeeds immediately before
-  retrying that exact command once (a one-shot pass that clears on use, on
-  `session_stop`, or when another ask-gated command blocks): production remote
-  cleanups, remote production Docker/Podman operations, `git reset --hard`,
-  `git clean`, `git checkout -- .`, `git restore .`, `git stash drop`/`clear`,
-  `git rm -r`, and `git branch -D main`/`master`.
+  retrying that exact command once with an affirmative, command-specific answer
+  (not errored, timed out, or cancelled; the one-shot pass clears on use, on
+  any intervening tool call, on `session_stop`, or when another ask-gated
+  command blocks): production remote cleanups, remote production Docker/Podman
+  operations, `git reset --hard`, `git clean`, `git checkout -- .`,
+  `git restore .`, `git stash drop`/`clear`, `git rm -r`, and
+  `git branch -D main`/`master`. In the `bash` tool, `git rm -r` is statically
+  denied by `bash.patterns` (`* rm *-r *`), so the `hygiene.ts` post-`ask` pass
+  cannot override static `bash.patterns` denies.
 
 Routine feature-branch pushes, `git branch -D <feature>`, local Docker/Podman
 cleanups, `sqlite3`, `gh run/cache delete`, and non-production remote targets
