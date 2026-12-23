@@ -12,8 +12,9 @@
 
 This file is the one home of the durable-docs rules (A, B, C). Other skills restate the
 rule they need inline; they do not copy this file. The line-anchor rule (the Self-check
-section: its prose and its block) is the exception: other skills point to it by a path
-relative to the citing file and do not restate it.
+section: its prose and its block) is the exception: other skills point to it with
+`skill://<skill>/<path>` (`skill://write-skill/references/durable-anchors.md`) and do
+not restate it.
 
 ## A. Durable doc or point-in-time artifact
 
