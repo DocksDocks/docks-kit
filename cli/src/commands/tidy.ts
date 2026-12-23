@@ -5,7 +5,7 @@ import type { PlatformError } from "effect/PlatformError";
 import { bail } from "../bail";
 import type { ProcessStopFailed } from "../engine-native/exec";
 import type { LockAcquireError } from "../engine-native/kitLock";
-import type { ProcessRow, TidyCache, TidyHost, TidyInputs, TidyPlan } from "../engine-native/tidy";
+import type { ProcessRow, TidyCache, TidyHost, TidyInputs, TidyPlan } from "../tidy/types";
 
 const apply = Flag.Boolean("apply").pipe(
   Flag.withDescription("Perform the listed actions"),
@@ -52,14 +52,18 @@ export const runTidy = Effect.fn("runTidy")(function* (
   const [
     { scopedKitLock },
     { tidyApplyLockPath },
-    { actionSubject, actionVerb, applyTidy, createTidyCache, planTidy },
+    { actionSubject, actionVerb, createTidyCache },
+    { planTidy },
+    { applyTidy },
     { buildTidyReport },
   ] = yield* Effect.promise(() =>
     Promise.all([
       import("../engine-native/kitLock"),
       import("../engine-native/cachePaths"),
-      import("../engine-native/tidy"),
-      import("../engine-native/tidyReport"),
+      import("../tidy/types"),
+      import("../tidy/plan"),
+      import("../tidy/apply"),
+      import("../tidy/report"),
     ]),
   );
 
@@ -139,14 +143,18 @@ export const tidyCommand = Command.make("tidy", { apply, repo, report }, (config
       { HostProcess },
       { engineHome },
       { scratchRoot },
-      { agentWorktreeRoot, defaultTidyHost, mainRepository },
+      { agentWorktreeRoot },
+      { defaultTidyHost },
+      { mainRepository },
     ] = yield* Effect.promise(() =>
       Promise.all([
         import("node:path"),
         import("../engine-native/exec"),
         import("../engine-native/home"),
         import("../engine-native/scratch"),
-        import("../engine-native/tidy"),
+        import("../tidy/fs"),
+        import("../tidy/processes"),
+        import("../tidy/git"),
       ]),
     );
     return yield* Effect.scoped(

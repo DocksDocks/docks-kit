@@ -4,13 +4,11 @@ import { Effect } from "effect";
 import {
   capture,
   captureWithin,
-  commandExists,
   HostProcess,
-  which,
-  windowsSearchDirectory,
   type CaptureOutcome,
   type ProcessStopFailed,
 } from "./exec";
+import { commandExists, which, windowsSearchDirectory } from "./which";
 import { bunRoot, engineHome } from "./home";
 import { hostOs, platformName, rawPlatform } from "./os";
 import type { HostOs, Invocation } from "./os/types";

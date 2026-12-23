@@ -26,10 +26,9 @@ import {
   capture,
   HostProcess,
   liveHostProcess,
-  which,
-  windowsSearchDirectory,
   type CaptureOutcome,
 } from "../../src/engine-native/exec";
+import { which, windowsSearchDirectory } from "../../src/engine-native/which";
 import { hostOs } from "../../src/engine-native/os";
 import {
   makeDependencyManager,
