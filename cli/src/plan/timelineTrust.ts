@@ -157,12 +157,30 @@ export const readTimelineTrust = Effect.fn("plan.readTimelineTrust")(function* (
 const isCalendarValue = (value: unknown): boolean =>
   typeof value === "string" && isCalendarTime(value);
 
+const POSITIVE_ID = /^[1-9]\d*$/;
+const isPositiveId = (value: unknown): value is string =>
+  typeof value === "string" && POSITIVE_ID.test(value);
+
+const formatDiagnostic = (value: unknown): string =>
+  typeof value === "string"
+    ? value
+    : typeof value === "number" ||
+        typeof value === "boolean" ||
+        value === null ||
+        value === undefined
+      ? String(value)
+      : typeof value;
+
 function invalidEntry(node: unknown): string | undefined {
   const kind = at(node, "__typename");
-  if (kind === "IssueComment")
+  if (kind === "IssueComment") {
+    const id = at(node, "fullDatabaseId");
+    if (!isPositiveId(id))
+      return `comment ${formatDiagnostic(id)} with no positive integer fullDatabaseId`;
     return typeof at(node, "body") === "string" && isCalendarValue(at(node, "createdAt"))
       ? undefined
-      : `comment ${String(at(node, "fullDatabaseId"))} with no string body or calendar-time createdAt`;
+      : `comment ${id} with no string body or calendar-time createdAt`;
+  }
   if (kind === "AssignedEvent" || kind === "UnassignedEvent")
     return isCalendarValue(at(node, "createdAt"))
       ? undefined
@@ -170,7 +188,7 @@ function invalidEntry(node: unknown): string | undefined {
   return undefined;
 }
 
-function evaluateTimelinePages(
+export function evaluateTimelinePages(
   pages: ReadonlyArray<unknown>,
   issue: { readonly number: number; readonly url: string },
   read: string,
@@ -185,13 +203,14 @@ function evaluateTimelinePages(
   let url = issue.url;
   const nodes: Array<unknown> = [];
   for (const page of pages) {
-    if (list(field(page, "errors")).length > 0)
+    const errors = field(page, "errors");
+    if (errors !== undefined && (!Array.isArray(errors) || errors.length > 0))
       return untrusted("read-errors", `${read} returned errors`);
     const node = at(page, "data", "repository", "issue");
     if (!sameName(at(node, "url"), issue.url))
       return untrusted(
         "other-issue",
-        `plan #${issue.number} reads as ${String(at(node, "url"))}, not ${issue.url}`,
+        `plan #${issue.number} reads as ${formatDiagnostic(at(node, "url"))}, not ${issue.url}`,
       );
     url = String(at(node, "url"));
     const actors = list(at(node, "assignedActors", "nodes"));
@@ -216,15 +235,23 @@ function evaluateTimelinePages(
     return untrusted("deleted-comment", "the timeline holds a deleted comment");
   const invalid = options.strict === true ? nodes.map(invalidEntry).find(Boolean) : undefined;
   if (invalid !== undefined) return untrusted("invalid-entry", `${read} holds ${invalid}`);
-  const comments: Array<TimelineComment> = nodes
-    .filter((node) => at(node, "__typename") === "IssueComment")
-    .map((node) => ({
-      fullDatabaseId: String(at(node, "fullDatabaseId")),
+  const comments: Array<TimelineComment> = [];
+  for (const node of nodes) {
+    if (at(node, "__typename") !== "IssueComment") continue;
+    const fullDatabaseId = at(node, "fullDatabaseId");
+    if (!isPositiveId(fullDatabaseId))
+      return untrusted(
+        "invalid-entry",
+        `${read} holds comment ${formatDiagnostic(fullDatabaseId)} with no positive integer fullDatabaseId`,
+      );
+    comments.push({
+      fullDatabaseId,
       body: text(at(node, "body")) ?? "",
-      createdAt: String(at(node, "createdAt")),
+      createdAt: formatDiagnostic(at(node, "createdAt")),
       author: { login: text(at(node, "author", "login")) ?? "" },
       lastEditedAt: at(node, "lastEditedAt"),
-    }));
+    });
+  }
   const edited = comments.find((comment) => comment.lastEditedAt !== null);
   if (edited !== undefined)
     return untrusted(
@@ -233,16 +260,22 @@ function evaluateTimelinePages(
     );
   const firstRound = comments.find((comment) => holdsRoundHeading(comment.body));
   if (firstRound !== undefined) {
-    const changed = nodes.find(
-      (node) =>
-        (at(node, "__typename") === "AssignedEvent" ||
-          at(node, "__typename") === "UnassignedEvent") &&
-        Date.parse(String(at(node, "createdAt"))) >= Date.parse(firstRound.createdAt),
-    );
+    const firstAt = Date.parse(firstRound.createdAt);
+    if (!Number.isFinite(firstAt))
+      return untrusted(
+        "owner-changed",
+        `the first review round comment ${firstRound.fullDatabaseId} has an invalid createdAt ${firstRound.createdAt}`,
+      );
+    const changed = nodes.find((node) => {
+      const kind = at(node, "__typename");
+      if (kind !== "AssignedEvent" && kind !== "UnassignedEvent") return false;
+      const eventAt = Date.parse(formatDiagnostic(at(node, "createdAt")));
+      return !Number.isFinite(eventAt) || eventAt >= firstAt;
+    });
     if (changed !== undefined)
       return untrusted(
         "owner-changed",
-        `the owner changed at ${String(at(changed, "createdAt"))}, not before the first review round comment`,
+        `the owner changed at ${formatDiagnostic(at(changed, "createdAt"))}, not before the first review round comment`,
       );
   }
   return {

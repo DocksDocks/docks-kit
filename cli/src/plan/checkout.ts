@@ -253,7 +253,7 @@ const checkoutListing: (
   "plan.checkoutListing",
 )(function* (checkout: string, folders: GitFolders) {
   const files = yield* PlanFiles;
-  const env = { ...process.env, LC_ALL: "C" };
+  const env = { LC_ALL: "C" };
   const top = yield* runGit(["-C", checkout, "rev-parse", "--show-toplevel"], { env });
   if (!top.ok) return 2;
   const topPath = substituted(top.result);
