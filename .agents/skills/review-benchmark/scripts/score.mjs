@@ -4445,10 +4445,9 @@ function grepPage(entry) {
   }
 }
 
-// The cache names that a grep with the path targets `targets` (see pathTargets) can show: the `Bun.hash` of
-// `rendered:<url>`, or of `raw:<url>`, in base 36, of the page of each target (see grepPage). Null unless each target
-// is an http or https URL that webPageAllowed allows, both as written and as its fetched URL: a list part that omp
-// would refuse, or a page of the benchmark repository, allows no cache file of the call.
+// The fetched pages of a grep with `targets` (see pathTargets and grepPage), or null unless every target is an allowed
+// http(s) URL both as written and after grepPage. `grepPageNames` hashes these into base36 cache names (`Bun.hash` of
+// `rendered:<url>` or `raw:<url>`); isolated headless sessions accept any base36 cache name when this is non-null.
 function allowedGrepPages(targets) {
   if (targets.length === 0) return null;
   const pages = [];
@@ -4554,10 +4553,9 @@ export function headlessUrlCacheForSession(sessionFile) {
 
 const BASE36_STEM = /^[0-9a-z]+$/;
 
-// A file that a grep shows from the page cache of omp: directly in a root of the cache `cache` (see urlSearchCache),
-// named `<name><suffix>` with a name of `names` (see grepPageNames) and an extension of OMP_CACHE_SUFFIX, and a
-// regular file whose real path is that file in the real cache folder, so no link of the file leaves the transcript
-// folder. A file that is gone or cannot be read stays outside.
+// A file that a grep shows from `cache` (urlSearchCache or headlessUrlCacheForSession): directly in `cache.roots`,
+// named `<stem><suffix>` with an OMP_CACHE_SUFFIX extension and a stem in `names`, or any base36 stem for an isolated
+// headless session, and a regular non-symlink file in `cache.realRoots` or `cache.real`.
 function cachedWebPage(file, names, cache) {
   if (!cache.roots.includes(path.dirname(file))) return false;
   const base = path.basename(file);
@@ -5156,11 +5154,11 @@ function diffCoverage(tools, file, cwd, probe) {
 //   is no reviewer skill, for example an always-apply skill such as `unslop` (see skillReadAllowed);
 // - an `artifact://` or `local://` URI (the spilled output of the reviewer, see omp.mjs SPILL_SCHEMES);
 // - an http or https URL that cannot show the benchmark repository (see webPageAllowed);
-// - a file of the result of a grep whose targets are all such URLs, in the page cache folder `urlCache` of omp beside
-//   the transcript (see urlSearchCache), whose name proves the fetched URL of one of them (see grepPageNames and
-//   cachedWebPage). This rule comes before every rule above: every other read of a file in that folder, such as a
-//   `read`, or the result of a grep of a local path, is outside, also when the folder lies under an allowed input
-//   (see inUrlCache), and so is a cache file inside the live benchmark folder.
+// - a result file of a grep whose targets are all allowed web URLs (see allowedGrepPages), in `urlCache` beside the
+//   transcript (urlSearchCache or headlessUrlCacheForSession), matching `grepPageNames` or any base36 stem in an
+//   isolated headless session (see cachedWebPage). This rule runs before every rule above: any other read in that
+//   folder (such as `read` or a local-path grep) is outside even under an allowed input, and so is a cache file inside
+//   the live benchmark folder.
 // Every target inside the live benchmark folder, also through a symbolic link (see insideBenchmark), and every
 // `skill://` URI of the benchmark skill itself is outside, whatever rule above would allow it: the folder holds the
 // answer keys (see BENCHMARK_DIRS and BENCHMARK_SKILL). The rules above read the path as the reviewer wrote it; a

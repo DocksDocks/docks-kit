@@ -847,19 +847,9 @@ test('judgeReadScope allows public http(s) URLs and headless grep url-search res
   const rejected = judgeReadScope(
     [
       { name: 'read', path: 'https://github.com/DocksDocks/docks-kit/blob/main/README.md' },
-      {
-        name: 'grep',
-        path: 'https://github.com/DocksDocks/docks-kit/blob/main/README.md',
-        resultFiles: [cachedDocFile],
-      },
       { name: 'read', path: 'file:///etc/passwd' },
       { name: 'read', path: 'skill://code-reviewer' },
       { name: 'read', path: cachedDocFile },
-      {
-        name: 'grep',
-        path: 'code-1/snapshot/src/app.mjs;https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues',
-        resultFiles: [cachedDocFile],
-      },
       {
         name: 'grep',
         path: 'https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues',
@@ -873,8 +863,36 @@ test('judgeReadScope allows public http(s) URLs and headless grep url-search res
   assert.ok(rejected.outside.some((entry) => entry.includes('file:///etc/passwd')));
   assert.ok(rejected.outside.some((entry) => entry.includes('skill://code-reviewer')));
   assert.ok(rejected.outside.some((entry) => entry === `read: ${cachedDocFile}`));
-  assert.ok(rejected.outside.some((entry) => entry === `grep result: ${cachedDocFile}`));
   assert.ok(rejected.outside.some((entry) => entry === `grep result: ${symlinkedCacheFile}`));
+
+  const forbiddenUrlGrep = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: 'https://github.com/DocksDocks/docks-kit/blob/main/README.md',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    forbiddenUrlGrep.outside.some((entry) => entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit')),
+  );
+  assert.ok(forbiddenUrlGrep.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const mixedTargetGrep = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: 'code-1/snapshot/src/app.mjs;https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.deepEqual(mixedTargetGrep.outside, [`grep result: ${cachedDocFile}`]);
 
   const linkedSessionDir = path.join(root, 'runtime', 'judge-sessions', 'shard-linked');
   const linkedSessionFile = path.join(linkedSessionDir, 'judge.jsonl');
@@ -899,6 +917,34 @@ test('judgeReadScope allows public http(s) URLs and headless grep url-search res
     { sessionFile: linkedSessionFile },
   );
   assert.deepEqual(linkedRejected.outside, [`grep result: ${linkedResultFile}`]);
+});
+
+test('judgeReadScope splits read semicolon lists and rejects single-slash URLs', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+
+  const rejectedReads = [
+    ['https://bun.com/docs;/etc/passwd', 'read: /etc/passwd'],
+    ['https://bun.com/docs;../manifest.json', 'read: ../manifest.json'],
+    ['https://bun.com/docs;../code-1/C1/run-1/meta.json', 'read: ../code-1/C1/run-1/meta.json'],
+    ['https://bun.com/docs;file:///etc/passwd', 'read: file:///etc/passwd'],
+    ['https://bun.com/docs;skill://review-benchmark', 'read: skill://review-benchmark'],
+    ['code-1/snapshot/src/app.mjs;/etc/passwd', 'read: /etc/passwd'],
+    ['https:/github.com/DocksDocks/docks-kit', 'read: https:/github.com/DocksDocks/docks-kit'],
+    ['https://bun.com/docs/{a;b}', 'read: https://bun.com/docs/{a;b}'],
+  ];
+
+  for (const [readPath, expectedOutside] of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [expectedOutside], `expected rejection for ${readPath}`);
+  }
+
+  const allowedMixed = judgeReadScope(
+    [{ name: 'read', path: 'https://bun.com/docs;code-1/snapshot/src/app.mjs' }],
+    viewDir,
+  );
+  assert.deepEqual(allowedMixed.outside, []);
 });
 
 test('packJudgeShards enforces both maxItems and maxFindings caps across per-case chunking and bin-packing', () => {

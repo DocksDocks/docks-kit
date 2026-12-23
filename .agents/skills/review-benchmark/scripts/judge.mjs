@@ -358,7 +358,7 @@ function stripJudgeReadSelectors(rawPath, toolName) {
   return [...forms];
 }
 
-function splitToolPathList(raw) {
+function splitToolPathList(raw, { dropExclusions = true } = {}) {
   const parts = [];
   let depth = 0;
   let escaped = false;
@@ -381,7 +381,7 @@ function splitToolPathList(raw) {
     }
   }
   parts.push(raw.slice(start).trim());
-  return parts.filter((item) => item && !item.startsWith('!'));
+  return parts.filter((item) => item && (!dropExclusions || !item.startsWith('!')));
 }
 
 function expandToolPaths(call) {
@@ -389,6 +389,10 @@ function expandToolPaths(call) {
   const trimmed = call.path.trim();
   if (PATH_LIST_TOOLS.has(call.name)) {
     const items = splitToolPathList(trimmed);
+    return items.length ? items : [trimmed];
+  }
+  if (call.name === READ_TOOL) {
+    const items = splitToolPathList(trimmed, { dropExclusions: false });
     return items.length ? items : [trimmed];
   }
   return [trimmed];
@@ -455,9 +459,13 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null) {
   if (unprefixed === '~' || unprefixed.startsWith('~/')) {
     return `${name}: home path ${rawTarget}`;
   }
+  if (/^https?:\/(?!\/)/i.test(unprefixed)) {
+    return `${name}: ${rawTarget}`;
+  }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(unprefixed)) {
     if (/^(?:artifact|local):\/\//i.test(unprefixed)) return null;
     if (/^https?:\/\//i.test(unprefixed)) {
+      if (unprefixed.includes(';')) return `${name}: ${rawTarget}`;
       return webPageAllowed(unprefixed) ? null : `${name}: forbidden url ${rawTarget}`;
     }
     return `${name}: ${rawTarget}`;
