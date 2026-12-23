@@ -4200,7 +4200,7 @@ export interface AskPromptEntry {
   readonly prompt: string;
 }
 
-const ASK_RETRY_HINT = "To retry once, ask the user with the ask tool quoting the exact command.";
+const ASK_RETRY_HINT = "Ask through the ask tool with the question `Run <command>?`, then retry.";
 
 function finalizeGuardBlock(
   result: GuardBlock | undefined,
@@ -4250,10 +4250,6 @@ function normalizeCommandText(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function collectControlRefs(fragment: string, names: Set<string>, ids: Set<string>): void {
   for (const tagMatch of fragment.matchAll(
     /<(?:fieldset|input|select|textarea|card|booldeck)\b([^>]*)>/gi,
@@ -4272,6 +4268,11 @@ function collectControlRefs(fragment: string, names: Set<string>, ids: Set<strin
 }
 
 function extractFieldsetPromptText(fieldsetHtml: string): string {
+  const legends = [...fieldsetHtml.matchAll(/<legend\b[^>]*>([\s\S]*?)<\/legend>/gi)];
+  if (legends.length === 1) {
+    const legendText = stripHtmlTags(legends[0]?.[1] ?? "");
+    if (legendText !== "") return legendText;
+  }
   const withoutOptions = fieldsetHtml
     .replace(/<option\b[^>]*>[\s\S]*?<\/option>/gi, " ")
     .replace(/<label\b[^>]*>[\s\S]*?<\/label>/gi, " ");
@@ -4282,25 +4283,33 @@ function extractFieldsetPromptText(fieldsetHtml: string): string {
 
 function extractHtmlPromptEntries(html: string): Array<AskPromptEntry> {
   const entries: Array<AskPromptEntry> = [];
+  let sawFieldset = false;
   for (const match of html.matchAll(/<fieldset\b[^>]*>([\s\S]*?)<\/fieldset>/gi)) {
+    sawFieldset = true;
     const full = match[0];
     const body = match[1] ?? "";
     const names = new Set<string>();
     const ids = new Set<string>();
     collectControlRefs(full, names, ids);
-    entries.push({ names: [...names], ids: [...ids], prompt: extractFieldsetPromptText(body) });
+    if (names.size <= 1) {
+      entries.push({ names: [...names], ids: [...ids], prompt: extractFieldsetPromptText(body) });
+    }
   }
-  if (entries.length > 0) return entries;
+  if (sawFieldset) return entries;
 
+  let sawCard = false;
   for (const match of html.matchAll(/<card\b[^>]*>([\s\S]*?)<\/card>/gi)) {
+    sawCard = true;
     const full = match[0];
     const body = match[1] ?? "";
     const names = new Set<string>();
     const ids = new Set<string>();
     collectControlRefs(full, names, ids);
-    entries.push({ names: [...names], ids: [...ids], prompt: stripHtmlTags(body) });
+    if (names.size <= 1) {
+      entries.push({ names: [...names], ids: [...ids], prompt: stripHtmlTags(body) });
+    }
   }
-  if (entries.length > 0) return entries;
+  if (sawCard) return entries;
 
   const names = new Set<string>();
   const ids = new Set<string>();
@@ -4338,56 +4347,82 @@ export function extractAskPromptEntries(input: unknown): ReadonlyArray<AskPrompt
         if (typeof item["id"] === "string" && item["id"].trim() !== "") {
           ids.push(item["id"].trim());
         }
-        const parts: Array<string> = [];
-        for (const key of ["question", "header", "prompt"] as const) {
+        let prompt = "";
+        for (const key of ["question", "prompt", "label", "header"] as const) {
           if (typeof item[key] === "string" && item[key].trim() !== "") {
-            parts.push(item[key].trim());
+            prompt = normalizeCommandText(item[key]);
+            break;
           }
         }
-        entries.push({ names, ids, prompt: parts.join(" ").replace(/\s+/g, " ").trim() });
+        entries.push({ names, ids, prompt });
       }
     }
   }
   if (entries.length === 0) {
-    const parts: Array<string> = [];
     for (const key of ["question", "prompt", "message"] as const) {
       if (typeof input[key] === "string" && input[key].trim() !== "") {
-        parts.push(input[key].trim());
+        entries.push({ names: [], ids: [], prompt: normalizeCommandText(input[key]) });
+        break;
       }
-    }
-    if (parts.length > 0) {
-      entries.push({ names: [], ids: [], prompt: parts.join(" ").replace(/\s+/g, " ").trim() });
     }
   }
   return entries;
 }
 
-function containsExactCommand(text: string, normalizedCommand: string): boolean {
-  if (normalizedCommand === "") return false;
-  const normalizedText = normalizeCommandText(text);
-  if (normalizedText === "") return false;
-  const pattern = new RegExp(
-    `(?:^|[\\s"'\`([:])(${escapeRegExp(normalizedCommand)})(?=$|[\\s?!,;)"'\`\\]:]|\\.(?:$|\\s))`,
-  );
-  return pattern.test(normalizedText);
-}
+const ASK_QUESTION_LEAD_IN_RE = /^(?:run|execute|allow|approve|confirm|proceed\s+with)\s+/i;
 
-function matchesExactCommandPayload(rest: string, normalizedCommand: string): boolean {
-  if (normalizedCommand === "") return false;
-  if (rest === normalizedCommand) return true;
-  const trimmedPunc = rest.endsWith("!") || rest.endsWith(".") ? rest.slice(0, -1).trim() : rest;
-  if (trimmedPunc === normalizedCommand) return true;
+function matchesExactOrWrappedCommand(candidate: string, normalizedCommand: string): boolean {
+  if (normalizedCommand === "" || candidate === "") return false;
+  if (candidate === normalizedCommand) return true;
   for (const quote of ["`", '"', "'"] as const) {
     if (
-      (rest.startsWith(quote) && rest.endsWith(quote) && rest.slice(1, -1) === normalizedCommand) ||
-      (trimmedPunc.startsWith(quote) &&
-        trimmedPunc.endsWith(quote) &&
-        trimmedPunc.slice(1, -1) === normalizedCommand)
+      candidate.length >= 2 &&
+      candidate.startsWith(quote) &&
+      candidate.endsWith(quote) &&
+      candidate.slice(1, -1).trim() === normalizedCommand
     ) {
       return true;
     }
   }
   return false;
+}
+
+function stripOptionalTrailingPunctuation(text: string): string {
+  if (text.endsWith("?") || text.endsWith("!")) {
+    return text.slice(0, -1).trim();
+  }
+  if (text.endsWith(".") && !text.endsWith("..")) {
+    return text.slice(0, -1).trim();
+  }
+  return text;
+}
+
+function matchesExactCommandQuestion(questionText: string, normalizedCommand: string): boolean {
+  if (normalizedCommand === "") return false;
+  const normalized = normalizeCommandText(questionText);
+  if (normalized === "") return false;
+  const candidates = [normalized];
+  const withoutLeadIn = normalized.replace(ASK_QUESTION_LEAD_IN_RE, "").trim();
+  if (withoutLeadIn !== "" && withoutLeadIn !== normalized) {
+    candidates.push(withoutLeadIn);
+  }
+  for (const candidate of candidates) {
+    if (matchesExactOrWrappedCommand(candidate, normalizedCommand)) return true;
+    const withoutPunctuation = stripOptionalTrailingPunctuation(candidate);
+    if (
+      withoutPunctuation !== candidate &&
+      matchesExactOrWrappedCommand(withoutPunctuation, normalizedCommand)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesExactCommandPayload(rest: string, normalizedCommand: string): boolean {
+  if (matchesExactOrWrappedCommand(rest, normalizedCommand)) return true;
+  const trimmedPunc = stripOptionalTrailingPunctuation(rest);
+  return trimmedPunc !== rest && matchesExactOrWrappedCommand(trimmedPunc, normalizedCommand);
 }
 
 function isStrictAffirmativeAnswer(rawAnswer: string, normalizedCommand: string): boolean {
@@ -4465,27 +4500,93 @@ function matchPromptEntry(
   return candidate;
 }
 
+function extractNoteKeys(note: Readonly<Record<string, unknown>>): Array<string> {
+  const keys: Array<string> = [];
+  for (const key of ["fieldId", "name", "id"] as const) {
+    if (typeof note[key] === "string" && note[key].trim() !== "") {
+      keys.push(note[key].trim());
+    }
+  }
+  return keys;
+}
+
+function extractNoteText(note: Readonly<Record<string, unknown>>): string {
+  for (const key of ["text", "note"] as const) {
+    if (typeof note[key] === "string" && note[key].trim() !== "") {
+      return note[key].trim();
+    }
+  }
+  return "";
+}
+
 function noteAppliesToEntry(
   note: Readonly<Record<string, unknown>>,
-  entryKeys: ReadonlyArray<string>,
-  entryPrompt: string,
+  entry: AskEvaluatedEntry,
   totalEntries: number,
 ): boolean {
-  const noteName = typeof note["name"] === "string" ? note["name"].trim() : "";
-  if (noteName !== "" && entryKeys.length > 0) {
-    return entryKeys.includes(noteName);
+  const noteKeys = extractNoteKeys(note);
+  if (noteKeys.length > 0 && entry.keys.length > 0) {
+    return noteKeys.some((key) => entry.keys.includes(key));
   }
   const noteQuestion = typeof note["question"] === "string" ? note["question"].trim() : "";
-  if (noteQuestion !== "" && entryPrompt !== "") {
-    return normalizeCommandText(entryPrompt).includes(normalizeCommandText(noteQuestion));
+  if (noteQuestion !== "" && entry.prompt !== "") {
+    return normalizeCommandText(entry.prompt) === normalizeCommandText(noteQuestion);
+  }
+  const noteOption =
+    typeof note["option"] === "string"
+      ? note["option"].trim()
+      : typeof note["label"] === "string"
+        ? note["label"].trim()
+        : typeof note["value"] === "string"
+          ? note["value"].trim()
+          : "";
+  if (noteOption !== "" && entry.answer !== "") {
+    return (
+      normalizeCommandText(entry.answer).toLowerCase() ===
+      normalizeCommandText(noteOption).toLowerCase()
+    );
+  }
+  if (noteKeys.length === 0 && noteQuestion === "") {
+    return true;
   }
   return totalEntries === 1;
+}
+
+function contentOptionNotesValid(
+  optionNotesText: string,
+  matching: ReadonlyArray<AskEvaluatedEntry>,
+  evaluated: ReadonlyArray<AskEvaluatedEntry>,
+  normalizedCommand: string,
+): boolean {
+  const allKnownKeys = new Set(evaluated.flatMap((entry) => entry.keys));
+  const lines = optionNotesText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/^[-*]\s+/, "");
+    const colon = line.indexOf(":");
+    if (colon > 0) {
+      const head = line.slice(0, colon).trim();
+      const noteText = line.slice(colon + 1).trim();
+      if (noteText === "") continue;
+      const headKey = head.replace(/\s*\([^)]*\)\s*$/, "").trim();
+      const belongsToOtherEntry =
+        allKnownKeys.has(headKey) && !matching.some((entry) => entry.keys.includes(headKey));
+      if (belongsToOtherEntry) continue;
+      if (!isStrictAffirmativeAnswer(noteText, normalizedCommand)) return false;
+    } else if (!isStrictAffirmativeAnswer(line, normalizedCommand)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 interface AskEvaluatedEntry {
   readonly keys: ReadonlyArray<string>;
   readonly prompt: string;
   readonly answer: string;
+  readonly note: string;
   readonly blockedByFlag: boolean;
 }
 
@@ -4523,6 +4624,7 @@ export function isAskApprovalValid(
   const promptEntries = inputEntries.length > 0 ? inputEntries : (recordedPromptEntries ?? []);
   const evaluated: Array<AskEvaluatedEntry> = [];
   let sawStructured = false;
+  let contentOptionNotes = "";
 
   if (details !== undefined) {
     for (const listKey of ["answers", "results"] as const) {
@@ -4547,6 +4649,7 @@ export function isAskApprovalValid(
           }
         }
         const entryAnswer = extractStructuredEntryAnswer(entry);
+        const entryNote = typeof entry["note"] === "string" ? entry["note"].trim() : "";
         let entryQuestion = "";
         for (const key of ["question", "prompt", "label"] as const) {
           if (typeof entry[key] === "string" && entry[key].trim() !== "") {
@@ -4554,21 +4657,28 @@ export function isAskApprovalValid(
             break;
           }
         }
-        const matchedPrompt = matchPromptEntry(promptEntries, keys, index, list.length);
-        const combinedPrompt = [entryQuestion, matchedPrompt?.prompt ?? ""]
-          .filter((part) => part !== "")
-          .join(" ");
-        evaluated.push({ keys, prompt: combinedPrompt, answer: entryAnswer, blockedByFlag });
+        const resolvedPrompt =
+          entryQuestion !== ""
+            ? entryQuestion
+            : (matchPromptEntry(promptEntries, keys, index, list.length)?.prompt ?? "");
+        evaluated.push({
+          keys,
+          prompt: resolvedPrompt,
+          answer: entryAnswer,
+          note: entryNote,
+          blockedByFlag,
+        });
       }
     }
   }
 
   if (!sawStructured) {
     const trimmedContent = contentText.trim();
-    const jsonMatch = /^User answers:\s*(\{[\s\S]*\})(?:\s+Option notes:[\s\S]*)?$/i.exec(
+    const jsonMatch = /^User answers:\s*(\{[\s\S]*\})(?:\s+Option notes:\s*([\s\S]*))?$/i.exec(
       trimmedContent,
     );
     if (jsonMatch?.[1] !== undefined) {
+      contentOptionNotes = jsonMatch[2]?.trim() ?? "";
       try {
         const parsed: unknown = JSON.parse(jsonMatch[1]);
         if (!isPlainRecord(parsed)) return false;
@@ -4580,6 +4690,7 @@ export function isAskApprovalValid(
             keys: [key],
             prompt: matchedPrompt?.prompt ?? "",
             answer: extractAnswerValueText(value),
+            note: "",
             blockedByFlag: false,
           });
         }
@@ -4593,6 +4704,7 @@ export function isAskApprovalValid(
           keys: [...single.names, ...single.ids],
           prompt: single.prompt,
           answer: trimmedContent,
+          note: "",
           blockedByFlag: false,
         });
       }
@@ -4600,28 +4712,55 @@ export function isAskApprovalValid(
   }
 
   const matching = evaluated.filter((entry) =>
-    containsExactCommand(entry.prompt, normalizedCommand),
+    matchesExactCommandQuestion(entry.prompt, normalizedCommand),
   );
   if (matching.length === 0) return false;
 
   const notes = details?.["notes"];
   if (Array.isArray(notes)) {
     for (const note of notes) {
+      if (typeof note === "string") {
+        const noteText = note.trim();
+        if (noteText !== "" && !isStrictAffirmativeAnswer(noteText, normalizedCommand)) {
+          return false;
+        }
+        continue;
+      }
+      if (!isPlainRecord(note) || note["unchosen"] === true) continue;
+      const noteText = extractNoteText(note);
+      if (noteText === "") continue;
       if (
-        isPlainRecord(note) &&
-        note["unchosen"] !== true &&
-        typeof note["text"] === "string" &&
-        ASK_REJECT_WORDS_RE.test(note["text"]) &&
-        matching.some((entry) =>
-          noteAppliesToEntry(note, entry.keys, entry.prompt, evaluated.length),
-        )
+        matching.some((entry) => noteAppliesToEntry(note, entry, evaluated.length)) &&
+        !isStrictAffirmativeAnswer(noteText, normalizedCommand)
       ) {
+        return false;
+      }
+    }
+  } else if (isPlainRecord(notes)) {
+    for (const [key, value] of Object.entries(notes)) {
+      const noteText = extractAnswerValueText(value);
+      if (noteText === "") continue;
+      const applies = matching.some(
+        (entry) => entry.keys.includes(key) || (entry.keys.length === 0 && evaluated.length === 1),
+      );
+      if (applies && !isStrictAffirmativeAnswer(noteText, normalizedCommand)) {
         return false;
       }
     }
   }
 
+  if (
+    !sawStructured &&
+    contentOptionNotes !== "" &&
+    !contentOptionNotesValid(contentOptionNotes, matching, evaluated, normalizedCommand)
+  ) {
+    return false;
+  }
+
   return matching.every(
-    (entry) => !entry.blockedByFlag && isStrictAffirmativeAnswer(entry.answer, normalizedCommand),
+    (entry) =>
+      !entry.blockedByFlag &&
+      isStrictAffirmativeAnswer(entry.answer, normalizedCommand) &&
+      (entry.note === "" || isStrictAffirmativeAnswer(entry.note, normalizedCommand)),
   );
 }
