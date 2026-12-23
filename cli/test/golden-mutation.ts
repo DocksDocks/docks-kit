@@ -47,15 +47,6 @@ interface MutationCaseGolden {
 }
 
 const GOLDEN_PATH = join(REPO_DIR, "cli", "test", "goldens", "mutation.json");
-const options = parseArgs(process.argv);
-const hostExecutableSuffixes = hostOs().executableSuffixes;
-if (hostExecutableSuffixes.length !== 1 || !hostExecutableSuffixes.includes("")) {
-  console.error(
-    "golden-mutation: unsupported host: snapshots are Linux-canonical and run only in the Linux snapshot lane. On Windows, run `bun run typecheck` and `bun run test:unit` instead; the CI job `portable (windows-2025) checks` proves the global install of the bundle on Windows.",
-  );
-  process.exit(2);
-}
-const defaultStubs = makeStubDir();
 
 function matrixLabel(
   fixture: string,
@@ -87,8 +78,9 @@ function caseGolden(
   cmd: ReadonlyArray<string>,
   home: string,
   facts: RunFacts,
+  snapshotTree: typeof snapshotTreeResult = snapshotTreeResult,
 ): { readonly golden: MutationCaseGolden | undefined; readonly problems: Array<string> } {
-  const snapshot = snapshotTreeResult(home);
+  const snapshot = snapshotTree(home);
   if (snapshot.kind === "failed") return { golden: undefined, problems: [snapshot.problem] };
   const concurrentProbes = cmd.length === 2 && cmd[0] === "toolchain" && cmd[1] === "check";
   let { argvLog } = facts;
@@ -205,8 +197,22 @@ function deployedBytes(path: string, name: string, problems: Array<string>): Buf
   }
 }
 
-async function runReplayCaseAsync(fixture: string, cmd: ReadonlyArray<string>): Promise<MatrixRun> {
-  const first = await runEngineAsync(cmd, fixture, defaultStubs);
+export async function runReplayCaseAsync(
+  fixture: string,
+  cmd: ReadonlyArray<string>,
+  stubDir: string,
+  deps: {
+    readonly runEngineAsync?: typeof runEngineAsync;
+    readonly readArgvLog?: typeof readArgvLog;
+    readonly cleanupProblems?: typeof cleanupProblems;
+    readonly snapshotTreeResult?: typeof snapshotTreeResult;
+  } = {},
+): Promise<MatrixRun> {
+  const execEngine = deps.runEngineAsync ?? runEngineAsync;
+  const readLog = deps.readArgvLog ?? readArgvLog;
+  const cleanup = deps.cleanupProblems ?? cleanupProblems;
+  const snapshotTree = deps.snapshotTreeResult ?? snapshotTreeResult;
+  const first = await execEngine(cmd, fixture, stubDir);
   let result: MatrixRun;
   try {
     if (first.exitCode !== 0) {
@@ -217,19 +223,24 @@ async function runReplayCaseAsync(fixture: string, cmd: ReadonlyArray<string>): 
     if (!first.output.includes("--- Sync complete ---")) {
       throw new Error(`first replay for '${cmd.join(" ")}' produced no sync completion summary`);
     }
-    const second = await runEngineAsync(cmd, fixture, defaultStubs, { reuseHome: first.home });
-    result = caseGolden(cmd, second.home, {
-      exitCode: second.exitCode,
-      argvLog: readArgvLog(second),
-      output: second.output,
-    });
+    const second = await execEngine(cmd, fixture, stubDir, { reuseHome: first.home });
+    result = caseGolden(
+      cmd,
+      second.home,
+      {
+        exitCode: second.exitCode,
+        argvLog: readLog(second),
+        output: second.output,
+      },
+      snapshotTree,
+    );
   } catch (error) {
     // A harness error ends the matrix; the shared home goes first.
-    cleanupProblems([first]);
+    cleanup([first]);
     throw error;
   }
   // The second run reuses the home of the first, so one removal covers both.
-  return { golden: result.golden, problems: [...result.problems, ...cleanupProblems([first])] };
+  return { golden: result.golden, problems: [...result.problems, ...cleanup([first])] };
 }
 
 /**
@@ -237,7 +248,7 @@ async function runReplayCaseAsync(fixture: string, cmd: ReadonlyArray<string>): 
  * goldens above merge channels via 2>&1 and cannot see a violation; these
  * split runs can. Not golden-compared — asserted directly.
  */
-async function channelInvariantProblemsAsync(): Promise<Array<string>> {
+async function channelInvariantProblemsAsync(defaultStubs: string): Promise<Array<string>> {
   const logPrefixes = ["[ok]", "[warn]", "[err]"];
   const NOOP_RE = /already in sync|up to date|\bpresent \(|left as-is/;
 
@@ -461,7 +472,10 @@ function compareCase(actual: MutationCaseGolden, expected: unknown): Array<strin
   ];
 }
 
-async function collectCases(): Promise<{
+async function collectCases(
+  options: ReturnType<typeof parseArgs>,
+  defaultStubs: string,
+): Promise<{
   cases: Record<string, MutationCaseGolden>;
   invariantFailures: number;
   selectedChecks: number;
@@ -512,7 +526,7 @@ async function collectCases(): Promise<{
     labels.add(label);
     if (!labelSelected(label, options.filter)) continue;
     selectedChecks++;
-    scheduled.push({ label, execute: () => runReplayCaseAsync(fixture, cmd) });
+    scheduled.push({ label, execute: () => runReplayCaseAsync(fixture, cmd, defaultStubs) });
   }
 
   await runBounded(scheduled, GOLDEN_CONCURRENCY, (entry) => entry.execute(), {
@@ -521,7 +535,7 @@ async function collectCases(): Promise<{
 
   if (!options.proveRed && labelSelected("channel-invariants", options.filter)) {
     selectedChecks++;
-    const problems = await channelInvariantProblemsAsync();
+    const problems = await channelInvariantProblemsAsync(defaultStubs);
     if (problems.length > 0) {
       invariantFailures++;
       banner("CHANNEL INVARIANT FAILURE");
@@ -532,88 +546,110 @@ async function collectCases(): Promise<{
   return { cases, invariantFailures, selectedChecks };
 }
 
-if (options.updateGoldens) {
-  const { cases: selectedCases, invariantFailures, selectedChecks } = await collectCases();
+async function main(): Promise<void> {
+  const options = parseArgs(process.argv);
+  const hostExecutableSuffixes = hostOs().executableSuffixes;
+  if (hostExecutableSuffixes.length !== 1 || !hostExecutableSuffixes.includes("")) {
+    console.error(
+      "golden-mutation: unsupported host: snapshots are Linux-canonical and run only in the Linux snapshot lane. On Windows, run `bun run typecheck` and `bun run test:unit` instead; the CI job `portable (windows-2025) checks` proves the global install of the bundle on Windows.",
+    );
+    process.exit(2);
+  }
+  const defaultStubs = makeStubDir();
+
+  if (options.updateGoldens) {
+    const {
+      cases: selectedCases,
+      invariantFailures,
+      selectedChecks,
+    } = await collectCases(options, defaultStubs);
+    if (options.filter !== undefined && selectedChecks === 0) {
+      console.error("GOLDEN_FILTER matched no cases");
+      process.exit(2);
+    }
+    if (invariantFailures > 0) {
+      console.error(
+        `\ngolden-mutation: ${invariantFailures} invariant failure(s); goldens not updated`,
+      );
+      process.exit(1);
+    }
+    if (options.filter !== undefined && Object.keys(selectedCases).length === 0) {
+      console.error("GOLDEN_FILTER selected no snapshot cases");
+      process.exit(2);
+    }
+
+    const cases =
+      options.filter === undefined
+        ? selectedCases
+        : { ...readGolden(GOLDEN_PATH).cases, ...selectedCases };
+    mkdirSync(dirname(GOLDEN_PATH), { recursive: true });
+    writeFileSync(
+      GOLDEN_PATH,
+      stableStringify({ version: 1, cases } satisfies ReturnType<typeof readGolden>),
+    );
+    console.log(
+      `golden-mutation: updated ${Object.keys(selectedCases).length} case(s) at ${GOLDEN_PATH}`,
+    );
+    console.log(
+      "run 'bun run format' before committing; the golden writer does not match bun fmt output",
+    );
+    process.exit(0);
+  }
+
+  const goldens = readGolden(GOLDEN_PATH);
+  const {
+    cases: actualCases,
+    invariantFailures,
+    selectedChecks,
+  } = await collectCases(options, defaultStubs);
   if (options.filter !== undefined && selectedChecks === 0) {
     console.error("GOLDEN_FILTER matched no cases");
     process.exit(2);
   }
-  if (invariantFailures > 0) {
+  let goldenFailures = 0;
+  let checked = 0;
+  const proveRed = options.proveRed ? selectProveRedMismatch(goldens.cases) : undefined;
+
+  for (const [label, actual] of Object.entries(actualCases)) {
+    const expected = proveRed?.expectedFor(label) ?? goldens.cases[label];
+    if (expected === undefined) {
+      goldenFailures++;
+      banner(`MISSING GOLDEN ${label}`);
+      console.log("  run with --update-goldens to record this case");
+      continue;
+    }
+    checked++;
+    const problems = compareCase(actual, expected);
+    proveRed?.recordComparison(problems.length > 0);
+    if (problems.length > 0) {
+      goldenFailures++;
+      banner(`GOLDEN MISMATCH ${label}`);
+      for (const p of problems) console.log(p);
+    }
+  }
+
+  if (proveRed !== undefined) {
+    const result = proveRed.result();
+    if (!result.succeeded) {
+      console.error(
+        `prove-red FAILED: golden-mutation compared ${result.comparedCases} case(s) and detected ${result.comparatorMismatches} comparator mismatch(es); ${invariantFailures} invariant failure(s) do not satisfy prove-red`,
+      );
+      process.exit(1);
+    }
     console.error(
-      `\ngolden-mutation: ${invariantFailures} invariant failure(s); goldens not updated`,
+      `prove-red OK: golden-mutation compared ${result.comparedCases} case(s) and detected ${result.comparatorMismatches} planted comparator mismatch(es); intentionally exiting 1`,
     );
     process.exit(1);
   }
-  if (options.filter !== undefined && Object.keys(selectedCases).length === 0) {
-    console.error("GOLDEN_FILTER selected no snapshot cases");
-    process.exit(2);
-  }
 
-  const cases =
-    options.filter === undefined
-      ? selectedCases
-      : { ...readGolden(GOLDEN_PATH).cases, ...selectedCases };
-  mkdirSync(dirname(GOLDEN_PATH), { recursive: true });
-  writeFileSync(
-    GOLDEN_PATH,
-    stableStringify({ version: 1, cases } satisfies ReturnType<typeof readGolden>),
-  );
-  console.log(
-    `golden-mutation: updated ${Object.keys(selectedCases).length} case(s) at ${GOLDEN_PATH}`,
-  );
-  console.log(
-    "run 'bun run format' before committing; the golden writer does not match bun fmt output",
-  );
-  process.exit(0);
-}
-
-const goldens = readGolden(GOLDEN_PATH);
-const { cases: actualCases, invariantFailures, selectedChecks } = await collectCases();
-if (options.filter !== undefined && selectedChecks === 0) {
-  console.error("GOLDEN_FILTER matched no cases");
-  process.exit(2);
-}
-let goldenFailures = 0;
-let checked = 0;
-const proveRed = options.proveRed ? selectProveRedMismatch(goldens.cases) : undefined;
-
-for (const [label, actual] of Object.entries(actualCases)) {
-  const expected = proveRed?.expectedFor(label) ?? goldens.cases[label];
-  if (expected === undefined) {
-    goldenFailures++;
-    banner(`MISSING GOLDEN ${label}`);
-    console.log("  run with --update-goldens to record this case");
-    continue;
-  }
-  checked++;
-  const problems = compareCase(actual, expected);
-  proveRed?.recordComparison(problems.length > 0);
-  if (problems.length > 0) {
-    goldenFailures++;
-    banner(`GOLDEN MISMATCH ${label}`);
-    for (const p of problems) console.log(p);
-  }
-}
-
-if (proveRed !== undefined) {
-  const result = proveRed.result();
-  if (!result.succeeded) {
+  const failures = invariantFailures + goldenFailures;
+  if (failures > 0) {
     console.error(
-      `prove-red FAILED: golden-mutation compared ${result.comparedCases} case(s) and detected ${result.comparatorMismatches} comparator mismatch(es); ${invariantFailures} invariant failure(s) do not satisfy prove-red`,
+      `\ngolden-mutation: ${failures} failure(s) (${invariantFailures} invariant, ${goldenFailures} golden)${goldenFailures > 0 ? "; when a golden change is intended, run bun cli/test/golden-mutation.ts --update-goldens and review the golden diff" : ""}`,
     );
     process.exit(1);
   }
-  console.error(
-    `prove-red OK: golden-mutation compared ${result.comparedCases} case(s) and detected ${result.comparatorMismatches} planted comparator mismatch(es); intentionally exiting 1`,
-  );
-  process.exit(1);
+  console.log(`golden-mutation: OK (${checked} case(s))`);
 }
 
-const failures = invariantFailures + goldenFailures;
-if (failures > 0) {
-  console.error(
-    `\ngolden-mutation: ${failures} failure(s) (${invariantFailures} invariant, ${goldenFailures} golden)${goldenFailures > 0 ? "; when a golden change is intended, run bun cli/test/golden-mutation.ts --update-goldens and review the golden diff" : ""}`,
-  );
-  process.exit(1);
-}
-console.log(`golden-mutation: OK (${checked} case(s))`);
+if (import.meta.main) await main();
