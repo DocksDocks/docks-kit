@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Layer, Option, Predicate, Result } from "effect";
+import { Effect, Exit, Layer, Option, Predicate, Result } from "effect";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { withUmask } from "../../lib/talk/helpers";
@@ -705,6 +705,39 @@ describe.skipIf(!POSIX)("POSIX secret files (real)", () => {
     expect(error).toBeInstanceOf(TalkTrustError);
     // The error names the checked component; on macOS the temporary root lies behind the /var link.
     expect(error).toMatchObject({ path: join(realpathSync(base), "reg") });
+  });
+
+  it("removes a newly created registry folder on fiber interruption or defect", async () => {
+    for (const [label, step] of [
+      ["interrupt", Effect.interrupt],
+      ["defect", Effect.die(new Error("boom"))],
+    ] as const) {
+      const target = join(base, `created-${label}`);
+      const customSystem = Layer.effect(
+        TalkPosixSystem,
+        Effect.gen(function* () {
+          const live = yield* TalkPosixSystem;
+          return TalkPosixSystem.of({
+            ...live,
+            setMode: () => step,
+          });
+        }),
+      ).pipe(Layer.provide(TalkPosixSystem.layer));
+      const exit = await Effect.runPromiseExit(
+        ensureRegistryFolder(target).pipe(Effect.provide(customSystem)),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(existsSync(target)).toBe(false);
+    }
+  });
+
+  it("unlinks the temporary file when publishSecretFile fails at rename", async () => {
+    const path = join(registry, "blocked.entry");
+    const temporaryPath = join(registry, ".rename-fail.tmp");
+    mkdirSync(path, { mode: 0o700 });
+    const error = await fail(publishSecretFile({ path, temporaryPath, bytes }));
+    expect(error).toBeInstanceOf(TalkFileError);
+    expect(existsSync(temporaryPath)).toBe(false);
   });
 });
 
