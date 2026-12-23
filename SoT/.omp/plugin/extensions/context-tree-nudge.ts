@@ -28,7 +28,7 @@ const record = (value: unknown): Record<string, unknown> => Object(value);
 // The strings of one value or of a list of values.
 const strings = (values: unknown): string[] =>
   (Array.isArray(values) ? values : [values]).filter(
-    (value): value is string => typeof value === "string",
+    (value): value is string => typeof value === "string" && value !== "",
   );
 
 // The paths of an edit result: each file of a multi-file result, with the source of a move.

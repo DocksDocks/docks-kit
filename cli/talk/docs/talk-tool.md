@@ -95,7 +95,7 @@ The hidden marker tool `talk_active` exists only for the
 
 The `/talk` views use the listing, the resolver, and the send of the tool
 (`listSessions` and `resolveTarget` in `cli/talk/tool/resolve.ts`, and
-`sendTo` in `cli/talk/tool/send.ts`).
+`sendToPair` in `cli/talk/tool/send.ts`).
 So a view gives the same results, ids, and errors as the tool.
 
 Once the body of a request went out, every result names the message id and
