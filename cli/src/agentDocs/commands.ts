@@ -2,7 +2,8 @@ import { Effect } from "effect";
 
 import type { FileError } from "../fileOperation";
 import type { SpawnError } from "../plan/types";
-import { type AgentRefusal, type AgentUnreadable, runAgentFirst } from "./agentFirstCheck";
+import { runAgentFirst } from "./agentFirstCheck";
+import type { AgentRefusal, AgentUnreadable } from "./convertAgent";
 import { runPrTemplate } from "./prTemplate";
 import { writeStderr, writeStdout } from "./services";
 import { UsageError } from "./shared";
