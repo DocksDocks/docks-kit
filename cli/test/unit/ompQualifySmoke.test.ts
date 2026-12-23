@@ -10,6 +10,7 @@ import {
   PLATFORM_LINE,
   CASE_TIMEOUT_MS,
   LIFETIME_STEPS,
+  REAL_LAUNCHER,
   createQualifyFixture,
   driverRecords,
   expectDriverSignals,
@@ -29,11 +30,12 @@ import {
 const {
   prepareFolders,
   writeExecutable,
+  miniRepo,
+  smokeShim,
   stubOmp,
   qualify,
   releaseAfterTest,
   removeAfterTest,
-  smokeCopy,
   hangingOmp,
   recordingOmp,
   hangingRecords,
@@ -62,7 +64,7 @@ describe.skipIf(WINDOWS)(
       const cleaned = join(root, "smoke-cleaned.txt");
       const release = releaseAfterTest(pids);
 
-      const copy = smokeCopy({ deadline: "2_000" }, [
+      const script = smokeShim({ deadlineMs: 2_000 }, [
         'import { appendFileSync, existsSync } from "node:fs";',
         `appendFileSync(${JSON.stringify(pids)}, \`\${process.pid}\\n\`);`,
         'process.on("SIGTERM", () => {',
@@ -75,9 +77,7 @@ describe.skipIf(WINDOWS)(
         `setInterval(() => { if (existsSync(${JSON.stringify(release)})) process.exit(0); }, 100);`,
         "setTimeout(() => process.exit(0), 60_000);",
       ]);
-      const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
+      const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", { script });
       expectSummary(run, "INVALID smoke", 1);
       expect(smokeExits(run)).toEqual([
         ["load", "timeout", null],
@@ -104,9 +104,9 @@ describe.skipIf(WINDOWS)(
         const records = hangingRecords("marked");
         removeAfterTest(records.folders);
 
-        const copy = smokeCopy({ deadline: "6_000", grace: "1_000" });
+        const script = smokeShim({ deadlineMs: 6_000, graceMs: 1_000 });
         const run = qualify(hangingOmp(records), ["--checks", "smoke", "--no-talk"], "9.9.9", {
-          script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+          script,
         });
         expectSummary(run, "INVALID smoke", 1);
         expect(
@@ -150,15 +150,19 @@ describe.skipIf(WINDOWS)(
         ),
       );
       const records = join(root, "removed-driver-records.txt");
-      const copy = smokeCopy({ deadline: "60_000" }, stubDriver(records));
+      const fixtureRepo = miniRepo({ copyPlugin: true });
+      const script = smokeShim(
+        { deadlineMs: 60_000, repo: fixtureRepo },
+        stubDriver(records, [], REAL_LAUNCHER),
+      );
 
-      const extensions = join(copy, "SoT", ".omp", "plugin", "extensions");
+      const extensions = join(fixtureRepo, "SoT", ".omp", "plugin", "extensions");
       const extensionsMode = statSync(extensions).mode & 0o777;
       chmodSync(extensions, 0o555);
       let run: Run;
       try {
         run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
-          script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+          script,
           pathFirst: bin,
         });
       } finally {
@@ -239,7 +243,7 @@ describe.skipIf(WINDOWS)(
       const wrongReply = json("wrong-reply", unit(detached, "exited", "detached"));
       const rightReply = json("right-reply", unit(live, "exited", "leases"));
 
-      const copy = smokeCopy({ modes: ["load"] });
+      const script = smokeShim({ modes: ["load"] });
       for (const [name, daemon, pathFirst, reason, stops] of [
         ["ps-refused", undefined, bin, "the processes could not be listed", []],
         [
@@ -269,7 +273,7 @@ describe.skipIf(WINDOWS)(
           recordedFolders(records).flatMap((record) => [record.scratch, record.registry]);
         removeAfterTest(() => [...new Set(folders())]);
         const run = qualify(recordingOmp(records, daemon), ["--checks", "smoke"], "9.9.9", {
-          script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+          script,
           ...(pathFirst === undefined ? {} : { pathFirst }),
         });
         expectSummary(run, "INVALID smoke", 1);
@@ -347,10 +351,8 @@ describe.skipIf(WINDOWS)(
             ].join("\n"),
           )
         : recording;
-      const copy = smokeCopy({ modes: ["load"], stallBarrier: setup.stallBarrier ?? false });
-      const run = qualify(omp, ["--checks", "smoke"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
+      const script = smokeShim({ modes: ["load"], stallBarrier: setup.stallBarrier ?? false });
+      const run = qualify(omp, ["--checks", "smoke"], "9.9.9", { script });
       expectSummary(run, "INVALID smoke", 1);
       const [load] = smokeModes(run);
       expectEmptyAttribution(load);

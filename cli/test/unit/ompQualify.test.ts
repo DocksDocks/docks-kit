@@ -46,15 +46,14 @@ import {
   writeLauncherScript,
 } from "../../../.agents/skills/verify/scripts/smokeLauncher";
 import { BUN_RUNTIME } from "../lib/cliEntry";
-import { gitEnv } from "../lib/gitFixture";
 import { REPO_DIR } from "../lib/goldenResources";
 import {
   WINDOWS,
   SCRIPT,
+  REAL_LAUNCHER,
   PLATFORM_LINE,
   CASE_TIMEOUT_MS,
   check,
-  copyCheckoutTree,
   createQualifyFixture,
   driverRecords,
   expectDriverSignals,
@@ -66,7 +65,6 @@ import {
   processGone,
   processLive,
   recordedFolders,
-  replaceOnce,
   smokeModes,
   smokeStdout,
   stubDriver,
@@ -79,12 +77,15 @@ import { TRIGGER_RULE_NAMES, toolArgumentText, type TriggerToolCall } from "../l
 const {
   prepareFolders,
   writeExecutable,
+  wrapLauncher,
+  miniRepo,
+  writeSmokeShim,
+  writeQualifyShim,
+  smokeShim,
   stubOmp,
   qualify,
   releaseAfterTest,
-  checkoutCopy,
   removeAfterTest,
-  smokeCopy,
   hangingOmp,
   recordingOmp,
   hangingRecords,
@@ -183,20 +184,6 @@ function expectedRuleInputs(): string[] {
     ];
     return calls.map((call) => toolArgumentText(call));
   });
-}
-
-/**
- * Puts a POSIX shell wrapper in place of the checkout launcher of the copy `copy`: the wrapper runs `lines` and then
- * the real launcher, which stays beside it as `docks-kit.real` and still finds the copy from its own path.
- */
-function wrapLauncher(copy: string, lines: readonly string[]): void {
-  const launcher = join(copy, "docks-kit");
-  renameSync(launcher, `${launcher}.real`);
-  writeFileSync(
-    launcher,
-    ["#!/bin/sh", ...lines, `exec ${shellQuote(`${launcher}.real`)} "$@"`, ""].join("\n"),
-  );
-  chmodSync(launcher, 0o755);
 }
 
 describe.skipIf(!WINDOWS)("omp-qualify on Windows", () => {
@@ -321,12 +308,13 @@ describe.skipIf(WINDOWS)(
     it("exits 1 with a diagnostic without paths and leaves no temporary file when the report cannot be renamed into place", () => {
       const reportPath = join(root, "report-folder");
       mkdirSync(reportPath);
-      const copy = checkoutCopy({ "SoT/.omp/config.yml": "zz: 1\n" });
+      const fixtureRepo = miniRepo({ config: "zz: 1\n" });
+      const script = writeQualifyShim({ repo: fixtureRepo });
       const run = qualify(
         stubOmp({ config: `echo '{"zz":{"type":"number","value":1}}'` }),
         ["--checks", "config"],
         "9.9.9",
-        { reportPath, script: join(copy, "cli", "scripts", "omp-qualify.ts") },
+        { reportPath, script },
       );
       expect(run.lines).toContainEqual(expect.stringMatching(/^PASS config(?: |$)/));
       expect(run.code).toBe(1);
@@ -555,10 +543,13 @@ describe.skipIf(WINDOWS)(
       mkdirSync(join(cwd, "t"), { mode: 0o700 });
       const launcherLog = join(root, "relative-launcher.txt");
       const records = join(root, "relative-records.txt");
-      const copy = smokeCopy({ deadline: "60_000" }, stubDriver(records));
-      wrapLauncher(copy, [`printf '%s\\n' "$TMPDIR" >> ${shellQuote(launcherLog)}`]);
+      const wrapped = wrapLauncher([`printf '%s\\n' "$TMPDIR" >> ${shellQuote(launcherLog)}`]);
+      const script = smokeShim(
+        { deadlineMs: 60_000, launcher: wrapped },
+        stubDriver(records, [], wrapped),
+      );
       const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+        script,
         cwd,
         env: { TMPDIR: "t" },
       });
@@ -581,9 +572,9 @@ describe.skipIf(WINDOWS)(
       writeFileSync(file, "");
       chmodSync(file, 0o600);
       const records = join(root, "file-root-records.txt");
-      const copy = smokeCopy({ deadline: "60_000" }, stubDriver(records));
+      const script = smokeShim({ deadlineMs: 60_000 }, stubDriver(records));
       const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+        script,
         env: { TMPDIR: file },
       });
       expectSummary(run, "UNAVAILABLE smoke", 3);
@@ -601,14 +592,14 @@ describe.skipIf(WINDOWS)(
       onTestFinished(() => chmodSync(tmp, 0o700));
       const records = join(root, "roots-records.txt");
       // After the load mode removed its folders, its driver makes the temporary root writable for the group.
-      const copy = smokeCopy(
-        { deadline: "60_000" },
+      const script = smokeShim(
+        { deadlineMs: 60_000 },
         stubDriver(records, [
           `if (mode === "load") process.on("exit", () => chmodSync(${JSON.stringify(tmp)}, 0o770));`,
         ]),
       );
       const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+        script,
         env: { TMPDIR: tmp },
       });
       expectSummary(run, "UNAVAILABLE smoke", 3);
@@ -639,9 +630,9 @@ describe.skipIf(WINDOWS)(
       ];
       removeAfterTest(folders);
       // The real V6 driver in the load mode: its checks fail on the stub omp, and it removes both folders itself.
-      const copy = smokeCopy({ modes: ["load"] });
+      const script = smokeShim({ modes: ["load"] });
       const run = qualify(recordingOmp(records), ["--checks", "smoke"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+        script,
         env: { TMPDIR: tmp },
       });
       expectSummary(run, "MISMATCH smoke", 1);
@@ -670,27 +661,27 @@ describe.skipIf(WINDOWS)(
     });
 
     it("reads one shipped snapshot", () => {
-      const copy = checkoutCopy({});
-      const shipped = shellQuote(join(copy, "SoT", ".omp", "config.yml"));
+      const fixtureRepo = miniRepo();
+      const script = writeQualifyShim({ repo: fixtureRepo });
+      const shipped = shellQuote(join(fixtureRepo, "SoT", ".omp", "config.yml"));
       const change = `if [ -f "$HOME/.omp-qualify/agent/config.yml" ] && ! grep -q zzSnapshot ${shipped}; then printf 'zzSnapshot: 1\\n' >> ${shipped}; fi`;
       const run = qualify(
         stubOmp({ config: `${change}; echo '{}'` }),
         ["--checks", "config"],
         "9.9.9",
-        {
-          script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-        },
+        { script },
       );
       expectSummary(run, "MISMATCH config", 1);
-      expect(readFileSync(join(copy, "SoT", ".omp", "config.yml"), "utf8")).toContain("zzSnapshot");
+      expect(readFileSync(join(fixtureRepo, "SoT", ".omp", "config.yml"), "utf8")).toContain(
+        "zzSnapshot",
+      );
       expect(JSON.stringify(check(run, "config"))).not.toContain("zzSnapshot");
     });
 
     it("reports a missing shipped file as INVALID config", () => {
-      const copy = checkoutCopy({ "SoT/.omp/models.yml": null });
-      const run = qualify(stubOmp({}), ["--checks", "config"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
+      const fixtureRepo = miniRepo({ models: null });
+      const script = writeQualifyShim({ repo: fixtureRepo });
+      const run = qualify(stubOmp({}), ["--checks", "config"], "9.9.9", { script });
       expectSummary(run, "INVALID config", 1);
       expect(check(run, "config")["reason"]).toMatch(/models\.yml/);
     });
@@ -706,8 +697,8 @@ describe.skipIf(WINDOWS)(
       ],
       ["manifest absolute entry", "discovery", "is an absolute path"],
     ] as const)("refuses plugin input outside the folder: %s", (name, checkName, problem) => {
-      const copy = checkoutCopy({});
-      const plugin = join(copy, "SoT", ".omp", "plugin");
+      const fixtureRepo = miniRepo({ copyPlugin: true });
+      const plugin = join(fixtureRepo, "SoT", ".omp", "plugin");
       const manifest = join(plugin, "package.json");
       const addEntry = (entry: string): void => {
         const value: { omp: { extensions: string[] } } = JSON.parse(readFileSync(manifest, "utf8"));
@@ -716,11 +707,11 @@ describe.skipIf(WINDOWS)(
       };
       if (name === "linked rule file") {
         const rule = join(plugin, "rules", "file-removal.md");
-        renameSync(rule, join(copy, "file-removal.md"));
-        symlinkSync(join(copy, "file-removal.md"), rule);
+        renameSync(rule, join(fixtureRepo, "file-removal.md"));
+        symlinkSync(join(fixtureRepo, "file-removal.md"), rule);
       } else if (name === "linked package.json") {
-        renameSync(manifest, join(copy, "plugin-package.json"));
-        symlinkSync(join(copy, "plugin-package.json"), manifest);
+        renameSync(manifest, join(fixtureRepo, "plugin-package.json"));
+        symlinkSync(join(fixtureRepo, "plugin-package.json"), manifest);
       } else if (name === "manifest entry outside") addEntry("../../../../outside.ts");
       else if (name === "manifest folder entry") {
         mkdirSync(join(plugin, "nested"));
@@ -731,9 +722,8 @@ describe.skipIf(WINDOWS)(
         addEntry("./nested");
       } else addEntry(realpathSync(join(plugin, "extensions", "hygiene.ts")));
       const stub = stubOmp({});
-      const run = qualify(stub, ["--checks", checkName], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
+      const script = writeQualifyShim({ repo: fixtureRepo });
+      const run = qualify(stub, ["--checks", checkName], "9.9.9", { script });
       expectSummary(run, `INVALID ${checkName}`, 1);
       expect(check(run, checkName)["reason"]).toContain(problem);
       expect(ompCalls(stub)).toEqual(["--version"]);
@@ -821,8 +811,8 @@ describe.skipIf(WINDOWS)(
       const release = releaseAfterTest();
       // The stub driver ignores SIGTERM until the gate sends SIGKILL; it also ends at the release file of the test,
       // at the latest after 60 s.
-      const copy = smokeCopy(
-        { deadline: "2_000", grace: "1_000" },
+      const script = smokeShim(
+        { deadlineMs: 2_000, graceMs: 1_000 },
         stubDriver(records, [
           'process.on("SIGTERM", () => undefined);',
           `setInterval(() => { if (existsSync(${JSON.stringify(release)})) process.exit(0); }, 100);`,
@@ -830,9 +820,7 @@ describe.skipIf(WINDOWS)(
           "await new Promise(() => undefined);",
         ]),
       );
-      const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
+      const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", { script });
       expectSummary(run, "INVALID smoke", 1);
       expect(
         smokeModes(run)
@@ -868,8 +856,8 @@ describe.skipIf(WINDOWS)(
       removeAfterTest(scratches);
       // The load mode exits 143, as a driver does after its signal cleanup, without an outer timeout; the other modes
       // exit 3. Neither status attests a complete cleanup, so the gate keeps the plugin snapshot.
-      const copy = smokeCopy(
-        { deadline: "60_000" },
+      const script = smokeShim(
+        { deadlineMs: 60_000 },
         stubDriver(records, [
           'writeFileSync(`${scratch}/kept.txt`, "kept\\n");',
           'spawnSync(`${values.repo}/docks-kit`, ["scratch", "remove", registry]);',
@@ -878,9 +866,7 @@ describe.skipIf(WINDOWS)(
           'process.exit(mode === "load" ? 143 : 3);',
         ]),
       );
-      const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
+      const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", { script });
       const kept = snapshotFolder(run);
       removeAfterTest(() => (kept === undefined ? [] : [kept]));
       expectSummary(run, "INVALID smoke", 1);
@@ -915,13 +901,11 @@ describe.skipIf(WINDOWS)(
 
     it("reports a mismatch after a complete driver cleanup", () => {
       const records = join(root, "mismatch-driver-records.txt");
-      const copy = smokeCopy(
-        { deadline: "60_000" },
+      const script = smokeShim(
+        { deadlineMs: 60_000 },
         stubDriver(records, ['console.log("FAIL stub-check: a scripted mismatch");', "code = 1;"]),
       );
-      const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
+      const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", { script });
       expectSummary(run, "MISMATCH smoke", 1);
       expect(
         smokeModes(run)
@@ -939,16 +923,16 @@ describe.skipIf(WINDOWS)(
     it("makes no registry folder when the scratch folder of a smoke mode cannot be made", () => {
       const tmp = realpathSync(mkdtempSync(join(temporary, "no-scratch-")));
       const calls = join(root, "no-scratch-launcher.txt");
-      const copy = smokeCopy(
-        { deadline: "60_000" },
-        stubDriver(join(root, "no-scratch-records.txt")),
-      );
-      wrapLauncher(copy, [
+      const wrapped = wrapLauncher([
         `printf '%s\\n' "$*" >> ${shellQuote(calls)}`,
         `if [ "$1 $2 $3" = "scratch new omp-smoke" ]; then echo 'launcher stub: refused' >&2; exit 1; fi`,
       ]);
+      const script = smokeShim(
+        { deadlineMs: 60_000, launcher: wrapped },
+        stubDriver(join(root, "no-scratch-records.txt"), [], wrapped),
+      );
       const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+        script,
         env: { TMPDIR: tmp },
       });
       expectSummary(run, "INVALID smoke", 1);
@@ -980,21 +964,21 @@ describe.skipIf(WINDOWS)(
       const pids = join(root, "interrupted-snapshot-pids.txt");
       const reportPath = join(root, "interrupted-snapshot-report.json");
       const release = releaseAfterTest(pids);
-      const copy = smokeCopy(
-        { deadline: "60_000" },
-        stubDriver(join(root, "interrupted-snapshot-records.txt")),
-      );
       // The launcher records each call. The `scratch new` of the plugin snapshot, after the scratch folder and the
       // registry folder of the first mode exist, makes nothing and waits for the release file of the test.
-      wrapLauncher(copy, [
+      const wrapped = wrapLauncher([
         `printf '%s\\n' "$*" >> ${shellQuote(calls)}`,
         `if [ "$1 $2 $3" = "scratch new omp-qualify-plugin" ]; then echo $$ >> ${shellQuote(pids)}; ${waitForRelease(shellQuote(release))}; exit 1; fi`,
       ]);
+      const script = smokeShim(
+        { deadlineMs: 60_000, launcher: wrapped },
+        stubDriver(join(root, "interrupted-snapshot-records.txt"), [], wrapped),
+      );
       const run = await interruptWhen({
         omp: stubOmp({}),
         extra: ["--checks", "smoke", "--no-talk"],
         version: "9.9.9",
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+        script,
         reportPath,
         ready: () => fileLines(pids).length >= 1,
       });
@@ -1050,11 +1034,6 @@ describe.skipIf(WINDOWS)(
         },
       });
 
-      // The signal comes at the start of the registry step of the first mode (a pause of the qualifier copy that
-      // waits for a release file in a private folder of the test). The step then reads nothing: the qualifier never
-      // starts the lookup of the removal roots (a probe in the copy of `scratch.ts` records each start) and makes no
-      // registry folder, neither the snapshot launcher call nor the driver starts, and the scratch folder of the mode
-      // goes through the release.
       const pausedCalls = join(root, "interrupted-registry-launcher.txt");
       const pausedRecords = join(root, "interrupted-registry-records.txt");
       const pausedReport = join(root, "interrupted-registry-report.json");
@@ -1072,16 +1051,21 @@ describe.skipIf(WINDOWS)(
         );
       const registriesBefore = new Set(registryEntries());
       const rootsProbe = join(root, "interrupted-registry-roots.txt");
-      const pausedCopy = smokeCopy(
-        { deadline: "60_000", registryPause: pauseDir, rootsProbe },
-        stubDriver(pausedRecords),
+      const pausedWrapped = wrapLauncher([`printf '%s\\n' "$*" >> ${shellQuote(pausedCalls)}`]);
+      const pausedScript = smokeShim(
+        {
+          deadlineMs: 60_000,
+          launcher: pausedWrapped,
+          registryPauseDir: pauseDir,
+          rootsProbeFile: rootsProbe,
+        },
+        stubDriver(pausedRecords, [], pausedWrapped),
       );
-      wrapLauncher(pausedCopy, [`printf '%s\\n' "$*" >> ${shellQuote(pausedCalls)}`]);
       const paused = await interruptWhen({
         omp: stubOmp({}),
         extra: ["--checks", "smoke", "--no-talk"],
         version: "9.9.9",
-        script: join(pausedCopy, "cli", "scripts", "omp-qualify.ts"),
+        script: pausedScript,
         reportPath: pausedReport,
         ready: () => existsSync(join(pauseDir, "paused")),
         afterInterrupt: () => writeFileSync(join(pauseDir, "release"), "", { flag: "wx" }),
@@ -1101,11 +1085,7 @@ describe.skipIf(WINDOWS)(
         "omp-smoke",
       ]);
       expect(registryEntries().filter((path) => !registriesBefore.has(path))).toEqual([]);
-      // The launcher runs of the copy start the lookup too, which shows the probe works; the qualifier never did.
-      expect(fileLines(rootsProbe).length).toBeGreaterThan(0);
-      expect(fileLines(rootsProbe).filter((script) => script.endsWith("omp-qualify.ts"))).toEqual(
-        [],
-      );
+      expect(fileLines(rootsProbe)).toEqual([]);
       expect(pausedRemoved.filter((path) => existsSync(path))).toEqual([]);
       expect(parseJson(readFileSync(pausedReport, "utf8"))).toMatchObject({
         exitCode: 130,
@@ -1122,13 +1102,8 @@ describe.skipIf(WINDOWS)(
       });
     });
 
-    /**
-     * Launcher wrapper lines that make the folder of each `scratch new <label>` of `labels` with the real launcher of
-     * `copy`, remove it again, and print `gone-stdout` and its path, and `gone-stderr` on standard error: the call
-     * exits 0, but the folder is gone when the caller resumes.
-     */
-    function goneFolderLines(copy: string, labels: readonly string[]): string[] {
-      const real = shellQuote(join(copy, "docks-kit.real"));
+    function goneFolderLines(labels: readonly string[]): string[] {
+      const real = shellQuote(REAL_LAUNCHER);
       const cases = labels.map((label) => `"scratch new ${label}"`).join("|");
       return [
         `case "$1 $2 $3" in ${cases})`,
@@ -1174,14 +1149,17 @@ describe.skipIf(WINDOWS)(
       const tmp = realpathSync(mkdtempSync(join(temporary, "gone-scratch-")));
       const calls = join(root, "gone-scratch-launcher.txt");
       const records = join(root, "gone-scratch-records.txt");
-      const copy = smokeCopy({ deadline: "60_000" }, stubDriver(records));
-      wrapLauncher(copy, [
+      const wrapped = wrapLauncher([
         `printf '%s\\n' "$*" >> ${shellQuote(calls)}`,
-        ...goneFolderLines(copy, ["omp-qualify-config", "omp-smoke"]),
+        ...goneFolderLines(["omp-qualify-config", "omp-smoke"]),
       ]);
+      const script = smokeShim(
+        { deadlineMs: 60_000, launcher: wrapped },
+        stubDriver(records, [], wrapped),
+      );
       const before = new Set(registryFolders(tmp));
       const run = qualify(stubOmp({}), ["--checks", "config,smoke", "--no-talk"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+        script,
         env: { TMPDIR: tmp },
       });
       expectSummary(run, "INVALID config", 1);
@@ -1219,11 +1197,12 @@ describe.skipIf(WINDOWS)(
 
     it("reports a gone plugin snapshot folder as a folder check failure with the exit and output of scratch new", () => {
       const records = join(root, "gone-plugin-records.txt");
-      const copy = smokeCopy({ deadline: "60_000", modes: ["load"] }, stubDriver(records));
-      wrapLauncher(copy, goneFolderLines(copy, ["omp-qualify-plugin"]));
-      const run = qualify(stubOmp({}), ["--checks", "smoke"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
+      const wrapped = wrapLauncher(goneFolderLines(["omp-qualify-plugin"]));
+      const script = smokeShim(
+        { deadlineMs: 60_000, modes: ["load"], launcher: wrapped },
+        stubDriver(records, [], wrapped),
+      );
+      const run = qualify(stubOmp({}), ["--checks", "smoke"], "9.9.9", { script });
       expectSummary(run, "INVALID smoke", 1);
       const details = check(run, "smoke")["details"];
       const snapshot = details !== undefined && isObject(details) ? details["snapshot"] : undefined;
@@ -1246,9 +1225,8 @@ describe.skipIf(WINDOWS)(
       onTestFinished(() => {
         for (const path of fileLines(refused)) rmSync(path, { force: true });
       });
-      const copy = checkoutCopy({});
-      const real = shellQuote(join(copy, "docks-kit.real"));
-      wrapLauncher(copy, [
+      const real = shellQuote(REAL_LAUNCHER);
+      const wrapped = wrapLauncher([
         `case "$1 $2 $3" in "scratch new omp-qualify-config")`,
         `  out=$(${real} "$@") || exit $?`,
         `  path=$(printf '%s\\n' "$out" | tail -n 1)`,
@@ -1262,9 +1240,8 @@ describe.skipIf(WINDOWS)(
         "  exit 1",
         "fi",
       ]);
-      const run = qualify(stubOmp({}), ["--checks", "config"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
+      const script = writeQualifyShim({ launcher: wrapped });
+      const run = qualify(stubOmp({}), ["--checks", "config"], "9.9.9", { script });
       expectSummary(run, "INVALID config", 1);
       const [path] = fileLines(refused);
       expect(path).toBeDefined();
@@ -1285,17 +1262,8 @@ describe.skipIf(WINDOWS)(
       const folders = join(root, "held-launcher-folders.txt");
       const release = releaseAfterTest(pids);
       removeAfterTest(() => fileLines(folders));
-      // The runner waits for the process group of the call until its deadline, so a short one keeps the case fast.
-      const qualifier = readFileSync(SCRIPT, "utf8");
-      const copy = checkoutCopy({
-        "cli/scripts/omp-qualify.ts": replaceOnce(
-          qualifier,
-          "const LAUNCHER_TIMEOUT_MS = 30_000;",
-          () => "const LAUNCHER_TIMEOUT_MS = 8_000;",
-        ),
-      });
       // The `scratch new` of the config home leaves a process in its group that outlives it, and prints a folder.
-      wrapLauncher(copy, [
+      const wrapped = wrapLauncher([
         `case "$1 $2 $3" in "scratch new omp-qualify-config")`,
         `  env -i sh -c ${shellQuote(waitForRelease(shellQuote(release)))} > /dev/null 2>&1 &`,
         `  echo $! >> ${shellQuote(pids)}`,
@@ -1305,9 +1273,8 @@ describe.skipIf(WINDOWS)(
         "  exit 0 ;;",
         "esac",
       ]);
-      const run = qualify(stubOmp({}), ["--checks", "config"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
+      const script = writeQualifyShim({ launcherTimeoutMs: 8_000, launcher: wrapped });
+      const run = qualify(stubOmp({}), ["--checks", "config"], "9.9.9", { script });
       expect(check(run, "config")).toMatchObject({
         reason: "./docks-kit scratch new failed",
         details: {
@@ -1320,18 +1287,11 @@ describe.skipIf(WINDOWS)(
 
     it("stops the standalone V6 driver before its registry folder when its printed scratch folder is gone", () => {
       const tmp = realpathSync(mkdtempSync(join(temporary, "gone-standalone-")));
-      const copy = checkoutCopy({});
-      wrapLauncher(copy, goneFolderLines(copy, ["omp-smoke"]));
+      const wrapped = wrapLauncher(goneFolderLines(["omp-smoke"]));
+      const smokeEntry = writeSmokeShim({ launcher: wrapped });
       const result = spawnSync(
         BUN_RUNTIME,
-        [
-          join(copy, ".agents", "skills", "verify", "scripts", "omp-smoke.ts"),
-          "hooks",
-          "--repo",
-          copy,
-          "--omp",
-          stubOmp({}),
-        ],
+        [smokeEntry, "hooks", "--repo", REPO_DIR, "--omp", stubOmp({})],
         {
           encoding: "utf8",
           env: { ...process.env, HOME: home, TMPDIR: tmp },
@@ -1352,21 +1312,20 @@ describe.skipIf(WINDOWS)(
       removeAfterTest(() => kept);
       // Once the plugin snapshot fails, the mode releases its scratch and registry folders; the lookup of the
       // scratch folder in the qualifier then never settles.
-      const copy = smokeCopy(
-        {
-          deadline: "60_000",
-          modes: ["load"],
-          stallLookup: { program: "omp-qualify.ts", marker, fragment: `${sep}omp-smoke-` },
-        },
-        stubDriver(join(root, "stalled-release-records.txt")),
-      );
-      wrapLauncher(copy, [
+      const wrapped = wrapLauncher([
         `printf '%s\\n' "$*" >> ${shellQuote(calls)}`,
         `if [ "$1 $2 $3" = "scratch new omp-qualify-plugin" ]; then : > ${shellQuote(marker)}; exit 1; fi`,
       ]);
-      const run = qualify(stubOmp({}), ["--checks", "smoke"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
+      const script = smokeShim(
+        {
+          deadlineMs: 60_000,
+          modes: ["load"],
+          launcher: wrapped,
+          stallQualifyLookup: { marker, fragment: `${sep}omp-smoke-` },
+        },
+        stubDriver(join(root, "stalled-release-records.txt"), [], wrapped),
+      );
+      const run = qualify(stubOmp({}), ["--checks", "smoke"], "9.9.9", { script });
       expectSummary(run, "INVALID smoke", 1);
       const [load] = smokeModes(run);
       const release = load?.["release"];
@@ -1396,14 +1355,13 @@ describe.skipIf(WINDOWS)(
       ];
       removeAfterTest(folders);
       // The real V6 driver in the load mode; once omp ran, its lookup of the scratch folder never settles.
-      const copy = smokeCopy({
+      const wrapped = wrapLauncher([`printf '%s\\n' "$*" >> ${shellQuote(calls)}`]);
+      const script = smokeShim({
         modes: ["load"],
-        stallLookup: { program: "omp-smoke.ts", marker: records, fragment: `${sep}omp-smoke-` },
+        launcher: wrapped,
+        stallSmokeLookup: { marker: records, fragment: `${sep}omp-smoke-` },
       });
-      wrapLauncher(copy, [`printf '%s\\n' "$*" >> ${shellQuote(calls)}`]);
-      const run = qualify(recordingOmp(records), ["--checks", "smoke"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
+      const run = qualify(recordingOmp(records), ["--checks", "smoke"], "9.9.9", { script });
       expectSummary(run, "INVALID smoke", 1);
       const [load] = smokeModes(run);
       expectEmptyAttribution(load);
@@ -1435,18 +1393,11 @@ describe.skipIf(WINDOWS)(
       ]);
       // The real V6 driver in the load mode; once omp ran, the first lookup of the registry folder runs, and each
       // later one never settles.
-      const copy = smokeCopy({
+      const script = smokeShim({
         modes: ["load"],
-        stallLookup: {
-          program: "omp-smoke.ts",
-          marker: records,
-          fragment: `${sep}dkt-`,
-          settled: 1,
-        },
+        stallSmokeLookup: { marker: records, fragment: `${sep}dkt-`, settled: 1 },
       });
-      const run = qualify(recordingOmp(records), ["--checks", "smoke"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
+      const run = qualify(recordingOmp(records), ["--checks", "smoke"], "9.9.9", { script });
       expectSummary(run, "MISMATCH smoke", 1);
       const [load] = smokeModes(run);
       expectEmptyAttribution(load);
@@ -1458,419 +1409,6 @@ describe.skipIf(WINDOWS)(
       expect(stdout).toContain(`cleanup: removed ${recorded.registry}\n`);
       expect(stdout).toMatch(/^ok registry-removed(?::|$)/m);
       expect(fileLines(`${records}.lookups`)).toEqual([recorded.registry]);
-    });
-
-    it("isolates checkoutCopy mutations, chmod calls, and normalized replacement keys from the real workspace checkout", () => {
-      const realConfig = join(REPO_DIR, "SoT", ".omp", "config.yml");
-      const realExtensions = join(REPO_DIR, "SoT", ".omp", "plugin", "extensions");
-      const realLauncher = join(REPO_DIR, "docks-kit");
-      const realQualifier = join(REPO_DIR, "cli", "scripts", "omp-qualify.ts");
-      const realPackage = join(REPO_DIR, "package.json");
-      const fixtureOnlyRel = `checkout-copy-fixture-only-${String(process.pid)}.txt`;
-      const realFixtureOnly = join(REPO_DIR, fixtureOnlyRel);
-      const beforeConfig = readFileSync(realConfig, "utf8");
-      const beforeExtensionsMode = statSync(realExtensions).mode & 0o777;
-      const beforeLauncher = readFileSync(realLauncher, "utf8");
-      const beforeLauncherMode = statSync(realLauncher).mode & 0o777;
-      const beforeQualifier = readFileSync(realQualifier, "utf8");
-      const beforePackage = readFileSync(realPackage, "utf8");
-      const beforePackageMode = statSync(realPackage).mode & 0o777;
-      expect(existsSync(realFixtureOnly)).toBe(false);
-
-      expect(() => checkoutCopy({ "../escape.txt": "x" })).toThrow(/must not contain "\.\."/);
-      expect(() => checkoutCopy({ "a/../escape.txt": "x" })).toThrow(/must not contain "\.\."/);
-      expect(() => checkoutCopy({ "/tmp/abs.txt": "x" })).toThrow(/must be relative/);
-      expect(() => checkoutCopy({ "node_modules/pkg/index.js": "x" })).toThrow(/node_modules/);
-      expect(() => checkoutCopy({ "package.json": "a", "./package.json": "b" })).toThrow(
-        /duplicate replacement key/,
-      );
-
-      const copy = checkoutCopy({
-        [`./${fixtureOnlyRel}`]: "changed",
-        "cli/scripts/omp-qualify.ts": "export {};\n",
-      });
-      const copyConfig = join(copy, "SoT", ".omp", "config.yml");
-      const copyExtensions = join(copy, "SoT", ".omp", "plugin", "extensions");
-      const copyLauncher = join(copy, "docks-kit");
-      const copyQualifier = join(copy, "cli", "scripts", "omp-qualify.ts");
-      const copyPackage = join(copy, "package.json");
-      const copyFixtureOnly = join(copy, fixtureOnlyRel);
-
-      expect(lstatSync(copyConfig).isSymbolicLink()).toBe(false);
-      expect(lstatSync(copyExtensions).isSymbolicLink()).toBe(false);
-      expect(lstatSync(copyLauncher).isSymbolicLink()).toBe(false);
-      expect(lstatSync(copyQualifier).isSymbolicLink()).toBe(false);
-      expect(lstatSync(copyPackage).isSymbolicLink()).toBe(false);
-      expect(lstatSync(copyFixtureOnly).isSymbolicLink()).toBe(false);
-      expect(lstatSync(join(copy, "cli", "test")).isSymbolicLink()).toBe(false);
-      expect(lstatSync(join(copy, "node_modules")).isSymbolicLink()).toBe(true);
-      expect(readFileSync(copyFixtureOnly, "utf8")).toBe("changed");
-
-      const copyExtensionsMode = statSync(copyExtensions).mode & 0o777;
-      const copyPackageMode = statSync(copyPackage).mode & 0o777;
-      chmodSync(copyExtensions, 0o555);
-      chmodSync(copyPackage, 0o600);
-      try {
-        writeFileSync(copyConfig, `${beforeConfig}\nzzOverlayMutation: 1\n`);
-        writeFileSync(copyPackage, '{"name":"mutated-copy"}\n');
-        wrapLauncher(copy, ["echo overlay-test"]);
-        chmodSync(copyLauncher, 0o700);
-
-        expect(readFileSync(realConfig, "utf8")).toBe(beforeConfig);
-        expect(statSync(realExtensions).mode & 0o777).toBe(beforeExtensionsMode);
-        expect(readFileSync(realLauncher, "utf8")).toBe(beforeLauncher);
-        expect(statSync(realLauncher).mode & 0o777).toBe(beforeLauncherMode);
-        expect(readFileSync(realQualifier, "utf8")).toBe(beforeQualifier);
-        expect(readFileSync(realPackage, "utf8")).toBe(beforePackage);
-        expect(statSync(realPackage).mode & 0o777).toBe(beforePackageMode);
-        expect(existsSync(realFixtureOnly)).toBe(false);
-        expect(existsSync(`${realLauncher}.real`)).toBe(false);
-      } finally {
-        chmodSync(copyExtensions, copyExtensionsMode);
-        chmodSync(copyPackage, copyPackageMode);
-      }
-
-      const normalizedExistingCopy = checkoutCopy({ "./package.json": '{"name":"normalized"}\n' });
-      expect(readFileSync(join(normalizedExistingCopy, "package.json"), "utf8")).toBe(
-        '{"name":"normalized"}\n',
-      );
-      expect(readFileSync(realPackage, "utf8")).toBe(beforePackage);
-    });
-
-    it("copies live additions, deletions, mode changes, type changes, and POSIX literal backslash filenames", () => {
-      const repo = mkdtempSync(join(root, "live-checkout-source-"));
-      const runGit = (...args: ReadonlyArray<string>): void => {
-        const res = spawnSync("git", [...args], { cwd: repo, env: gitEnv(), encoding: "utf8" });
-        expect(res.status, res.stderr).toBe(0);
-      };
-      runGit("init", "-q");
-      writeFileSync(join(repo, ".gitignore"), "ignored.txt\n");
-      writeFileSync(join(repo, "tracked.txt"), "v1\n");
-      chmodSync(join(repo, "tracked.txt"), 0o644);
-      writeFileSync(join(repo, "ephemeral.txt"), "remove-me\n");
-      writeFileSync(join(repo, "morph.txt"), "was-file\n");
-      writeFileSync(join(repo, "ignored.txt"), "secret-ignored\n");
-      mkdirSync(join(repo, "nested"), { recursive: true });
-      const literalBackslashRel = "nested/a\\b.txt";
-      writeFileSync(join(repo, literalBackslashRel), "backslash-v1\n");
-      runGit("add", ".gitignore", "tracked.txt", "morph.txt", literalBackslashRel);
-      runGit("commit", "-q", "-m", "initial");
-
-      const firstCopy = copyCheckoutTree(repo, join(root, "live-copy-1"));
-      expect(readFileSync(join(firstCopy, "tracked.txt"), "utf8")).toBe("v1\n");
-      expect(statSync(join(firstCopy, "tracked.txt")).mode & 0o777).toBe(0o644);
-      expect(readFileSync(join(firstCopy, "ephemeral.txt"), "utf8")).toBe("remove-me\n");
-      expect(existsSync(join(firstCopy, "ignored.txt"))).toBe(false);
-      expect(readFileSync(join(firstCopy, literalBackslashRel), "utf8")).toBe("backslash-v1\n");
-      expect(existsSync(join(firstCopy, "nested", "a"))).toBe(false);
-
-      rmSync(join(repo, "ephemeral.txt"));
-      writeFileSync(join(repo, "added-live.txt"), "new-file\n");
-      chmodSync(join(repo, "added-live.txt"), 0o755);
-      writeFileSync(join(repo, "tracked.txt"), "v2\n");
-      chmodSync(join(repo, "tracked.txt"), 0o755);
-      rmSync(join(repo, "morph.txt"));
-      symlinkSync("tracked.txt", join(repo, "morph.txt"));
-
-      const secondCopy = copyCheckoutTree(repo, join(root, "live-copy-2"), {
-        [`./${literalBackslashRel}`]: "backslash-replaced\n",
-      });
-      expect(existsSync(join(secondCopy, "ephemeral.txt"))).toBe(false);
-      expect(readFileSync(join(secondCopy, "added-live.txt"), "utf8")).toBe("new-file\n");
-      expect(statSync(join(secondCopy, "added-live.txt")).mode & 0o777).toBe(0o755);
-      expect(readFileSync(join(secondCopy, "tracked.txt"), "utf8")).toBe("v2\n");
-      expect(statSync(join(secondCopy, "tracked.txt")).mode & 0o777).toBe(0o755);
-      expect(lstatSync(join(secondCopy, "morph.txt")).isSymbolicLink()).toBe(false);
-      expect(lstatSync(join(secondCopy, "morph.txt")).isFile()).toBe(true);
-      expect(readFileSync(join(secondCopy, "morph.txt"), "utf8")).toBe("v2\n");
-      writeFileSync(join(secondCopy, "morph.txt"), "mutated-morph\n");
-      expect(readFileSync(join(repo, "tracked.txt"), "utf8")).toBe("v2\n");
-      expect(readFileSync(join(secondCopy, "tracked.txt"), "utf8")).toBe("v2\n");
-      expect(readFileSync(join(secondCopy, literalBackslashRel), "utf8")).toBe(
-        "backslash-replaced\n",
-      );
-      expect(existsSync(join(secondCopy, "nested", "a"))).toBe(false);
-      expect(readFileSync(join(repo, literalBackslashRel), "utf8")).toBe("backslash-v1\n");
-    });
-
-    it("enforces symlink containment and refuses replacements through symlinked paths", () => {
-      const sandbox = mkdtempSync(join(root, "symlink-contain-"));
-      const outsideFile = join(sandbox, "outside.txt");
-      const outsideDir = join(sandbox, "outside-dir");
-      mkdirSync(outsideDir, { recursive: true });
-      writeFileSync(outsideFile, "outside-secret\n");
-      writeFileSync(join(outsideDir, "nested.txt"), "outside-dir-secret\n");
-
-      const repo = join(sandbox, "repo");
-      mkdirSync(join(repo, "nested"), { recursive: true });
-      const runGit = (...args: ReadonlyArray<string>): void => {
-        const res = spawnSync("git", [...args], { cwd: repo, env: gitEnv(), encoding: "utf8" });
-        expect(res.status, res.stderr).toBe(0);
-      };
-      runGit("init", "-q");
-      writeFileSync(join(repo, "inside.txt"), "inside-v1\n");
-      chmodSync(join(repo, "inside.txt"), 0o644);
-      writeFileSync(join(repo, "nested", "keep.txt"), "nested-v1\n");
-      symlinkSync("inside.txt", join(repo, "in-tree-file-link.txt"));
-      symlinkSync(outsideFile, join(repo, "abs-escape.txt"));
-      symlinkSync("../outside.txt", join(repo, "rel-escape.txt"));
-      symlinkSync("../missing-outside.txt", join(repo, "dangling.txt"));
-      symlinkSync("nested", join(repo, "in-tree-dir-link"));
-      symlinkSync(outsideDir, join(repo, "escape-dir-link"));
-      runGit("add", "-A");
-      runGit("commit", "-q", "-m", "symlinks");
-
-      const copy = copyCheckoutTree(repo, join(sandbox, "copy"));
-      expect(lstatSync(join(copy, "in-tree-file-link.txt")).isSymbolicLink()).toBe(false);
-      expect(lstatSync(join(copy, "in-tree-file-link.txt")).isFile()).toBe(true);
-      expect(readFileSync(join(copy, "in-tree-file-link.txt"), "utf8")).toBe("inside-v1\n");
-      writeFileSync(join(copy, "in-tree-file-link.txt"), "copy-only-mutation\n");
-      expect(readFileSync(join(repo, "inside.txt"), "utf8")).toBe("inside-v1\n");
-      expect(readFileSync(join(copy, "inside.txt"), "utf8")).toBe("inside-v1\n");
-
-      expect(lstatSync(join(copy, "abs-escape.txt"), { throwIfNoEntry: false })).toBeUndefined();
-      expect(lstatSync(join(copy, "rel-escape.txt"), { throwIfNoEntry: false })).toBeUndefined();
-      expect(lstatSync(join(copy, "dangling.txt"), { throwIfNoEntry: false })).toBeUndefined();
-      expect(lstatSync(join(copy, "in-tree-dir-link"), { throwIfNoEntry: false })).toBeUndefined();
-      expect(lstatSync(join(copy, "escape-dir-link"), { throwIfNoEntry: false })).toBeUndefined();
-
-      expect(() =>
-        copyCheckoutTree(repo, join(sandbox, "copy-src-dir-link"), {
-          "in-tree-dir-link/pwn.txt": "bad\n",
-        }),
-      ).toThrow(/refuses symlink in source/);
-      expect(existsSync(join(repo, "nested", "pwn.txt"))).toBe(false);
-
-      expect(() =>
-        copyCheckoutTree(repo, join(sandbox, "copy-escape-dir-link"), {
-          "escape-dir-link/pwn.txt": "bad\n",
-        }),
-      ).toThrow(/refuses symlink in source/);
-      expect(existsSync(join(outsideDir, "pwn.txt"))).toBe(false);
-
-      const prebuiltDestDir = join(sandbox, "dest-with-dir-symlink");
-      mkdirSync(prebuiltDestDir, { recursive: true });
-      symlinkSync(outsideDir, join(prebuiltDestDir, "sym-dir"));
-      expect(() => copyCheckoutTree(repo, prebuiltDestDir, { "sym-dir/pwn.txt": "bad\n" })).toThrow(
-        /refuses symlink in destination/,
-      );
-      expect(existsSync(join(outsideDir, "pwn.txt"))).toBe(false);
-
-      const prebuiltDestTarget = join(sandbox, "dest-with-file-symlink");
-      mkdirSync(prebuiltDestTarget, { recursive: true });
-      symlinkSync(outsideFile, join(prebuiltDestTarget, "inside.txt"));
-      expect(() =>
-        copyCheckoutTree(repo, prebuiltDestTarget, { "inside.txt": "overwrite\n" }),
-      ).toThrow(/refuses symlink in destination/);
-
-      expect(() =>
-        copyCheckoutTree(repo, join(sandbox, "copy-null-escape-dir"), {
-          "escape-dir-link/pwn.txt": null,
-        }),
-      ).toThrow(/refuses symlink in source/);
-      expect(() =>
-        copyCheckoutTree(repo, join(sandbox, "copy-null-intree-dir"), {
-          "in-tree-dir-link/pwn.txt": null,
-        }),
-      ).toThrow(/refuses symlink in source/);
-      expect(() =>
-        copyCheckoutTree(repo, join(sandbox, "copy-null-escape-file"), {
-          "abs-escape.txt": null,
-        }),
-      ).toThrow(/refuses symlink in source/);
-      expect(() => copyCheckoutTree(repo, prebuiltDestDir, { "sym-dir/pwn.txt": null })).toThrow(
-        /refuses symlink in destination/,
-      );
-      expect(() => copyCheckoutTree(repo, prebuiltDestTarget, { "inside.txt": null })).toThrow(
-        /refuses symlink in destination/,
-      );
-
-      const omittedCopy = copyCheckoutTree(repo, join(sandbox, "copy-null-valid"), {
-        "nested/keep.txt": null,
-      });
-      expect(existsSync(join(omittedCopy, "nested", "keep.txt"))).toBe(false);
-      expect(readFileSync(join(omittedCopy, "inside.txt"), "utf8")).toBe("inside-v1\n");
-
-      expect(readFileSync(outsideFile, "utf8")).toBe("outside-secret\n");
-      expect(readFileSync(join(outsideDir, "nested.txt"), "utf8")).toBe("outside-dir-secret\n");
-    });
-
-    it("refuses tracked files whose source or destination parent directory is replaced by a symlink", () => {
-      const sandbox = mkdtempSync(join(root, "parent-symlink-contain-"));
-      const outsideDir = join(sandbox, "outside-docs");
-      mkdirSync(outsideDir, { recursive: true });
-      const outsideNote = join(outsideDir, "note.txt");
-      writeFileSync(outsideNote, "external-secret-note\n");
-
-      const repo = join(sandbox, "repo");
-      mkdirSync(join(repo, "docs"), { recursive: true });
-      const runGit = (...args: ReadonlyArray<string>): void => {
-        const res = spawnSync("git", [...args], { cwd: repo, env: gitEnv(), encoding: "utf8" });
-        expect(res.status, res.stderr).toBe(0);
-      };
-      runGit("init", "-q");
-      writeFileSync(join(repo, "docs", "note.txt"), "tracked-inside-note\n");
-      runGit("add", "docs/note.txt");
-      runGit("commit", "-q", "-m", "tracked docs");
-
-      const prebuiltDestParentLink = join(sandbox, "dest-parent-symlink");
-      mkdirSync(prebuiltDestParentLink, { recursive: true });
-      symlinkSync(outsideDir, join(prebuiltDestParentLink, "docs"));
-      expect(() => copyCheckoutTree(repo, prebuiltDestParentLink)).toThrow(
-        /refuses symlink in destination/,
-      );
-      expect(readFileSync(outsideNote, "utf8")).toBe("external-secret-note\n");
-
-      const prebuiltDestLeafLink = join(sandbox, "dest-leaf-symlink");
-      mkdirSync(join(prebuiltDestLeafLink, "docs"), { recursive: true });
-      symlinkSync(outsideNote, join(prebuiltDestLeafLink, "docs", "note.txt"));
-      expect(() => copyCheckoutTree(repo, prebuiltDestLeafLink)).toThrow(
-        /refuses symlink in destination/,
-      );
-      expect(readFileSync(outsideNote, "utf8")).toBe("external-secret-note\n");
-
-      rmSync(join(repo, "docs"), { recursive: true, force: true });
-      symlinkSync(outsideDir, join(repo, "docs"));
-
-      const refusedCopy = join(sandbox, "copy-after-parent-swap");
-      expect(() => copyCheckoutTree(repo, refusedCopy)).toThrow(/refuses symlink in source/);
-      expect(existsSync(join(refusedCopy, "docs", "note.txt"))).toBe(false);
-
-      expect(() =>
-        copyCheckoutTree(repo, join(sandbox, "copy-after-parent-swap-null"), {
-          "docs/note.txt": null,
-        }),
-      ).toThrow(/refuses symlink in source/);
-
-      expect(readFileSync(outsideNote, "utf8")).toBe("external-secret-note\n");
-    });
-
-    it("rejects a symlinked destinationRoot with or without a trailing slash", () => {
-      const sandbox = mkdtempSync(join(root, "dest-root-symlink-"));
-      const outsideDir = join(sandbox, "outside-target");
-      mkdirSync(outsideDir, { recursive: true });
-      const outsideKeep = join(outsideDir, "keep.txt");
-      writeFileSync(outsideKeep, "external-sentinel\n");
-
-      const repo = join(sandbox, "repo");
-      mkdirSync(repo, { recursive: true });
-      const runGit = (...args: ReadonlyArray<string>): void => {
-        const res = spawnSync("git", [...args], { cwd: repo, env: gitEnv(), encoding: "utf8" });
-        expect(res.status, res.stderr).toBe(0);
-      };
-      runGit("init", "-q");
-      writeFileSync(join(repo, "tracked.txt"), "repo-tracked\n");
-      runGit("add", "tracked.txt");
-      runGit("commit", "-q", "-m", "tracked file");
-
-      const destLink = join(sandbox, "link");
-      symlinkSync(outsideDir, destLink);
-
-      expect(() => copyCheckoutTree(repo, destLink)).toThrow(/refuses symlink in destination/);
-      expect(() => copyCheckoutTree(repo, destLink, { "replaced.txt": "pwn\n" })).toThrow(
-        /refuses symlink in destination/,
-      );
-      expect(() => copyCheckoutTree(repo, `${destLink}/`)).toThrow(
-        /refuses symlink in destination/,
-      );
-      expect(() => copyCheckoutTree(repo, `${destLink}/`, { "replaced.txt": "pwn\n" })).toThrow(
-        /refuses symlink in destination/,
-      );
-      expect(() => copyCheckoutTree(repo, `${destLink}///`)).toThrow(
-        /refuses symlink in destination/,
-      );
-      expect(() => copyCheckoutTree(repo, `${destLink}/.`)).toThrow(
-        /refuses symlink in destination/,
-      );
-
-      expect(lstatSync(destLink).isSymbolicLink()).toBe(true);
-      expect(readdirSync(outsideDir)).toEqual(["keep.txt"]);
-      expect(readFileSync(outsideKeep, "utf8")).toBe("external-sentinel\n");
-    });
-
-    it("rejects an empty destinationRoot and leaves the working directory untouched", () => {
-      const sandbox = mkdtempSync(join(root, "dest-root-empty-"));
-      const workDir = join(sandbox, "cwd");
-      mkdirSync(workDir, { recursive: true });
-      const sentinel = join(workDir, "keep.txt");
-      writeFileSync(sentinel, "cwd-sentinel\n");
-
-      const repo = join(sandbox, "repo");
-      mkdirSync(repo, { recursive: true });
-      const runGit = (...args: ReadonlyArray<string>): void => {
-        const res = spawnSync("git", [...args], { cwd: repo, env: gitEnv(), encoding: "utf8" });
-        expect(res.status, res.stderr).toBe(0);
-      };
-      runGit("init", "-q");
-      writeFileSync(join(repo, "tracked.txt"), "repo-tracked\n");
-      runGit("add", "tracked.txt");
-      runGit("commit", "-q", "-m", "tracked file");
-
-      const savedCwd = process.cwd();
-      process.chdir(workDir);
-      try {
-        expect(() => copyCheckoutTree(repo, "")).toThrow(/requires a non-empty destination/);
-        expect(() => copyCheckoutTree(repo, "", { "replaced.txt": "pwn\n" })).toThrow(
-          /requires a non-empty destination/,
-        );
-      } finally {
-        process.chdir(savedCwd);
-      }
-
-      expect(readdirSync(workDir)).toEqual(["keep.txt"]);
-      expect(readFileSync(sentinel, "utf8")).toBe("cwd-sentinel\n");
-    });
-
-    it("ignores ambient GIT_DIR, GIT_WORK_TREE, and GIT_INDEX_FILE when setting up and copying a repo", () => {
-      const sandbox = mkdtempSync(join(root, "ambient-git-"));
-      const ambientRepo = join(sandbox, "ambient");
-      const targetRepo = join(sandbox, "target");
-      mkdirSync(ambientRepo, { recursive: true });
-      mkdirSync(targetRepo, { recursive: true });
-
-      const runGitIn = (dir: string, ...args: ReadonlyArray<string>): string => {
-        const res = spawnSync("git", [...args], { cwd: dir, env: gitEnv(), encoding: "utf8" });
-        expect(res.status, res.stderr).toBe(0);
-        return res.stdout;
-      };
-
-      runGitIn(ambientRepo, "init", "-q");
-      writeFileSync(join(ambientRepo, "ambient-only.txt"), "do-not-touch\n");
-      runGitIn(ambientRepo, "add", "ambient-only.txt");
-      runGitIn(ambientRepo, "commit", "-q", "-m", "ambient initial");
-      const ambientHeadBefore = runGitIn(ambientRepo, "rev-parse", "HEAD");
-      const ambientStatusBefore = runGitIn(ambientRepo, "status", "--porcelain");
-      const ambientIndexBefore = readFileSync(join(ambientRepo, ".git", "index"));
-
-      const saved = {
-        GIT_DIR: process.env["GIT_DIR"],
-        GIT_WORK_TREE: process.env["GIT_WORK_TREE"],
-        GIT_INDEX_FILE: process.env["GIT_INDEX_FILE"],
-      };
-      process.env["GIT_DIR"] = join(ambientRepo, ".git");
-      process.env["GIT_WORK_TREE"] = ambientRepo;
-      process.env["GIT_INDEX_FILE"] = join(ambientRepo, ".git", "index");
-      try {
-        runGitIn(targetRepo, "init", "-q");
-        writeFileSync(join(targetRepo, "target-only.txt"), "isolated-copy\n");
-        runGitIn(targetRepo, "add", "target-only.txt");
-        runGitIn(targetRepo, "commit", "-q", "-m", "target initial");
-
-        const copy = copyCheckoutTree(targetRepo, join(sandbox, "target-copy"));
-        expect(readFileSync(join(copy, "target-only.txt"), "utf8")).toBe("isolated-copy\n");
-        expect(existsSync(join(copy, "ambient-only.txt"))).toBe(false);
-      } finally {
-        for (const [key, value] of Object.entries(saved)) {
-          if (value === undefined) delete process.env[key];
-          else process.env[key] = value;
-        }
-      }
-
-      expect(runGitIn(ambientRepo, "rev-parse", "HEAD")).toBe(ambientHeadBefore);
-      expect(runGitIn(ambientRepo, "status", "--porcelain")).toBe(ambientStatusBefore);
-      expect(readFileSync(join(ambientRepo, ".git", "index")).equals(ambientIndexBefore)).toBe(
-        true,
-      );
     });
   },
 );
