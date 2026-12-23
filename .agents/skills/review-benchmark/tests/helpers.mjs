@@ -763,7 +763,14 @@ function fixtureGitConfigText(templateDir) {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }
-  return cachedGitConfig.text.replace(sentinel, () => token);
+  const index = cachedGitConfig.text.lastIndexOf(sentinel);
+  if (index === -1) return null;
+  return `${cachedGitConfig.text.slice(0, index)}${token}${cachedGitConfig.text.slice(index + sentinel.length)}`;
+}
+function writeFixtureTemplateConfig(folders) {
+  const configText = fixtureGitConfigText(folders.template);
+  if (configText !== null) fs.writeFileSync(folders.global, configText);
+  else setFixtureTemplate(folders.template);
 }
 /**
  * The setup file runs this before each test: the fixture folders and the isolated environment of the process, whose
@@ -786,9 +793,7 @@ export function beginFixtureEnvironment() {
     fs.mkdirSync(folders.template);
     fs.writeFileSync(folders.global, '');
     fixtureGit = folders;
-    const configText = fixtureGitConfigText(folders.template);
-    if (configText !== null) fs.writeFileSync(folders.global, configText);
-    else setFixtureTemplate(folders.template);
+    writeFixtureTemplateConfig(folders);
     omp = fakeOmp({ dir: path.join(home, 'bin') });
   } catch (error) {
     fixtureGit = undefined;
@@ -863,12 +868,29 @@ function cleanupTemplateDirs() {
   repoTemplates.clear();
 }
 afterAll(cleanupTemplateDirs);
-export function cachedTemplateRepo(key, build) {
+export function cachedTemplateRepo(key, destDir, build) {
   let entry = repoTemplates.get(key);
   if (!entry) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-tpl-'));
     const repo = path.join(dir, 'repo');
+    const previousFixture = fixtureGit;
+    const previousEnv = { ...process.env };
+    let pristineHome;
     try {
+      pristineHome = fs.mkdtempSync(path.join(os.tmpdir(), 'fixture-git-#'));
+      const pristine = {
+        home: pristineHome,
+        config: path.join(pristineHome, 'config'),
+        global: path.join(pristineHome, 'gitconfig'),
+        template: path.join(pristineHome, 'template'),
+        inherited: previousEnv,
+      };
+      fs.mkdirSync(pristine.config);
+      fs.mkdirSync(pristine.template);
+      fs.writeFileSync(pristine.global, '');
+      fixtureGit = pristine;
+      replaceEnvironment(isolatedGitEnv(previousEnv));
+      writeFixtureTemplateConfig(pristine);
       fs.mkdirSync(repo);
       const data = build(repo);
       entry = { repo, data };
@@ -881,16 +903,23 @@ export function cachedTemplateRepo(key, build) {
     } catch (error) {
       fs.rmSync(dir, { recursive: true, force: true });
       throw error;
+    } finally {
+      replaceEnvironment(previousEnv);
+      fixtureGit = previousFixture;
+      if (pristineHome !== undefined) fs.rmSync(pristineHome, { recursive: true, force: true });
     }
   }
-  return entry;
+  fs.cpSync(entry.repo, destDir, { recursive: true, verbatimSymlinks: true });
+  return entry.data;
 }
 // A git repository with the commit `base` (README.md) and the case head `head`, which adds src/sync.mjs (12 lines)
 // and src/extra.mjs (4 lines). The patches apply with `git apply`: D1, the fixer patch, and the planted patch (the
 // `patch` of a held-out case, which changes README.md) at the head, and D2 only after D1.
 export function loopRepo() {
   isolateGit();
-  const template = cachedTemplateRepo('loop-repo', (repo) => {
+  const root = neutralScratch();
+  const dest = path.join(root, 'repo');
+  const data = cachedTemplateRepo('loop-repo', dest, (repo) => {
     gitIn(repo, 'init', '-q', '-b', 'main');
     put(repo, 'README.md', '# Demo\n');
     gitIn(repo, 'add', '-A');
@@ -909,10 +938,7 @@ export function loopRepo() {
     };
     return { base, head, patches };
   });
-  const root = neutralScratch();
-  const repo = path.join(root, 'repo');
-  fs.cpSync(template.repo, repo, { recursive: true });
-  return { root, repo, base: template.data.base, head: template.data.head, patches: { ...template.data.patches } };
+  return { root, repo: dest, base: data.base, head: data.head, patches: { ...data.patches } };
 }
 // Writes judgments.json for loop findings by stable id. Each answer is [id, answer, reason]: a known id gives a
 // `match` answer, and `valid`, `wrong`, or `unknown` gives an adjudication. Each other candidate pair of an answered
@@ -1071,7 +1097,7 @@ export function frontmatter(file) {
       .split('\n')
       .map((line) => /^([A-Za-z][\w-]*):\s*(.*)$/.exec(line))
       .filter(Boolean)
-      .map(([, key, value]) => [key, frontmatterValue(value.trim())]),
+      .map(([, key, value]) => [key, frontmatterValue(value)]),
   );
 }
 // Runs `agents` for the efforts low and high and the tiers priority and default on a git repository whose head holds
@@ -1080,7 +1106,11 @@ export function frontmatter(file) {
 // console.log lines of `agents`.
 export function selfReviewAgents(projectFolder = 'project', options = {}) {
   isolateGit();
-  const template = cachedTemplateRepo('self-review-agents', (repo) => {
+  const root = neutralScratch();
+  const dest = path.join(root, 'repo');
+  const project = path.join(root, projectFolder);
+  fs.mkdirSync(project);
+  cachedTemplateRepo('self-review-agents', dest, (repo) => {
     gitIn(repo, 'init', '-q', '-b', 'main');
     for (const role of ['code', 'plan']) {
       const agent = `---\nname: ${role}-reviewer\ndescription: Reviews.\ntools: read, glob, grep\n---\n\n# Reviewer\n`;
@@ -1089,11 +1119,6 @@ export function selfReviewAgents(projectFolder = 'project', options = {}) {
     gitIn(repo, 'add', '-A');
     gitIn(repo, 'commit', '-q', '-m', 'agents');
   });
-  const root = neutralScratch();
-  const repo = path.join(root, 'repo');
-  const project = path.join(root, projectFolder);
-  fs.mkdirSync(project);
-  fs.cpSync(template.repo, repo, { recursive: true });
   const agentsOptions = {
     'baseline-ref': 'HEAD',
     model: MODEL,
@@ -1103,7 +1128,7 @@ export function selfReviewAgents(projectFolder = 'project', options = {}) {
     project,
     ...options,
   };
-  const { lines } = agentsOnBun(agentsOptions, repo);
+  const { lines } = agentsOnBun(agentsOptions, dest);
   return { root, project, agentDir: path.join(project, '.omp', 'agents'), lines };
 }
 // The result of `fn` and the lines that it prints to stdout through the display sink (score.mjs writeDisplay).
@@ -1153,7 +1178,9 @@ export function promptFileParts(file) {
 // the known defect D1, and its fix patch changes that line only.
 export function policyLoops(count, arms = Object.keys(POLICY_ARMS)) {
   isolateGit();
-  const template = cachedTemplateRepo(`policy-loop:${count}`, (repo) => {
+  const root = neutralScratch();
+  const dest = path.join(root, 'repo');
+  const data = cachedTemplateRepo(`policy-loop:${count}`, dest, (repo) => {
     gitIn(repo, 'init', '-q', '-b', 'main');
     put(repo, 'README.md', '# Demo\n');
     gitIn(repo, 'add', '-A');
@@ -1167,10 +1194,7 @@ export function policyLoops(count, arms = Object.keys(POLICY_ARMS)) {
     const patch = filePatch(repo, 'src/sync.mjs', sync({ 5: 0 }), sync({}));
     return { base, head, patch };
   });
-  const root = neutralScratch();
-  const repo = path.join(root, 'repo');
-  fs.cpSync(template.repo, repo, { recursive: true });
-  const { base, head, patch } = template.data;
+  const { base, head, patch } = data;
   const ws = path.join(root, 'ws');
   const cases = path.join(root, 'cases');
   const project = path.join(root, 'project');
@@ -1200,10 +1224,10 @@ export function policyLoops(count, arms = Object.keys(POLICY_ARMS)) {
     loop: true,
   };
   // Two arms of one side run different loops, so one workspace holds all four arms.
-  prepare.prepareCase(options, repo);
+  prepare.prepareCase(options, dest);
   const caseDir = path.join(ws, 'code-7');
   const run = (arm) => path.join(caseDir, `${arm}-low`, 'run-1');
-  return { repo, ws, cases, caseData, caseDir, run };
+  return { repo: dest, ws, cases, caseData, caseDir, run };
 }
 // The meta.json reviewer entry of a transcript, as `score.mjs transcripts` writes it for the configured model `model`.
 export const transcriptEntry = (text, model = MODEL) => {
@@ -1248,7 +1272,11 @@ Load and follow
 // it came from.
 export function variantRepo() {
   isolateGit();
-  const template = cachedTemplateRepo('variant-repo', (repo) => {
+  const root = neutralScratch();
+  const dest = path.join(root, 'repo');
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project);
+  const data = cachedTemplateRepo('variant-repo', dest, (repo) => {
     gitIn(repo, 'init', '-q', '-b', 'main');
     const commit = (message, files) => {
       for (const [file, content] of Object.entries(files)) put(repo, file, content);
@@ -1274,12 +1302,7 @@ export function variantRepo() {
     commit('live', files('live', variantAgentText('live'), KIT_ROOT));
     return shas;
   });
-  const root = neutralScratch();
-  const repo = path.join(root, 'repo');
-  const project = path.join(root, 'project');
-  fs.mkdirSync(project);
-  fs.cpSync(template.repo, repo, { recursive: true });
-  return { root, repo, project, agentDir: path.join(project, '.omp', 'agents'), shas: { ...template.data } };
+  return { root, repo: dest, project, agentDir: path.join(project, '.omp', 'agents'), shas: { ...data } };
 }
 // The options of `agents` for the variants 16 (v16, full only) and a (cand-a), at the efforts low and xhigh with the
 // tiers default and priority.
@@ -1395,7 +1418,9 @@ export function overlayFixture() {
 // tools/.
 export function codeDeltaCase() {
   isolateGit();
-  const template = cachedTemplateRepo('code-delta-case', (repo) => {
+  const root = neutralScratch();
+  const dest = path.join(root, 'repo');
+  const data = cachedTemplateRepo('code-delta-case', dest, (repo) => {
     gitIn(repo, 'init', '-q', '-b', 'main');
     const commit = (message) => {
       gitIn(repo, 'add', '-A');
@@ -1413,10 +1438,7 @@ export function codeDeltaCase() {
     const head = commit('repair');
     return { base, deltaBase, head };
   });
-  const root = neutralScratch();
-  const repo = path.join(root, 'repo');
-  fs.cpSync(template.repo, repo, { recursive: true });
-  const { base, deltaBase, head } = template.data;
+  const { base, deltaBase, head } = data;
   const ws = path.join(root, 'ws');
   const cases = path.join(root, 'cases');
   const project = path.join(root, 'project');
@@ -1437,8 +1459,8 @@ export function codeDeltaCase() {
   put(cases, 'dev/code-8-plan.md', '# Plan 8\n');
   put(cases, 'dev/code-8-review.md', FULL_BLOCK);
   const options = { case: path.join(cases, 'dev/code-8.json'), arms: 'Cd', runs: '1', out: ws, project };
-  logged(() => prepare.prepareCase(options, repo));
-  return { repo, ws, options, caseDir: path.join(ws, 'code-8') };
+  logged(() => prepare.prepareCase(options, dest));
+  return { repo: dest, ws, options, caseDir: path.join(ws, 'code-8') };
 }
 // Writes the documents of gridFixture to the workspace `ws`, as `findings`, `pairs`, the judge, and `transcripts`
 // write them, so that the commands of score.mjs can read them.

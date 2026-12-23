@@ -243,7 +243,9 @@ const SEEDED = HANDLER.replace("  return ['git', 'switch', name];", '  return `g
 const QUOTED = 'docs/naïve.md';
 const NEWLINE = 'docs/two\nlines.md';
 function bundledRepo() {
-  const template = cachedTemplateRepo('bundled-repo', (repo) => {
+  const root = neutralScratch();
+  const dest = path.join(root, 'repo');
+  const data = cachedTemplateRepo('bundled-repo', dest, (repo) => {
     gitIn(repo, 'init', '-q', '-b', 'main');
     put(repo, 'README.md', '# Demo\n');
     gitIn(repo, 'add', '-A');
@@ -262,12 +264,9 @@ function bundledRepo() {
     const fix = filePatch(repo, 'src/handler.mjs', SEEDED, HANDLER);
     return { base, head, seed, fix };
   });
-  const root = neutralScratch();
-  const repo = path.join(root, 'repo');
-  fs.cpSync(template.repo, repo, { recursive: true });
-  const { base, head } = template.data;
+  const { base, head } = data;
   // case reads the repository of the checkout that holds the script, so the scripts go into the case repository.
-  const script = copyScripts(repo);
+  const script = copyScripts(dest);
   const project = path.join(root, 'project');
   put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], bundled: { ompVersion: BUNDLED_OMP_VERSION } });
   const writeCase = (id, { security = true, seed, fix, folder = 'bundled' }) => {
@@ -294,7 +293,7 @@ function bundledRepo() {
       [script, 'case', '--case', casePath, '--arms', arms, '--runs', '1', '--out', out, '--project', project],
       { encoding: 'utf8' },
     );
-  return { root, repo, project, script, writeCase, runCase, seed: template.data.seed, fix: template.data.fix };
+  return { root, repo: dest, project, script, writeCase, runCase, seed: data.seed, fix: data.fix };
 }
 
 test('case writes the R1 and V1 prompts of a bundled case with the read-scope rules and the diff or the scope', () => {

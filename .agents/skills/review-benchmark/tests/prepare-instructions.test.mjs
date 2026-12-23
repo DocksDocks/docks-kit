@@ -301,7 +301,11 @@ test('manager names the delta inputs of a code-delta run without round folders i
 // head commit that moves them to the kit layout (SoT/.omp/plugin), and a working tree whose code-review skill differs
 // from the head.
 function skillRootRepo() {
-  const template = cachedTemplateRepo('skill-root-repo', (repo) => {
+  const root = neutralScratch();
+  const dest = path.join(root, 'repo');
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project);
+  const data = cachedTemplateRepo('skill-root-repo', dest, (repo) => {
     gitIn(repo, 'init', '-q', '-b', 'main');
     for (const role of ['code', 'plan']) {
       const agent = `---\nname: ${role}-reviewer\ndescription: Reviews.\ntools: read, glob, grep\n---\n\n# Reviewer\n`;
@@ -325,12 +329,7 @@ function skillRootRepo() {
     put(repo, 'SoT/.omp/plugin/skills/code-review/SKILL.md', '# code-review of the working tree\n');
     return { base, head };
   });
-  const root = neutralScratch();
-  const repo = path.join(root, 'repo');
-  const project = path.join(root, 'project');
-  fs.mkdirSync(project);
-  fs.cpSync(template.repo, repo, { recursive: true });
-  const { base, head } = template.data;
+  const { base, head } = data;
   const options = {
     'baseline-ref': 'HEAD',
     model: MODEL,
@@ -340,7 +339,7 @@ function skillRootRepo() {
     project,
     'self-review-roots': 'rel=rel,wt=worktree',
   };
-  return { root, repo, project, base, head, options };
+  return { root, repo: dest, project, base, head, options };
 }
 test('agents --self-review-roots writes a self-review agent per root that reads the skills of the root', () => {
   const { root, repo, project, base, head, options } = skillRootRepo();

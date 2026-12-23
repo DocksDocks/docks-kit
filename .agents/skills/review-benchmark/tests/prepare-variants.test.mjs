@@ -1211,7 +1211,11 @@ const diffChanges = (diff) =>
 // removes the contract; `restored`, which adds it back; and `kit`, which moves the plugin to KIT_ROOT. The working tree
 // adds rule 9.
 function historicalRepo() {
-  const template = cachedTemplateRepo('historical-repo', (repo) => {
+  const root = neutralScratch();
+  const dest = path.join(root, 'repo');
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project);
+  const data = cachedTemplateRepo('historical-repo', dest, (repo) => {
     gitIn(repo, 'init', '-q', '-b', 'main');
     const plugin = 'plugins/plan-lifecycle';
     const commit = (tag, files, removed = []) => {
@@ -1256,12 +1260,7 @@ function historicalRepo() {
     put(repo, KIT_CONTRACT, rulesContract(MOVED_RULES, ['Rule 9.']));
     return shas;
   });
-  const root = neutralScratch();
-  const repo = path.join(root, 'repo');
-  const project = path.join(root, 'project');
-  fs.mkdirSync(project);
-  fs.cpSync(template.repo, repo, { recursive: true });
-  return { root, repo, project, agentDir: path.join(project, '.omp', 'agents'), shas: { ...template.data } };
+  return { root, repo: dest, project, agentDir: path.join(project, '.omp', 'agents'), shas: { ...data } };
 }
 // The options of `agents` for the historical repository, at the effort low with the default tier.
 const historicalOptions = ({ root, project }, more = {}) => ({

@@ -56,7 +56,11 @@ const PINS = readJson(path.join(REPO_ROOT, 'SoT', 'toolchain.json')).tools.omp;
 // A git repository whose head and working tree hold the reviewer agents and the kit skills of the working tree of this
 // checkout, in the kit layout, and an empty project folder.
 function kitRepo(projectName = 'project') {
-  const template = cachedTemplateRepo('kit-repo', (repo) => {
+  const root = neutralScratch();
+  const dest = path.join(root, 'repo');
+  const project = path.join(root, projectName);
+  fs.mkdirSync(project);
+  cachedTemplateRepo('kit-repo', dest, (repo) => {
     gitIn(repo, 'init', '-q', '-b', 'main');
     const source = path.join(REPO_ROOT, KIT_ROOT);
     fs.cpSync(path.join(source, 'agents'), path.join(repo, KIT_ROOT, 'agents'), { recursive: true });
@@ -66,11 +70,6 @@ function kitRepo(projectName = 'project') {
     gitIn(repo, 'add', '-A');
     gitIn(repo, 'commit', '-q', '-m', 'kit plugin');
   });
-  const root = neutralScratch();
-  const repo = path.join(root, 'repo');
-  const project = path.join(root, projectName);
-  fs.mkdirSync(project);
-  fs.cpSync(template.repo, repo, { recursive: true });
   const options = {
     'baseline-ref': 'HEAD',
     model: MODEL,
@@ -79,7 +78,7 @@ function kitRepo(projectName = 'project') {
     'baseline-dir': path.join(root, 'baseline-plugin'),
     project,
   };
-  return { root, repo, project, options, agentDir: path.join(project, '.omp', 'agents') };
+  return { root, repo: dest, project, options, agentDir: path.join(project, '.omp', 'agents') };
 }
 
 test('agents renders every generated agent with omp 19 frontmatter, lowercase tools, and no installed reviewer skill', () => {
