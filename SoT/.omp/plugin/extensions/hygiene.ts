@@ -54,7 +54,8 @@ import {
   stopReminder,
 } from "./hygiene-core.ts";
 import {
-  extractAskPromptText,
+  type AskPromptEntry,
+  extractAskPromptEntries,
   guardBashSegments,
   guardEvalCode,
   isAskApprovalValid,
@@ -284,7 +285,7 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
     | { readonly toolName: string; readonly command: string; readonly key: string }
     | undefined;
   let approvedAskCommand: string | undefined;
-  const askPrompts = new Map<string, string>();
+  const askPrompts = new Map<string, ReadonlyArray<AskPromptEntry>>();
 
   const applyGuardBlock = (
     blocked:
@@ -377,11 +378,12 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
     try {
       const isSubagent = ctx.agent?.kind === "sub";
       if (!isSubagent && event.toolName === "ask") {
+        approvedAskCommand = undefined;
         if (event.toolCallId !== undefined) {
           setBounded(
             askPrompts,
             event.toolCallId,
-            extractAskPromptText(event.input),
+            extractAskPromptEntries(event.input),
             MAX_ASK_PROMPTS,
           );
         }
@@ -450,17 +452,10 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
     if (event.toolCallId !== undefined) {
       askPrompts.delete(event.toolCallId);
     }
-    if (ctx.agent?.kind !== "sub" && event.toolName === "ask" && pendingAsk !== undefined) {
+    if (ctx.agent?.kind !== "sub" && event.toolName === "ask") {
       if (
-        isAskApprovalValid(
-          pendingAsk.toolName,
-          pendingAsk.command,
-          recordedAskPrompt,
-          event,
-          ctx.cwd,
-          homedir(),
-          process.env,
-        )
+        pendingAsk !== undefined &&
+        isAskApprovalValid(pendingAsk.command, recordedAskPrompt, event)
       ) {
         approvedAskCommand = pendingAsk.key;
         pendingAsk = undefined;

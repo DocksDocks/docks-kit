@@ -3,9 +3,11 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  extractAskPromptEntries,
   guardBashCommand,
   guardBashSegments,
   guardEvalCode,
+  isAskApprovalValid,
   type GuardBlock,
 } from "../../../SoT/.omp/plugin/extensions/hygiene-guards-core.ts";
 import {
@@ -668,13 +670,21 @@ describe("hygiene.ts tool_call integration, caching, and Docker stop batching", 
       { toolName: "bash", toolCallId: "a1", input: { command: "git reset --hard" } },
       { cwd: CWD },
     );
-    expect(first).toEqual({ block: true, reason: "Do not run git reset --hard." });
+    expect(first).toEqual({
+      block: true,
+      reason:
+        "Do not run git reset --hard. To retry once, ask the user with the ask tool quoting the exact command.",
+    });
 
     const blindRetry = await toolCall?.(
       { toolName: "bash", toolCallId: "a2", input: { command: "git reset --hard" } },
       { cwd: CWD },
     );
-    expect(blindRetry).toEqual({ block: true, reason: "Do not run git reset --hard." });
+    expect(blindRetry).toEqual({
+      block: true,
+      reason:
+        "Do not run git reset --hard. To retry once, ask the user with the ask tool quoting the exact command.",
+    });
 
     await toolResult?.(
       { toolName: "ask", toolCallId: "ask-err", isError: true, content: [] },
@@ -925,6 +935,257 @@ describe("hygiene.ts tool_call integration, caching, and Docker stop batching", 
         { cwd: CWD },
       ),
     ).toMatchObject({ block: true });
+
+    await toolCall?.(
+      { toolName: "ask", toolCallId: "ask-yes-then-no-1", input: { html: restoreHtml } },
+      { cwd: CWD },
+    );
+    await toolResult?.(
+      {
+        toolName: "ask",
+        toolCallId: "ask-yes-then-no-1",
+        isError: false,
+        input: { html: restoreHtml },
+        details: {
+          answers: [{ name: "confirm", question: "Run git restore .?", answer: "Yes" }],
+        },
+        content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "yes"\n}' }],
+      },
+      { cwd: CWD },
+    );
+    await toolCall?.(
+      { toolName: "ask", toolCallId: "ask-yes-then-no-2", input: { html: restoreHtml } },
+      { cwd: CWD },
+    );
+    await toolResult?.(
+      {
+        toolName: "ask",
+        toolCallId: "ask-yes-then-no-2",
+        isError: false,
+        input: { html: restoreHtml },
+        details: {
+          answers: [{ name: "confirm", question: "Run git restore .?", answer: "No" }],
+        },
+        content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "no"\n}' }],
+      },
+      { cwd: CWD },
+    );
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "r8", input: { command: restoreCmd } },
+        { cwd: CWD },
+      ),
+    ).toMatchObject({ block: true });
+
+    await toolCall?.(
+      { toolName: "ask", toolCallId: "ask-yes-cmd", input: { html: restoreHtml } },
+      { cwd: CWD },
+    );
+    await toolResult?.(
+      {
+        toolName: "ask",
+        toolCallId: "ask-yes-cmd",
+        isError: false,
+        input: { html: restoreHtml },
+        details: {
+          answers: [
+            { name: "confirm", question: "Run git restore .?", answer: "Yes, run git restore ." },
+          ],
+        },
+        content: [
+          { type: "text", text: 'User answers:\n{\n  "confirm": "Yes, run git restore ."\n}' },
+        ],
+      },
+      { cwd: CWD },
+    );
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "r9", input: { command: restoreCmd } },
+        { cwd: CWD },
+      ),
+    ).toBeUndefined();
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "r10", input: { command: restoreCmd } },
+        { cwd: CWD },
+      ),
+    ).toMatchObject({ block: true });
+  });
+
+  it.each([
+    "dont run it",
+    "Not sure",
+    "I cannot approve this",
+    "won't allow it",
+    "Hold off, I need to run tests first",
+    "Run git stash instead",
+    "Discard only src/a.ts",
+    "Run tests instead",
+  ])("rejects negative or qualified ask answer %s for git restore .", (answer) => {
+    const html =
+      '<form><fieldset><legend>Run git restore .?</legend><label><input type="text" name="confirm"></label></fieldset></form>';
+    expect(
+      isAskApprovalValid("git restore .", extractAskPromptEntries({ html }), {
+        isError: false,
+        input: { html },
+        details: { answers: [{ name: "confirm", question: "Run git restore .?", answer }] },
+        content: [{ type: "text", text: `User answers:\n${JSON.stringify({ confirm: answer })}` }],
+      }),
+    ).toBe(false);
+  });
+
+  it.each([
+    ["Run git restore src/a.ts?", "git restore ."],
+    ["Run git restore ./src/a.ts?", "git restore ."],
+    ["Delete git branch old-feature?", "git branch -D main"],
+    ["Run git branch -D main-backup?", "git branch -D main"],
+    ["Run git restore over ssh on staging?", "ssh prod 'git restore .'"],
+    ["Run gh release delete v0-draft?", "gh -R o/r release delete v1 --yes"],
+  ])(
+    "rejects mismatched ask question %s trying to unlock %s even with Yes",
+    (question, command) => {
+      const html = `<form><fieldset><legend>${question}</legend><label><input type="radio" name="confirm" value="yes"> Yes</label></fieldset></form>`;
+      expect(
+        isAskApprovalValid(command, extractAskPromptEntries({ html }), {
+          isError: false,
+          input: { html },
+          details: { answers: [{ name: "confirm", question, answer: "Yes" }] },
+          content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "yes"\n}' }],
+        }),
+      ).toBe(false);
+    },
+  );
+
+  it("evaluates only the matching fieldset answer in multi-question ask forms", () => {
+    const multiHtml = [
+      "<form>",
+      '<fieldset><legend>Run git restore .?</legend><label><input type="radio" name="confirm" value="later"> Later</label><label><input type="radio" name="confirm" value="yes"> Yes</label></fieldset>',
+      '<fieldset><legend>Use dark mode?</legend><label><input type="radio" name="theme" value="yes"> Yes</label></fieldset>',
+      "</form>",
+    ].join("");
+    const recorded = extractAskPromptEntries({ html: multiHtml });
+
+    expect(
+      isAskApprovalValid("git restore .", recorded, {
+        isError: false,
+        input: { html: multiHtml },
+        details: {
+          answers: [
+            { name: "confirm", question: "Run git restore .?", answer: "Later" },
+            { name: "theme", question: "Use dark mode?", answer: "Yes" },
+          ],
+        },
+        content: [
+          { type: "text", text: 'User answers:\n{\n  "confirm": "later",\n  "theme": "yes"\n}' },
+        ],
+      }),
+    ).toBe(false);
+
+    expect(
+      isAskApprovalValid("git restore .", recorded, {
+        isError: false,
+        details: {
+          answers: [
+            { fieldId: "confirm", answer: "Later" },
+            { fieldId: "theme", answer: "Yes" },
+          ],
+        },
+        content: [
+          { type: "text", text: 'User answers:\n{\n  "confirm": "later",\n  "theme": "yes"\n}' },
+        ],
+      }),
+    ).toBe(false);
+
+    expect(
+      isAskApprovalValid("git restore .", recorded, {
+        isError: false,
+        content: [
+          { type: "text", text: 'User answers:\n{\n  "confirm": "later",\n  "theme": "yes"\n}' },
+        ],
+      }),
+    ).toBe(false);
+
+    expect(
+      isAskApprovalValid("git restore .", recorded, {
+        isError: false,
+        input: { html: multiHtml },
+        details: {
+          answers: [
+            { name: "confirm", question: "Run git restore .?", answer: "Yes" },
+            { name: "theme", question: "Use dark mode?", answer: "No" },
+          ],
+        },
+        content: [
+          { type: "text", text: 'User answers:\n{\n  "confirm": "yes",\n  "theme": "no"\n}' },
+        ],
+      }),
+    ).toBe(true);
+
+    expect(
+      isAskApprovalValid("git restore .", recorded, {
+        isError: false,
+        input: { html: multiHtml },
+        details: {
+          answers: [
+            { name: "confirm", question: "Run git restore .?", answer: "Yes, run git restore ." },
+            { name: "theme", question: "Use dark mode?", answer: "No" },
+          ],
+        },
+        content: [
+          { type: "text", text: 'User answers:\n{\n  "confirm": "Yes, run git restore ."\n}' },
+        ],
+      }),
+    ).toBe(true);
+
+    expect(
+      isAskApprovalValid("git restore .", recorded, {
+        isError: false,
+        input: { html: multiHtml },
+        details: {
+          answers: [
+            {
+              name: "confirm",
+              question: "Run git restore .?",
+              answer: "Yes, run git restore . only after tests",
+            },
+          ],
+        },
+        content: [],
+      }),
+    ).toBe(false);
+  });
+
+  it.each([
+    "git restore .",
+    "git branch -D main",
+    "ssh prod 'git restore .'",
+    "gh -R o/r release delete v1 --yes",
+  ])("accepts exact-command ask approval for %s", (command) => {
+    const html = `<form><fieldset><legend>Run ${command}?</legend><label><input type="radio" name="confirm" value="yes"> Yes</label></fieldset></form>`;
+    const recorded = extractAskPromptEntries({ html });
+    expect(
+      isAskApprovalValid(command, recorded, {
+        isError: false,
+        input: { html },
+        details: { answers: [{ name: "confirm", question: `Run ${command}?`, answer: "Yes" }] },
+        content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "yes"\n}' }],
+      }),
+    ).toBe(true);
+    expect(
+      isAskApprovalValid(command, recorded, {
+        isError: false,
+        input: { html },
+        details: {
+          answers: [{ name: "confirm", question: `Run ${command}?`, answer: `Allow ${command}` }],
+        },
+        content: [
+          {
+            type: "text",
+            text: `User answers:\n${JSON.stringify({ confirm: `Allow ${command}` })}`,
+          },
+        ],
+      }),
+    ).toBe(true);
   });
   it("blocks dangerous bash and eval calls through tool_call and allows valid ones", async () => {
     const { handlers } = await extensionRegistrations(join(EXTENSIONS_DIR, "hygiene.ts"));

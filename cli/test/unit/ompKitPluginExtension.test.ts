@@ -1846,6 +1846,198 @@ describe("extension handlers", () => {
         { cwd: "/w" },
       ),
     ).toMatchObject({ block: true });
+
+    const multiHtml = [
+      "<form>",
+      '<fieldset><legend>Run git restore .?</legend><label><input type="radio" name="confirm" value="later"> Later</label><label><input type="radio" name="confirm" value="yes"> Yes</label></fieldset>',
+      '<fieldset><legend>Use dark mode?</legend><label><input type="radio" name="theme" value="yes"> Yes</label></fieldset>',
+      "</form>",
+    ].join("");
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "ext-m0", input: { command: restoreCmd } },
+        { cwd: "/w" },
+      ),
+    ).toMatchObject({
+      block: true,
+      reason: expect.stringContaining("quoting the exact command"),
+    });
+    await toolCall?.(
+      { toolName: "ask", toolCallId: "ext-ask-multi", input: { html: multiHtml } },
+      { cwd: "/w" },
+    );
+    await toolResult?.(
+      {
+        toolName: "ask",
+        toolCallId: "ext-ask-multi",
+        isError: false,
+        input: { html: multiHtml },
+        details: {
+          answers: [
+            { name: "confirm", question: "Run git restore .?", answer: "Later" },
+            { name: "theme", question: "Use dark mode?", answer: "Yes" },
+          ],
+        },
+        content: [
+          { type: "text", text: 'User answers:\n{\n  "confirm": "later",\n  "theme": "yes"\n}' },
+        ],
+      },
+      { cwd: "/w" },
+    );
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "ext-m1", input: { command: restoreCmd } },
+        { cwd: "/w" },
+      ),
+    ).toMatchObject({ block: true });
+
+    for (const [idx, answer] of [
+      "dont run it",
+      "Not sure",
+      "I cannot approve this",
+      "won't allow it",
+      "Hold off, I need to run tests first",
+      "Run git stash instead",
+      "Discard only src/a.ts",
+      "Run tests instead",
+    ].entries()) {
+      await toolCall?.(
+        { toolName: "ask", toolCallId: `ext-ask-qual-${idx}`, input: { html: restoreHtml } },
+        { cwd: "/w" },
+      );
+      await toolResult?.(
+        {
+          toolName: "ask",
+          toolCallId: `ext-ask-qual-${idx}`,
+          isError: false,
+          input: { html: restoreHtml },
+          details: { answers: [{ name: "confirm", question: "Run git restore .?", answer }] },
+          content: [
+            { type: "text", text: `User answers:\n${JSON.stringify({ confirm: answer })}` },
+          ],
+        },
+        { cwd: "/w" },
+      );
+      expect(
+        await toolCall?.(
+          { toolName: "bash", toolCallId: `ext-q-${idx}`, input: { command: restoreCmd } },
+          { cwd: "/w" },
+        ),
+      ).toMatchObject({ block: true });
+    }
+
+    for (const [idx, [question, cmd]] of [
+      ["Run git restore src/a.ts?", "git restore ."],
+      ["Delete git branch old-feature?", "git branch -D main"],
+      ["Run git restore over ssh on staging?", "ssh prod 'git restore .'"],
+      ["Run gh release delete v0-draft?", "gh -R o/r release delete v1 --yes"],
+    ].entries()) {
+      const mismatchHtml = `<form><fieldset><legend>${question}</legend><label><input type="radio" name="confirm" value="yes"> Yes</label></fieldset></form>`;
+      expect(
+        await toolCall?.(
+          { toolName: "bash", toolCallId: `ext-mm-pre-${idx}`, input: { command: cmd } },
+          { cwd: "/w" },
+        ),
+      ).toMatchObject({ block: true });
+      await toolCall?.(
+        { toolName: "ask", toolCallId: `ext-ask-mm-${idx}`, input: { html: mismatchHtml } },
+        { cwd: "/w" },
+      );
+      await toolResult?.(
+        {
+          toolName: "ask",
+          toolCallId: `ext-ask-mm-${idx}`,
+          isError: false,
+          input: { html: mismatchHtml },
+          details: { answers: [{ name: "confirm", question, answer: "Yes" }] },
+          content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "yes"\n}' }],
+        },
+        { cwd: "/w" },
+      );
+      expect(
+        await toolCall?.(
+          { toolName: "bash", toolCallId: `ext-mm-post-${idx}`, input: { command: cmd } },
+          { cwd: "/w" },
+        ),
+      ).toMatchObject({ block: true });
+    }
+
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "ext-rev-0", input: { command: restoreCmd } },
+        { cwd: "/w" },
+      ),
+    ).toMatchObject({ block: true });
+    await toolCall?.(
+      { toolName: "ask", toolCallId: "ext-ask-rev-yes", input: { html: restoreHtml } },
+      { cwd: "/w" },
+    );
+    await toolResult?.(
+      {
+        toolName: "ask",
+        toolCallId: "ext-ask-rev-yes",
+        isError: false,
+        input: { html: restoreHtml },
+        details: { answers: [{ name: "confirm", question: "Run git restore .?", answer: "Yes" }] },
+        content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "yes"\n}' }],
+      },
+      { cwd: "/w" },
+    );
+    await toolCall?.(
+      { toolName: "ask", toolCallId: "ext-ask-rev-no", input: { html: restoreHtml } },
+      { cwd: "/w" },
+    );
+    await toolResult?.(
+      {
+        toolName: "ask",
+        toolCallId: "ext-ask-rev-no",
+        isError: false,
+        input: { html: restoreHtml },
+        details: { answers: [{ name: "confirm", question: "Run git restore .?", answer: "No" }] },
+        content: [{ type: "text", text: 'User answers:\n{\n  "confirm": "no"\n}' }],
+      },
+      { cwd: "/w" },
+    );
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "ext-rev-1", input: { command: restoreCmd } },
+        { cwd: "/w" },
+      ),
+    ).toMatchObject({ block: true });
+
+    await toolCall?.(
+      { toolName: "ask", toolCallId: "ext-ask-cmd-ok", input: { html: restoreHtml } },
+      { cwd: "/w" },
+    );
+    await toolResult?.(
+      {
+        toolName: "ask",
+        toolCallId: "ext-ask-cmd-ok",
+        isError: false,
+        input: { html: restoreHtml },
+        details: {
+          answers: [
+            { name: "confirm", question: "Run git restore .?", answer: "Yes, run git restore ." },
+          ],
+        },
+        content: [
+          { type: "text", text: 'User answers:\n{\n  "confirm": "Yes, run git restore ."\n}' },
+        ],
+      },
+      { cwd: "/w" },
+    );
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "ext-cmd-ok-1", input: { command: restoreCmd } },
+        { cwd: "/w" },
+      ),
+    ).toBeUndefined();
+    expect(
+      await toolCall?.(
+        { toolName: "bash", toolCallId: "ext-cmd-ok-2", input: { command: restoreCmd } },
+        { cwd: "/w" },
+      ),
+    ).toMatchObject({ block: true });
   });
 
   describe("git stash entries", () => {
