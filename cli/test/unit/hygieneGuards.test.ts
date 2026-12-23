@@ -531,6 +531,55 @@ describe("guardBashCommand autonomy unlocks", () => {
       }),
     ).toBeUndefined();
   });
+
+  it("validates Windows drive-letter worktree paths across platforms", () => {
+    const winHome = "C:\\Users\\tester";
+    expect(
+      guardBashCommand(
+        "git worktree add 'C:\\Users\\tester\\.local\\share\\agent-worktrees\\repo\\wt'",
+        CWD,
+        winHome,
+        {},
+        false,
+      ),
+    ).toBeUndefined();
+    expect(
+      guardBashCommand(
+        "git worktree add C:/Users/tester/.local/share/agent-worktrees/repo/wt",
+        CWD,
+        winHome,
+        {},
+        false,
+      ),
+    ).toBeUndefined();
+    expect(
+      guardBashCommand(
+        "git worktree add c:/Users/tester/.local/share/agent-worktrees/repo/wt",
+        CWD,
+        winHome,
+        {},
+        false,
+      ),
+    ).toBeUndefined();
+    expect(
+      guardBashCommand(
+        "git worktree add 'C:\\Temp\\agent-worktrees\\repo\\wt'",
+        CWD,
+        winHome,
+        {},
+        false,
+      )?.block,
+    ).toBe(true);
+    expect(
+      guardBashCommand(
+        "git worktree add 'C:\\..\\C:\\Users\\tester\\.local\\share\\agent-worktrees\\repo\\wt'",
+        CWD,
+        winHome,
+        {},
+        false,
+      )?.block,
+    ).toBe(true);
+  });
 });
 
 describe("guardEvalCode", () => {
@@ -1557,7 +1606,7 @@ describe("hygiene.ts tool_call integration, caching, and Docker stop batching", 
       {
         toolName: "bash",
         toolCallId: "b2",
-        input: { command: `git worktree add ${join(dataDir, "agent-worktrees", "repo", "wt")}` },
+        input: { command: `git worktree add '${join(dataDir, "agent-worktrees", "repo", "wt")}'` },
       },
       { cwd: CWD },
     );
@@ -1585,37 +1634,40 @@ describe("hygiene.ts tool_call integration, caching, and Docker stop batching", 
     expect(detected.resources).toHaveLength(1);
   });
 
-  it("batches docker ps queries once per target when checking multiple tracked containers", async () => {
-    const bin = sandbox();
-    const log = join(bin, "docker.log");
-    const fakeDocker = join(bin, "docker");
-    const id1 = "111111111111";
-    const id2 = "222222222222";
-    const id3 = "333333333333";
-    writeFileSync(
-      fakeDocker,
-      `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nprintf '%s\\n%s\\n' '${id1}' '${id3}'\n`,
-    );
-    chmodSync(fakeDocker, 0o755);
-
-    const savedPath = process.env["PATH"];
-    process.env["PATH"] = `${bin}:${savedPath ?? ""}`;
-    try {
-      const target: DockerTarget = { environment: {}, options: [] };
-      const resources: Array<HygieneResource> = [
-        { kind: "container", id: id1, down: `docker stop ${id1}`, docker: target },
-        { kind: "container", id: id2, down: `docker stop ${id2}`, docker: target },
-        { kind: "container", id: id3, down: `docker stop ${id3}`, docker: target },
-      ];
-      const cache = createDockerCheckCache(resources);
-      const results = await Promise.all(
-        resources.map((resource) => stillExists(resource, undefined, cache)),
+  it.skipIf(process.platform === "win32")(
+    "batches docker ps queries once per target when checking multiple tracked containers",
+    async () => {
+      const bin = sandbox();
+      const log = join(bin, "docker.log");
+      const fakeDocker = join(bin, "docker");
+      const id1 = "111111111111";
+      const id2 = "222222222222";
+      const id3 = "333333333333";
+      writeFileSync(
+        fakeDocker,
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nprintf '%s\\n%s\\n' '${id1}' '${id3}'\n`,
       );
-      expect(results).toEqual([true, false, true]);
-      const calls = readFileSync(log, "utf8").trim().split("\n");
-      expect(calls).toEqual(["ps -aq"]);
-    } finally {
-      process.env["PATH"] = savedPath;
-    }
-  });
+      chmodSync(fakeDocker, 0o755);
+
+      const savedPath = process.env["PATH"];
+      process.env["PATH"] = `${bin}:${savedPath ?? ""}`;
+      try {
+        const target: DockerTarget = { environment: {}, options: [] };
+        const resources: Array<HygieneResource> = [
+          { kind: "container", id: id1, down: `docker stop ${id1}`, docker: target },
+          { kind: "container", id: id2, down: `docker stop ${id2}`, docker: target },
+          { kind: "container", id: id3, down: `docker stop ${id3}`, docker: target },
+        ];
+        const cache = createDockerCheckCache(resources);
+        const results = await Promise.all(
+          resources.map((resource) => stillExists(resource, undefined, cache)),
+        );
+        expect(results).toEqual([true, false, true]);
+        const calls = readFileSync(log, "utf8").trim().split("\n");
+        expect(calls).toEqual(["ps -aq"]);
+      } finally {
+        process.env["PATH"] = savedPath;
+      }
+    },
+  );
 });

@@ -1524,6 +1524,18 @@ function isEmptySourceDelete(refspec: string): boolean {
   return body.startsWith(":");
 }
 
+const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
+
+function normalizeWorktreePath(rawPath: string): string {
+  const slashed = rawPath.replaceAll("\\", "/");
+  if (/^[A-Za-z]:\//.test(slashed)) {
+    const drive = slashed.slice(0, 1).toLowerCase();
+    const rest = posix.normalize(slashed.slice(2)).replace(/\/+$/, "");
+    return `${drive}:${rest}`;
+  }
+  return posix.normalize(slashed).replace(/\/+$/, "");
+}
+
 function isValidWorktreePath(
   rawPath: string,
   home: string,
@@ -1532,16 +1544,16 @@ function isValidWorktreePath(
   if (rawPath === "" || rawPath.startsWith("~") || rawPath.includes("$") || rawPath.includes("`")) {
     return false;
   }
-  if (!rawPath.startsWith("/") && !isAbsolute(rawPath)) {
+  const isAbs =
+    rawPath.startsWith("/") || WINDOWS_DRIVE_ABS_RE.test(rawPath) || isAbsolute(rawPath);
+  if (!isAbs) {
     return false;
   }
   const rawXdg = effectiveEnv["XDG_DATA_HOME"]?.trim();
   const baseData =
-    rawXdg !== undefined && rawXdg !== ""
-      ? rawXdg.replaceAll("\\", "/")
-      : posix.join(home.replaceAll("\\", "/"), ".local", "share");
-  const expectedRoot = posix.join(posix.normalize(baseData), "agent-worktrees").replace(/\/+$/, "");
-  const normalized = posix.normalize(rawPath.replaceAll("\\", "/")).replace(/\/+$/, "");
+    rawXdg !== undefined && rawXdg !== "" ? rawXdg : `${normalizeWorktreePath(home)}/.local/share`;
+  const expectedRoot = `${normalizeWorktreePath(baseData)}/agent-worktrees`;
+  const normalized = normalizeWorktreePath(rawPath);
   if (!normalized.startsWith(`${expectedRoot}/`)) return false;
   const remainder = normalized.slice(expectedRoot.length + 1);
   const parts = remainder.split("/").filter((part) => part !== "");
