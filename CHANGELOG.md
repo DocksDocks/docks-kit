@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 2026-12-23 - docks-kit 0.43.2: review round guards, dispatch clarity, and React Strict Mode rule
+
+### Fixed
+
+- `docks-kit plan review-inputs` now refuses already-posted or regressed review round numbers before writing inputs or refs, prints the current `loops:` state on both plan and code runs, and reports `plan pass newer yes|no` in `delta facts:`. `docks-kit plan round-comment` also refuses regressed round numbers while keeping idempotent retries and exact-round refusals unchanged (#740, related to #507).
+- `plan-manager` `review-dispatch.md` scopes the `re-entry` dispatch reason to the first round of a new loop in the same phase (`Plan pass:` for plan rounds, `Landing:` for code rounds) and covers a code round triggered by a newer plan pass under `new-head`. `plan-contract.md` scopes its `delta` checklist to code rounds and states that no newer plan pass may follow round k-1 (#739, related to #507).
+- `react-component-patterns` `effects.md` documents that React Strict Mode runs setup, cleanup, and setup again while mounted in development, limits setup resets to shared state that outlives an effect run, keeps per-run cancellation flags local, and forbids permanently marking a component closed or unmounted in cleanup without clearing that mark in setup (#738, closes #673).
+
 ## 2026-12-22 - docks-kit 0.43.1: omp 19.8.9 and Claude 5.6 models
 
 ### Changed
