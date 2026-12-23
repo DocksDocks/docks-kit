@@ -1,170 +1,132 @@
 # docks-kit
 
-Portable configuration kit for AI coding agents. The **Single Source of
-Truth (SoT)** directory `SoT/.omp/` deploys to the omp user-config location.
-Clone once to get a consistent AI-assisted environment on supported Linux,
-macOS, and Windows machines. Tuned for **token efficiency without sacrificing
-quality**.
+docks-kit packages a tested setup for the Oh My Pi (`omp`) coding agent. It ships engineering and workflow skills, read-only `code-reviewer` and `plan-reviewer` task agents, a GitHub-issue plan-to-merge workflow, inter-session `talk`, workspace hygiene tools, and a CLI that syncs one config across Linux, macOS, and Windows. If you already maintain your own omp settings, you can install just the `docks-kit-omp` plugin instead.
 
-Supported harness: **Oh My Pi (`omp`)**.
+The kit aims at fewer tokens with no loss of correctness.
 
-## Quick start
+## Install
+
+Pick one of two routes.
+
+### Option 1: Full kit with Bun
+
+Install the CLI globally, preview what sync will touch, and deploy the omp config and plugin:
 
 ```bash
-git clone https://github.com/DocksDocks/docks-kit.git ~/projects/docks-kit
-cd ~/projects/docks-kit
-./docks-kit sync --dry-run  # preview the sync without a write
-./docks-kit sync            # deploy the omp SoT
-./docks-kit toolchain       # doctor view: verified-version floors for external tools
+bun add -g --no-cache docks-kit@latest
+docks-kit sync --dry-run
+docks-kit sync
 ```
 
-POSIX hosts use the `./docks-kit` launcher on Linux x64 and arm64 and on macOS
-arm64. Windows uses `.\docks-kit.ps1` on x64. Each launcher runs the checkout
-source with Bun and auto-installs Bun plus dependencies when needed. Hosts
-outside this matrix fail immediately and never reach the Bun source.
+`--no-cache` forces Bun to fetch fresh package metadata instead of resolving `@latest` from a stale cache.
 
-Other install paths include global `bun add -g docks-kit`, the POSIX curl
-installer, and the Windows PowerShell installer. To add only the kit plugin to
-omp and keep your own omp configuration, run
-`omp plugin install docks-kit-omp` and `bun add -g docks-kit`, without
-`docks-kit sync`. See `./docks-kit docs install`.
+`docks-kit sync` requires `omp` and `git` to link `docks-kit-omp` into omp. Without `omp`, sync skips the plugin pass. Without `git`, sync writes the plugin files but skips plugin changes in omp.
 
-Every install requires Bun. An npm-global install needs npm.
-`jq` is optional doctor tooling; the unit tests need it on Linux and macOS.
-`curl` is needed only to download Bun's
-upstream installer when Bun is absent: by the POSIX launcher and installer, and
-by sync's Bun bootstrap. The Windows launcher and installer use
-Invoke-WebRequest.
+If Bun is not installed on the machine yet, download and run the installer script to install Bun and `docks-kit`. Never pipe a remote script directly into a shell.
 
-## CLI
+Linux and macOS:
 
-Run `docks-kit` for a short list of the commands, `docks-kit --help` for each
-command and flag, and `docks-kit docs` for the documentation topics.
+```bash
+tmp="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/DocksDocks/docks-kit/main/install.sh -o "$tmp" && bash "$tmp"; rc=$?; rm -f "$tmp"; (exit "$rc")
+```
 
-The CLI is a typed Effect 4 front-end on Bun. Mutation runs through the
-domain modules under `cli/src/` (`engine/`, `omp/`, `runtime/`, `scratch/`,
-`telemetry/`, `toolchain/`), with golden-regression coverage for dry-run
-output, mutation snapshots, and command arguments. `package.json` pins
-Effect, its Bun and Node adapters, and Vitest. `bun run typecheck` reports
-TypeScript errors and Effect diagnostics in one pass. For the editor, use
-`node_modules/.bin/effect-tsgo tsc --lsp --stdio`.
+Windows PowerShell:
 
-### Pull request checks
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/DocksDocks/docks-kit/main/install.ps1 -OutFile "$env:TEMP\docks-kit-install.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\docks-kit-install.ps1"
+Remove-Item "$env:TEMP\docks-kit-install.ps1"
+```
 
-CI runs on request. Open a draft pull request. After reviewing the exact head
-and base under `AGENTS.md` (Landing changes), a maintainer marks it ready
-(`gh pr ready <pr>`) to request **Full CI**. See the
-[re-run rules](SoT/.omp/plugin/skills/ci-speed/references/github-actions.md#re-runs-of-failed-jobs)
-for failed jobs. For local feedback, run `bun run test:changed origin/main` or
-`bun run test:since`; neither replaces the full gate.
+See [cli/docs/install.md](cli/docs/install.md) or run `docks-kit docs install` after installation for full installer details and checkout routes.
 
-### Key flags (`docks-kit sync`)
+Run `docks-kit update` later to upgrade the CLI and re-sync active full-kit targets.
+
+### Option 2: Plugin only with omp
+
+Keep your own omp `AGENTS.md`, `config.yml`, `models.yml`, and `mcp.json`, and add only the kit skills, review agents, rules, and extensions:
+
+```bash
+omp plugin install docks-kit-omp
+bun add -g --no-cache docks-kit@latest
+```
+
+Both commands matter. `docks-kit-omp` runs inside omp, and its plan, scratch, and tidy workflows call the `docks-kit` CLI on `PATH`.
+
+Do not run `docks-kit sync` on this route. Sync deploys the kit's omp config files into `~/.omp/agent/` and links the local plugin copy in place of the npm package.
+
+Without the kit config, `code-reviewer` and `plan-reviewer` run on your default task model. To assign them separate models, add `modelRoles` and `task.agentModelOverrides` entries to `~/.omp/agent/config.yml`. Run `docks-kit docs install` for the exact YAML snippet.
+
+To update a plugin-only setup, run:
+
+```bash
+omp plugin upgrade docks-kit-omp
+docks-kit update --no-sync
+```
+
+## What you get
+
+Sync writes the `docks-kit-omp` plugin to `~/.docks-kit/omp-plugin` and links it into omp. The standalone `docks-kit-omp` npm package ships the same plugin contents.
+
+- **Skills.**
+  - Planning and delivery: `plan-manager`, `plan-workspace`, `yolo`, `ultra-yolo`, `commit-discipline`, `ci-speed`.
+  - Review and security: `code-review`, `security`, `dep-vuln-workflow`, `fix-workflow`, `tests`.
+  - Design and refactoring: `refactor`, `solid`, `code-clarity`, `type-safety-discipline`, `code-guardrails`, `lint-no-suppressions`, `effect-ts`, `zoom-out`.
+  - UI: `accessibility`, `design-tokenization`, `react-component-patterns`, `make-interfaces-feel-better`.
+  - Repo setup and operations: `setup`, `agent-first-setup`, `context-tree`, `write-skill`, `skill-maintenance`, `workspace-hygiene`, `talk`, `report-skill-issue`, `self-improvement`.
+- **Review agents.** Read-only `code-reviewer` and `plan-reviewer` task agents for diff reviews and plan checks.
+- **Extensions.**
+  - `context-tree-nudge` names the nested `AGENTS.md` node governing each edited file.
+  - `hygiene` gives agents cleanup tools, tracks scratch paths created during a session, and runs background sweeps at most once every 12 hours.
+  - `talk` lets live omp sessions send messages and questions to each other via the `talk` tool, `/talk`, `alt+t`, and `/talk handover`. Requires omp 19.2.0 or later.
+  - `review-telemetry` is off by default and sends nothing over the network. Turning it on with `docks-kit telemetry on` writes one local row per reviewer dispatch to `~/.docks-kit/kit.db`. With telemetry enabled, the `self-improvement` skill also drafts a local kit report after a session that hit a failure, then waits for your answer. Only after you confirm does it search `DocksDocks/docks-kit` for duplicates without naming your project, and it files only text you approve.
+- **Rules and commands.** Six trigger rules teach the safe form of risky git and shell commands, paired with the `/cleanup` command.
+- **Workspace hygiene CLI.** `docks-kit scratch` creates agent temp directories and removes temp paths within checked boundaries. `docks-kit tidy` lists merged idle worktrees, their containers, orphaned processes, and idle scratch directories. Run `docks-kit tidy --apply` to remove them, or `docks-kit tidy --report` to inspect other disk and memory use.
+- **Command guards.** In omp, agents delete files through the system trash (`gio trash -- <path>` on Linux, `trash <path>` on macOS) or remove temporary paths with `docks-kit scratch remove`. The shipped config denies `rm` on `/` or `$HOME`, `HOME` reassignment, recursive `rm`, `find -delete`, `find -exec rm`, and `xargs rm`. The kit ships no omp prompt rule, so any command outside the deny list runs without pausing, including in subagents. See `docks-kit docs command-guards` for full rules and known gaps.
+
+## How `docks-kit sync` works
+
+- **Additive by default.** Settings keys and plugins you added stay untouched across syncs, except `config.yml` keys containing `/` directly under `retry.fallbackChains`, which the merge drops.
+- **Idempotent.** Re-running sync with nothing new is a no-op.
+- **Toolchain floors.** `docks-kit toolchain check` compares installed tools against the verified version floors in `SoT/toolchain.json`. Bun is the only tool sync bootstraps. When Bun is absent, bootstrap installs the verified version. It does not downgrade or lock an existing Bun installation.
+
+Key flags for `docks-kit sync`:
 
 | Flag | Effect |
 |------|--------|
-| `--dry-run` | Preview without applying |
+| `--dry-run` | Preview changes without writing files |
 | `--verbose` | Also print no-op confirmations |
 
-Full reference: `docks-kit docs flags`.
-
-## How syncing works
-
-- **Additive by default** — user-only settings keys and plugins survive a
-  plain sync.
-- **Idempotent** — every step is safe to re-run; no-change syncs are no-ops.
-- **Toolchain floors** — `SoT/toolchain.json` records the kit-verified version
-  floors for external tools (bun, omp, …). `docks-kit toolchain check` prints
-  the full doctor table. Bun is the one managed install and is pinned to its
-  verified version.
-- **Command guards** — omp's policy for destructive shell commands: to
-  remove, agents use the trash (`gio trash -- <path>`, or `trash <path>` on
-  macOS) or remove a temporary file or directory with
-  `docks-kit scratch remove`. omp denies `rm` of the home directory or `/`,
-  `HOME` reassignment, every recursive `rm`, `find -delete`, `find -exec rm`,
-  and `xargs rm`. The kit ships no omp prompt rule, so omp runs every command
-  that no deny matches without a question, in subagents too. Details and
-  gaps: `docks-kit docs command-guards`.
-- **Agent cleanup (omp)** — `docks-kit scratch` creates agent temporary
-  directories and removes agent temporary files and directories with checked
-  paths. `docks-kit tidy` lists merged idle worktrees, their containers,
-  orphaned processes, and idle scratch directories, and `docks-kit tidy
-  --apply` removes them; `--report` lists other disk and memory use. The kit
-  omp plugin `docks-kit-omp` exposes these as tools, reminds the agent of
-  what it created, and runs the sweep at most once per 12 hours.
-
-## Kit plugin
-
-Sync writes the kit plugin `docks-kit-omp` to `~/.docks-kit/omp-plugin` and
-links it into omp. The same plugin is on npm as `docks-kit-omp`, for the
-plugin-only install. The kit plugin content comes from `SoT/.omp/plugin/`:
-
-- **Skills** — the docks and plan-lifecycle skills, for example
-  `plan-manager`, `plan-workspace`, `code-review`, `security`, and
-  `refactor`, plus the `workspace-hygiene` and `talk` skills.
-- **Agents** — the `code-reviewer` and `plan-reviewer` task agents.
-- **Extensions** — `context-tree-nudge` names the context-tree node of
-  each edited file, `hygiene` gives the agent cleanup tools and reminders,
-  and `talk` lets live omp sessions send messages and questions to each
-  other: the `talk` tool, the `/talk` command, `alt+t`, and `/talk handover`.
-  `talk` needs omp 19.2.0 or later. `review-telemetry` stores one local row
-  per reviewer dispatch in `~/.docks-kit/kit.db` after
-  `docks-kit telemetry on`; it is off by default and sends nothing anywhere.
-  With telemetry on, the `self-improvement` skill also drafts a report for
-  the kit, on your machine, at the end of a session that had a failure, and
-  asks you whether to continue. Only after your answer does it search
-  DocksDocks/docks-kit for a duplicate, without the name of your project,
-  and it files only the text that you approve.
-- **Rules and commands** — six trigger rules that teach the safe form of a
-  risky command, and the `/cleanup` command.
-
-Report a problem with a skill, an agent, or the kit in
-[DocksDocks/docks-kit](https://github.com/DocksDocks/docks-kit/issues).
-
-## Repository map
-
-| Path | Purpose |
-|------|---------|
-| `SoT/.omp/` | omp SoT (AGENTS.md, config.yml, models.yml, mcp.json, and the `plugin/` source of `docks-kit-omp`) |
-| `SoT/toolchain.json` | Verified-version floors |
-| `cli/src/` | docks-kit CLI (Effect 4 on Bun) and domain modules: `engine/`, `omp/`, `runtime/`, `scratch/`, `telemetry/`, `toolchain/`, `plan/`, `tidy/`, `update/`, `commands/`, `agentDocs/`, `skills/`, `testGuard/` |
-| `cli/docs/` | Bundled offline CLI documentation topics (`docks-kit docs <topic>`) |
-| `cli/talk/docs/` | Design docs for the `talk` extension and tool |
-| `docks-kit` / `docks-kit.ps1` | POSIX and Windows launchers (Bun-from-source) |
-| `install.sh` / `install.ps1` | POSIX and Windows global installers |
-| `docs/PLAN.md` | Plan pointer and project plan rules; plans are GitHub issues |
-| `AGENTS.md` | Agent-facing engineering rules |
+Run `docks-kit docs flags` for the full flag list and `docks-kit docs sync-layers` for exact merge behavior.
 
 ## Platform support
 
-| Platform | Architecture | docks-kit CLI | Sync engine |
-|----------|--------------|---------------|-------------|
-| Linux | x64 | ✅ | ✅ native |
-| Linux | arm64 | ✅ | ✅ native |
-| macOS | arm64 | ✅ | ✅ native |
-| Windows | x64 | ✅ | ✅ native |
+| Platform | Architecture | CLI | Sync engine |
+|----------|--------------|-----|-------------|
+| Linux | x64 | Supported | Native |
+| Linux | arm64 | Supported | Native |
+| macOS | arm64 | Supported | Native |
+| Windows | x64 | Supported | Native |
 
-Details: `docks-kit docs platforms`.
+### Prerequisites
 
-## Releases
+- Every install requires Bun.
+- `docks-kit sync` requires `omp` and `git` to link `docks-kit-omp` into omp. Without `omp`, sync skips the plugin pass. Without `git`, sync skips plugin changes.
+- The bootstrap installers use `curl` on POSIX or `Invoke-WebRequest` on Windows only when Bun is absent.
+- `jq` is an optional doctor tool.
+- On Apple silicon Macs, run docks-kit from a native arm64 shell rather than Rosetta. See `docks-kit docs platforms`.
 
-Tagging `cli-v*` attaches the bundle's source map `docks-kit.js.map` to the
-GitHub release. npm publishes the exact package tarball through trusted
-publishing with OIDC provenance. Source maps and release notes are available on
-[GitHub Releases](https://github.com/DocksDocks/docks-kit/releases).
-Bun compiles the installed bundle on first use. Later commands reuse the
-compiled program in the package directory. The first command takes longer.
-If compilation is unavailable, the launcher runs JavaScript. To use JavaScript
-for every command, set `DOCKS_KIT_NATIVE=0`. See `docks-kit docs install`.
-The checkout still runs the source and reads `SoT/` at run time.
+## Updates, native cache, and releases
 
-The npm package ships the launcher and one minified JavaScript bundle
-(`cli/dist/docks-kit.js`) with the `SoT/` files embedded at build time.
-It includes `README.md`, the license and `THIRD_PARTY_NOTICES.md`. It installs
-no dependencies. The last line of the bundle, `//# debugId=<hex>`, identifies
-the map on GitHub. The package does not include that map.
+`docks-kit update` upgrades the installed CLI and chains a sync for active full-kit targets. Pass `--no-sync` to update only the CLI.
 
-## Deeper docs
+On first use, Bun compiles the installed bundle into a native binary inside the package directory. That first command takes longer, and later commands reuse the compiled binary. If compilation is unavailable, the launcher falls back to JavaScript. Set `DOCKS_KIT_NATIVE=0` to run JavaScript on every command. See `docks-kit docs install` for cache rules and diagnostic options.
 
-- `docks-kit docs` - the documentation topics; `docks-kit docs <topic>` prints
-  one (works offline, bundled with the CLI)
-- [`AGENTS.md`](AGENTS.md) — engineering rules for agents working on the kit
+The npm package ships through trusted publishing with OIDC provenance. It contains the launcher, one minified JavaScript bundle (`cli/dist/docks-kit.js`) with `SoT/` embedded at build time, `README.md`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`, with zero runtime dependencies. Download source maps (`docks-kit.js.map`, matched by the bundle's closing `//# debugId=<hex>` line) and release notes from [GitHub Releases](https://github.com/DocksDocks/docks-kit/releases).
+
+## Offline docs and contributing
+
+- Run `docks-kit` for a short command list, `docks-kit --help` for flags, and `docks-kit docs` for bundled offline topics (`docks-kit docs <topic>`).
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) to work from a checkout, run local checks, and open pull requests.
+- Read [AGENTS.md](AGENTS.md) for engineering rules agents follow in this repository.
+- Report a bug or skill problem in [DocksDocks/docks-kit issues](https://github.com/DocksDocks/docks-kit/issues).

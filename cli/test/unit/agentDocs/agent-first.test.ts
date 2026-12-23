@@ -6,7 +6,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { repositoryListings, runAgentFirst } from "../../../src/agentDocs/agentFirstCheck";
 import { AgentDocsFiles, AgentDocsGit } from "../../../src/agentDocs/services";
-import { byteOrder, durableDocScan } from "../../../src/agentDocs/shared";
+import { durableDocScan } from "../../../src/agentDocs/durableDocs";
+import { byteOrder } from "../../../src/agentDocs/shared";
 
 import {
   AGENT_DOCS_HOST_SUPPORTED,
@@ -687,8 +688,8 @@ The row \`@docs/guide.md\` is a code span.
         '"unmatched \u201Ccurrently\u201D ok.',
         '\u201Cunmatched "currently" ok.',
         'word"quoted"currently shipped.',
-        `${"\u201C".repeat(8_000)} "currently" ok.`,
-        `${"\u201C".repeat(8_000)} currently shipped.`,
+        `${"\u201C".repeat(40_000)} "currently" ok.`,
+        `${"\u201C".repeat(40_000)} currently shipped.`,
       ].join("\n");
       const fx = fixture({
         ...BASE,
