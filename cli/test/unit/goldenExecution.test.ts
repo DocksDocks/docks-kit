@@ -5,7 +5,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,11 +51,17 @@ import {
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 function removeTempTree(target: string): void {
-  rmSync(target, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  const problem = removeTree(target);
+  if (problem !== undefined) {
+    throw new Error(`failed to remove temporary path ${target}: ${problem}`);
+  }
 }
 
 function removeTempFile(target: string): void {
-  rmSync(target, { force: true, maxRetries: 20, retryDelay: 50 });
+  const problem = removeTree(target);
+  if (problem !== undefined) {
+    throw new Error(`failed to remove temporary path ${target}: ${problem}`);
+  }
 }
 
 describe("run home cleanup", () => {

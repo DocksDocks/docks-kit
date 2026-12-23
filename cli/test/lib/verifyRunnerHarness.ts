@@ -1,7 +1,9 @@
 import { type ChildProcess, type spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+
+import { removeTree } from "./goldenResources";
 
 const REPO = resolve(import.meta.dirname, "../../..");
 
@@ -20,7 +22,10 @@ export function createTempFolderTracker(): {
     },
     cleanup: () => {
       for (const folder of folders.splice(0)) {
-        rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+        const problem = removeTree(folder);
+        if (problem !== undefined) {
+          throw new Error(`failed to remove temporary path ${folder}: ${problem}`);
+        }
       }
     },
   };

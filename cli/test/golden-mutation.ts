@@ -472,14 +472,24 @@ function compareCase(actual: MutationCaseGolden, expected: unknown): Array<strin
   ];
 }
 
-async function collectCases(
+export async function collectCases(
   options: ReturnType<typeof parseArgs>,
   defaultStubs: string,
+  deps: {
+    readonly makeStubDir?: typeof makeStubDir;
+    readonly runCaseAsync?: typeof runCaseAsync;
+    readonly runReplayCaseAsync?: typeof runReplayCaseAsync;
+    readonly channelInvariantProblemsAsync?: typeof channelInvariantProblemsAsync;
+  } = {},
 ): Promise<{
   cases: Record<string, MutationCaseGolden>;
   invariantFailures: number;
   selectedChecks: number;
 }> {
+  const createStubDir = deps.makeStubDir ?? makeStubDir;
+  const execCase = deps.runCaseAsync ?? runCaseAsync;
+  const execReplayCase = deps.runReplayCaseAsync ?? runReplayCaseAsync;
+  const execChannelInvariants = deps.channelInvariantProblemsAsync ?? channelInvariantProblemsAsync;
   const cases: Record<string, MutationCaseGolden> = {};
   // Labels, also of a case whose snapshot failed and that `cases` lacks.
   const labels = new Set<string>();
@@ -510,14 +520,14 @@ async function collectCases(
     labels.add(label);
     if (!labelSelected(label, options.filter)) continue;
     selectedChecks++;
-    const stubDir = stubs !== undefined ? makeStubDir(stubs) : defaultStubs;
+    const stubDir = stubs !== undefined ? createStubDir(stubs) : defaultStubs;
     const maskTools =
       stubs !== undefined
         ? Object.entries(stubs)
             .filter(([, body]) => body === null)
             .map(([name]) => name)
         : [];
-    scheduled.push({ label, execute: () => runCaseAsync(row, stubDir, maskTools) });
+    scheduled.push({ label, execute: () => execCase(row, stubDir, maskTools) });
   }
 
   for (const { fixture, cmd } of REPLAYS) {
@@ -526,7 +536,7 @@ async function collectCases(
     labels.add(label);
     if (!labelSelected(label, options.filter)) continue;
     selectedChecks++;
-    scheduled.push({ label, execute: () => runReplayCaseAsync(fixture, cmd, defaultStubs) });
+    scheduled.push({ label, execute: () => execReplayCase(fixture, cmd, defaultStubs) });
   }
 
   await runBounded(scheduled, GOLDEN_CONCURRENCY, (entry) => entry.execute(), {
@@ -535,7 +545,7 @@ async function collectCases(
 
   if (!options.proveRed && labelSelected("channel-invariants", options.filter)) {
     selectedChecks++;
-    const problems = await channelInvariantProblemsAsync(defaultStubs);
+    const problems = await execChannelInvariants(defaultStubs);
     if (problems.length > 0) {
       invariantFailures++;
       banner("CHANNEL INVARIANT FAILURE");
