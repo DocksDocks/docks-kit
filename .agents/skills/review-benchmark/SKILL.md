@@ -2,7 +2,7 @@
 name: review-benchmark
 description: "Use when measuring a change to the kit reviewers in this repository (code-reviewer or plan-reviewer prompts, skills, lenses, or delta rounds) or to their model, effort, or service tier, or the model of the bundled omp reviewer and security-reviewer agents: replays recorded and seeded review cases through baseline and candidate arms at each configuration, scores recall, wrong findings, time, and tokens with a blind judge, and records the keep-or-drop decision. Not for reviewing a plan or a diff (use plan-manager), skill trigger checks (use write-skill), or CI gates."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-23"
 ---
 
 # Review benchmark
@@ -269,13 +269,39 @@ bun "$skill/scripts/prepare.mjs" agents --baseline-ref "$ref" --model <model> --
 6. Do steps 3 to 5 for the dev split, then once for the held-out split. Apply the decision rule that the plan of the run fixes before any run (see Decisions) to the table `### Decision: heldout` of the held-out `report.md`. A choice of model, effort, or tier compares each configuration with the production setting: give that setting as `--reference`, and read the equivalence row.
 7. Append a new entry to `results.md` with the setup, the tables, and the decision. A check run that must not change the repository skips this entry. Then remove the generated agents and the tier overrides with `bun "$skill/scripts/prepare.mjs" clean --project "$project"`, and delete the workspaces and the `baseline-plugin`, `variant-*-plugin`, and `selfreview-*-plugin` folders next to them.
 
+## Headless runner (run.mjs and judge.mjs)
+
+`scripts/run.mjs` and `scripts/judge.mjs` run a benchmark batch and its blind judge headlessly with `omp -p --mode json`, without an interactive omp session and without writing to the checkout's `.omp/agents/` or `.omp/config.yml`.
+
+```bash
+repo="$(git rev-parse --show-toplevel)"
+skill="$repo/.agents/skills/review-benchmark"
+ws="$(git rev-parse --path-format=absolute --git-path docks-review)/bench-headless"
+
+bun "$skill/scripts/run.mjs" \
+  --out "$ws" \
+  --configs openai-codex/gpt-6.3-astra:medium,openai-codex/gpt-6.2-sol:medium \
+  --preset dev-smoke-16 \
+  --runs 1 \
+  --concurrency 4 \
+  --judge-model anthropic/claude-opus-5-6 \
+  --judge-effort high \
+  --out-report "$ws/report.md"
+```
+
+- **Ordered preflight.** `run.mjs` validates flags, presets, selectors, and `concurrency <= 8`, checks `omp --version` against the `verified` pin in `SoT/toolchain.json`, checks thinking levels with `omp models find`, and runs one single-turn probe per unique `(model, effort, tier)` before spending reviewer tokens. It writes `<ws>/manifest.json` before case dispatch and omits `--keys` paths from the manifest.
+- **Presets.** `--preset dev-smoke-16` runs 16 dev cases with 0 held-out cases and no duplicate plan issues inside either reviewer set: 8 code cases (`code-102-r1`, `code-96-r1`, `code-14-pr15`, `code-89-r1`, `code-22-pr24`, `code-57-pr58` on `C1`; `code-100-r3-d115`, `code-123-r4-e146` on `Cd`) and 8 plan cases (`ud-96-r1`, `ud-109-r1`, `plan-57-r1`, `ud-100-r1`, `ud-111-r1`, `plan-89-r1` on `P1`; `plan-102-r2-d115`, `plan-103-r2-d115` on `Pd`). Subsets `dev-smoke-code-8` and `dev-smoke-plan-8` run one reviewer alone.
+- **Isolated runtime and cache.** Each dispatch runs with `--cwd <case-dir>`, `--session-dir <run-dir>/session`, read-only tools (`read,grep,glob,find`), and isolated `--config` files under `<ws>/runtime/` when a `@tier` is set. Tasks interleave across configurations per case. Completed reviews cache under `<ws>/.cache/runs/` by SHA-256 of prompt, inputs, and configuration; pass `--no-cache` to rerun from scratch.
+- **Blinded cross-family judge.** Run `judge.mjs` directly or chain it with `--judge-model` and `--judge-effort` on `run.mjs`. `judge.mjs` refuses any judge model in the same family (`openai`, `anthropic`, `google`, etc.) as an evaluated reviewer, builds a physical read-only view under `<ws>/.judge-view/` without `findings.json`, `meta.json`, `report.md`, `manifest.json`, or arm folders, verifies every judge tool call stays inside `<ws>/.judge-view/`, caches per-finding judgments under `<ws>/.cache/judgments/`, writes `<ws>/judgments.json` and `<ws>/judge-meta.json`, and renders `<ws>/report.md` (or `--out-report`).
+- **USD cost rollup.** `score.mjs` sums numeric `message.usage.cost.total` across assistant turns into `costUsd` in `meta.json` and prints a `Cost USD total` row in `score.mjs report` summary tables when cost data is present. `score.mjs report --out <file>` writes the report to an explicit path.
+
 ## Quick comparison
 
-This section compares two configurations of one reviewer (for example two models of `code-reviewer` or of `plan-reviewer`) on three measures only: the review seconds, the known defects found, and the wrong findings. It runs 16 dev cases once at each configuration, the probe, and about 5 judges on another model family. It decides nothing: the sample is far below the sample of Decisions, so the result is information for an owner decision, not a ship decision. Use the full procedure for a reviewer prompt change.
+This section compares two configurations of one reviewer (for example two models of `code-reviewer` or of `plan-reviewer`) on review seconds, known defects found, wrong findings, and USD cost. Prefer the headless preset `dev-smoke-16` (or `dev-smoke-code-8` / `dev-smoke-plan-8`) with `scripts/run.mjs` and `scripts/judge.mjs` above: it deduplicates plan issues across the dev cases and leaves the held-out set unspent. It decides nothing: the sample is far below the sample of Decisions, so the result is information for an owner decision, not a ship decision. Use the full procedure for a reviewer prompt change.
 
-The recipe turns off the costly parts of the grid:
+The manual recipe turns off the costly parts of the grid:
 
-- Cases: the dev full-review cases with known defects, then the dev delta cases with the most known defects (ties by case id), 16 cases in all. The held-out set stays unspent.
+- Cases: the deduplicated dev smoke batch (`dev-smoke-code-8` for `code-reviewer`, `dev-smoke-plan-8` for `plan-reviewer`, or `dev-smoke-16` for both). The held-out set stays unspent.
 - Arms, without `--loop`, so a run has one reviewer and no fixer:
 
   | Reviewer | Full-review kind and arm | Delta kind and arm |
@@ -355,7 +381,7 @@ Dispatch the probe prompts, run `transcripts` on the probe, and check each confi
 
 The arms `R1` and `V1` compare two configurations of the bundled omp agents `reviewer` and `security-reviewer`. No kit skill dispatches these agents: the main omp agent dispatches `reviewer` to review a change and `security-reviewer` to find vulnerabilities in a scope. `R1` runs `reviewer` on every case of `cases/bundled/`, and `V1` runs `security-reviewer` on each case of that folder with a security seed.
 
-Vendored copies. omp compiles both agents into its binary, so the benchmark renders them from the copies in `bundled/omp-<version>/`, which its `SOURCE.md` describes. After a raise of the omp `verified` pin in `SoT/toolchain.json`, replace the folder with `bundled/omp-<version>/`, holding the files of the new tag, the omp `LICENSE`, and their `SOURCE.md`, and change `BUNDLED_OMP_VERSION` in `scripts/score.mjs` to that version.
+Vendored copies. omp compiles both agents into its binary, so the benchmark renders them from the copies in `bundled/omp-<version>/`, which its `SOURCE.md` describes. After a raise of the omp `verified` pin in `SoT/toolchain.json`, replace the folder with `bundled/omp-<version>/`, holding the files of the new tag, the omp `LICENSE`, and their `SOURCE.md` (updating the tag, commit, verified date, and SHA-256 column for every vendored file), and change `BUNDLED_OMP_VERSION` in `scripts/score.mjs` to that version.
 
 Setup. `agents --bundled` writes the bundled agents of each configuration (`prepare.mjs` `prepareBundledAgents`). It needs a `--project` of its own, because its list of configurations holds only the bundled configurations. Without `--tiers`, a configuration runs at the tier of the session, as the bundled agents do in ordinary dispatch, and `report` does not check its served tier. Use a fresh `--out` after you change the bundled omp release. Both agents reply in structured mode, with incremental `yield` calls. So the operator saves no block: `transcripts` writes the block of each `R1` and `V1` run from the calls that omp accepted. Run `transcripts` before `findings`.
 

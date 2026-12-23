@@ -44,7 +44,7 @@ import { codeFindingFields, codeFindingLine, normalizeFile, parseLocator, splitF
 export { parseLocator };
 
 const USAGE =
-  'usage: score.mjs findings <ws> | pairs <ws> --cases <cases-dir> [--keys <keys-dir>] | report <ws> [--keys <keys-dir>] [--configs <name,...> | --arms <folder,...>] [--reference <column>] [--margin <per 50 known>] [--sequential] [--lead <folder,...> --lead-ref <folder>] | power <ws> [--keys <keys-dir>] [--arms <folder>,<folder>] [--margins <per 50 known,...>] [--cases <cases-dir>] [--reviewer <code-reviewer|plan-reviewer>] [--split <dev|heldout>] | corpus --cases <cases-dir> [--keys <keys-dir>] | sample <ws> [--seed <n>] | transcripts <ws> --omp-sessions <dir> | settings <ws> | names <ws>';
+  'usage: score.mjs findings <ws> | pairs <ws> --cases <cases-dir> [--keys <keys-dir>] | report <ws> [--keys <keys-dir>] [--configs <name,...> | --arms <folder,...>] [--reference <column>] [--margin <per 50 known>] [--sequential] [--lead <folder,...> --lead-ref <folder>] [--out <file>] | power <ws> [--keys <keys-dir>] [--arms <folder>,<folder>] [--margins <per 50 known,...>] [--cases <cases-dir>] [--reviewer <code-reviewer|plan-reviewer>] [--split <dev|heldout>] | corpus --cases <cases-dir> [--keys <keys-dir>] | sample <ws> [--seed <n>] | transcripts <ws> --omp-sessions <dir> | settings <ws> | names <ws>';
 const CASE_KINDS = new Set(['code', 'code-delta', 'plan', 'plan-delta']);
 const REVIEWER_ORDER = ['full', 'correctness', 'spec-and-tests', 'text-and-safety', 'delta', 'plan'];
 const RUN_DIR = /^run-(\d+)$/;
@@ -1419,6 +1419,7 @@ function scoreRound(round, knownIds, judged, meta) {
       ? Math.max(...costs.map((cost) => cost.seconds))
       : null,
     tokens: total(costs.map((cost) => cost?.tokens)),
+    costUsd: total(costs.map((cost) => cost?.costUsd)),
     found: knownIds.filter((id) => found.has(id)),
     repaired: repairedFixes.map((fix) => fix.known),
     knownRepair: repairedFixes.length > 0,
@@ -1695,6 +1696,7 @@ function scoreRun(run, caseEntry, judged, metas) {
     missingReads: sum(reviewers.map((reviewer) => reviewer.entry?.readScope?.missing?.length ?? 0)),
     seconds: total(roundScores.map((round) => round.seconds)),
     tokens: total(roundScores.map((round) => round.tokens)),
+    costUsd: total(roundScores.map((round) => round.costUsd)),
     fixerSeconds: sum(roundScores.map((round) => round.fixerSeconds)),
     fixerTokens: sum(roundScores.map((round) => round.fixerTokens)),
     ...runFacts(reviewers.map((reviewer) => reviewer.entry)),
@@ -2574,8 +2576,23 @@ function decisionTable(runs, columns, columnOf, { reference, sharedCases, margin
   return measureTable(rows, columns, runsOf);
 }
 
-// The loop runs of a case group, with the model, effort, and served tier that the transcripts show. The fixer seconds
-// and fixer tokens medians cover only the loops that ran a fixer.
+function formatUsd(value) {
+  return value === null || value === undefined || !Number.isFinite(value) ? '-' : `$${value.toFixed(4)}`;
+}
+
+function costTotalRow(runs) {
+  if (!runs.some((run) => typeof run.costUsd === 'number')) return [];
+  return [
+    [
+      'Cost USD total',
+      (list) => {
+        const costs = list.map((run) => run.costUsd).filter((value) => typeof value === 'number');
+        return costs.length ? formatUsd(sum(costs)) : '-';
+      },
+    ],
+  ];
+}
+
 function loopTable(runs, columns, columnOf) {
   const runsOf = columnRuns(runs, columnOf);
   const lastRound = Math.max(0, ...runs.map((run) => run.rounds.length));
@@ -2591,6 +2608,7 @@ function loopTable(runs, columns, columnOf) {
     ...[...KNOWN_ROWS, VALID_EXTRAS_ROW, EXTRA_ONLY_ROW, ...ANSWER_ROWS].map(perRunRow),
     ['Tokens median', (list) => whole(median(list, 'tokens'))],
     ['Side-call tokens median', (list) => whole(median(list, 'sideCallTokens'))],
+    ...costTotalRow(runs),
     ['Loops with a fixer', (list) => withFixer(list).length],
     ['Fixer seconds median', (list) => oneDecimal(median(withFixer(list), 'fixerSeconds'))],
     ['Fixer tokens median', (list) => whole(median(withFixer(list), 'fixerTokens'))],
@@ -2599,8 +2617,6 @@ function loopTable(runs, columns, columnOf) {
   return measureTable(rows, columns, runsOf);
 }
 
-// The single reviews of a case group: runs of one round without round folders, with the model, effort, and served tier
-// that the transcripts show.
 function singleReviewTable(runs, columns, columnOf) {
   const runsOf = columnRuns(runs, columnOf);
   const seconds = (list) => summarize(list.map((run) => run.seconds));
@@ -2612,6 +2628,7 @@ function singleReviewTable(runs, columns, columnOf) {
     ['Seconds max', (list) => oneDecimal(seconds(list).max)],
     ...[...KNOWN_ROWS, VALID_EXTRAS_ROW, ...ANSWER_ROWS].map(perRunRow),
     ['Tokens median', (list) => whole(median(list, 'tokens'))],
+    ...costTotalRow(runs),
   ];
   return measureTable(rows, columns, runsOf);
 }
@@ -3442,6 +3459,8 @@ export function transcriptFacts(entries) {
   let requested = null;
   let userMessages = 0;
   let ompVersion = null;
+  let costUsd = 0;
+  let hasCost = false;
   for (const entry of entries) {
     ompVersion = runtimeVersion(entry) ?? ompVersion;
     if (entry.type === 'thinking_level_change') effort = entry.thinkingLevel ?? null;
@@ -3456,6 +3475,11 @@ export function transcriptFacts(entries) {
       if (failedRequest(message)) fact.failed = true;
       else if (abortedRequest(message)) fact.aborted = true;
       facts.messages.push(fact);
+      const turnCost = message.usage?.cost?.total;
+      if (typeof turnCost === 'number' && Number.isFinite(turnCost)) {
+        costUsd += turnCost;
+        hasCost = true;
+      }
       for (const { id, call } of toolCallsOf(message)) {
         toolCalls.push(call);
         if (id !== undefined) callsById.set(id, call);
@@ -3476,6 +3500,7 @@ export function transcriptFacts(entries) {
   }
   const family = tierFamily(model ?? facts.messages.find((message) => message.model)?.model ?? '');
   facts.requestedTier = family === null ? null : (requested?.[family] ?? null);
+  if (hasCost) facts.costUsd = Number(costUsd.toFixed(6));
   if (ompVersion !== null) facts.ompVersion = ompVersion;
   if (userMessages > 1) facts.revived = true;
   return toolCalls.length ? { ...facts, toolCalls } : facts;
@@ -5576,7 +5601,7 @@ function workspaceOmpVersions(ws) {
 // columns of the comparison tables, `reference` names the column that the intervals and tests compare with, `margin`
 // adds the margin checks, `sequential` the sequential looks, and `lead` with `leadRef` the self-review lead (see
 // renderReport).
-export function reportCommand(ws, { keys, configs, arms, reference, margin, sequential, lead, leadRef } = {}) {
+export function reportCommand(ws, { keys, configs, arms, reference, margin, sequential, lead, leadRef, out } = {}) {
   if (margin !== undefined && !(margin < 50)) fail(`report --margin needs a margin below 50, not ${margin}`);
   if (reference !== undefined) {
     if (!reference) fail('report --reference needs the name of a column: an arm folder of --arms or a configuration');
@@ -5614,7 +5639,9 @@ export function reportCommand(ws, { keys, configs, arms, reference, margin, sequ
     );
   }
   const text = renderReport(scores, { configs, arms, reference, margin, sequential, lead, leadRef });
-  fs.writeFileSync(path.join(ws, 'report.md'), text);
+  const target = out ? path.resolve(out) : path.join(ws, 'report.md');
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, text);
   return scores;
 }
 
@@ -5871,7 +5898,7 @@ export function settingsCommand(ws) {
 }
 
 // The fields of a reviewer entry that only the current transcript of the reviewer gives.
-const TRANSCRIPT_ONLY_FIELDS = ['readScope', 'diffCoverage', 'ompVersion', 'revived', 'replyError'];
+const TRANSCRIPT_ONLY_FIELDS = ['readScope', 'diffCoverage', 'ompVersion', 'revived', 'replyError', 'costUsd'];
 
 // Fills the meta.json of each run or round folder from the transcripts of its dispatches and keeps every other field.
 // The transcript of a dispatch is the latest repeat of its name (see pickTranscript) among the transcripts whose task
@@ -6131,7 +6158,7 @@ const COMMANDS = {
     },
   },
   report: {
-    optional: ['--keys', '--configs', '--arms', '--reference', '--margin', '--lead', '--lead-ref'],
+    optional: ['--keys', '--configs', '--arms', '--reference', '--margin', '--lead', '--lead-ref', '--out'],
     switches: ['--sequential'],
     run: (ws, options) => {
       const margin = options['--margin'];
@@ -6144,8 +6171,10 @@ const COMMANDS = {
         sequential: options['--sequential'] === true,
         lead: nameList(options['--lead']),
         leadRef: options['--lead-ref'],
+        out: options['--out'],
       });
-      return [`report.md: ${scores.runs.length} runs`];
+      const label = options['--out'] ? path.resolve(options['--out']) : 'report.md';
+      return [`${label}: ${scores.runs.length} runs`];
     },
   },
   power: {
@@ -6216,7 +6245,7 @@ export function main([command, ...args]) {
 }
 
 // The options of score.mjs whose value is a path. plainPaths checks each with requirePlainPath, and gives `options`.
-const PATH_OPTIONS = ['--omp-sessions', '--cases', '--keys'];
+const PATH_OPTIONS = ['--omp-sessions', '--cases', '--keys', '--out'];
 const plainPaths = (options) => {
   for (const option of PATH_OPTIONS) {
     if (typeof options[option] === 'string') requirePlainPath(option, options[option]);
