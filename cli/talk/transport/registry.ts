@@ -296,7 +296,7 @@ export class TalkRegistry extends Context.Service<
 >()("docks-kit/talk/TalkRegistry") {
   /** POSIX: 0600 entry files under the E5 trust rules. */
   static readonly layerPosix = (folder: string) =>
-    Layer.effect(TalkRegistry, makePosixRegistry(folder));
+    Layer.effect(TalkRegistry, makePosixRegistry(posix.resolve(folder)));
 
   /** Windows: DPAPI-sealed entry files in a folder that has no folder rules. */
   static readonly layerWindows = (folder: string, seams: WindowsSeams = {}) =>
@@ -414,7 +414,7 @@ const makePosixRegistry = Effect.fnUntraced(function* (folder: string) {
   // file, or content that does not decode (also content above the size limit). A trust fault of
   // the entry file (owner, mode, a replaced name), a folder fault, and an I/O failure pass up.
   const read = Effect.fn("TalkRegistry.read")(function* (fileName: string) {
-    if (!ENTRY_NAME.test(fileName) || !(yield* folderPresent)) return Option.none<RegistryEntry>();
+    if (!ENTRY_NAME.test(fileName)) return Option.none<RegistryEntry>();
     return yield* readOne(fileName).pipe(
       Effect.catchTags({
         TalkEntryRejected: () => Effect.succeedNone,
@@ -621,11 +621,13 @@ const makeWindowsRegistry = Effect.fnUntraced(function* (folder: string, seams: 
     let open = true;
     yield* Effect.gen(function* () {
       yield* fileCall(temporaryPath, "write", () => writeFile(fd, blob));
-      open = false;
-      yield* fileCall(temporaryPath, "close", () => closeSync(fd));
+      yield* fileCall(temporaryPath, "close", () => {
+        open = false;
+        closeSync(fd);
+      });
       yield* fileCall(path, "rename", () => renameSync(temporaryPath, path));
     }).pipe(
-      Effect.tapError(() =>
+      Effect.onError(() =>
         Effect.sync(() => {
           try {
             if (open) closeSync(fd);

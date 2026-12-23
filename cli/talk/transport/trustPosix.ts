@@ -474,7 +474,7 @@ export const ensureRegistryFolder = Effect.fn("ensureRegistryFolder")(function* 
     yield* system.setMode(folder, FOLDER_MODE);
     if (system.platform === "darwin") yield* system.clearAcl(folder);
     return yield* checkCreatedFolder(folder);
-  }).pipe(Effect.tapError(() => system.removeEmptyFolder(folder)));
+  }).pipe(Effect.onError(() => system.removeEmptyFolder(folder)));
 });
 
 // --- Secret files --------------------------------------------------------------
@@ -503,10 +503,12 @@ const discardTemporary = (fd: number, temporaryPath: string): Effect.Effect<void
   Effect.sync(() => {
     try {
       closeSync(fd);
-      unlinkSync(temporaryPath);
     } catch {
       // The error of the failed step tells the caller what went wrong.
     }
+    try {
+      unlinkSync(temporaryPath);
+    } catch {}
   });
 
 /**
@@ -539,7 +541,7 @@ export const publishSecretFile = Effect.fn("publishSecretFile")(function* (write
     yield* fileCall(path, "rename", () => renameSync(temporaryPath, path));
     const published: SecretFile = { path, fd };
     return published;
-  }).pipe(Effect.tapError(() => discardTemporary(fd, temporaryPath)));
+  }).pipe(Effect.onError(() => discardTemporary(fd, temporaryPath)));
 });
 
 export const readSecretFileInVerifiedFolder = Effect.fn("readSecretFileInVerifiedFolder")(

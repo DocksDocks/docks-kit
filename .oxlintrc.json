@@ -121,14 +121,7 @@
     },
     {
       "files": [
-        "cli/src/runtime/**/*.ts",
-        "cli/src/toolchain/**/*.ts",
-        "cli/src/omp/**/*.ts",
-        "cli/src/engine/**/*.ts",
-        "cli/src/scratch/**/*.ts",
-        "cli/src/telemetry/**/*.ts",
-        "cli/src/tidy/**/*.ts",
-        "cli/src/update/**/*.ts"
+        "cli/src/**/*.ts"
       ],
       "excludeFiles": [
         "cli/src/runtime/os/index.ts"
