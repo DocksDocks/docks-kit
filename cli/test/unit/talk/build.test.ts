@@ -14,12 +14,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-  GENERATED_HEADER,
-  lexCode,
-  loaderCallProblems,
-  packageOfInput,
-} from "../../../scripts/build-talk";
+import { GENERATED_HEADER, lexCode, loaderCallProblems } from "../../../scripts/build-talk";
+import { packageOfInput } from "../../../scripts/bundleLicenses";
 import { BUN_RUNTIME } from "../../lib/cliEntry";
 import { REPO_DIR } from "../../lib/goldenResources";
 import { BUILD_TALK_SCRIPT, runTalkBuildFunction } from "../../lib/talkBuild";

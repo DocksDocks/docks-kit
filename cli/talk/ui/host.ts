@@ -7,10 +7,10 @@
  * with an older API (F11), so the probe checks each export that talk uses by
  * type, not only the module.
  */
-import { Predicate } from "effect";
-
 import type * as Tui from "@oh-my-pi/pi-tui";
 import type * as Width from "@oh-my-pi/pi-tui/text/width";
+
+import { hasProperty, isFunction } from "../shared";
 
 /** The host exports that the capability probe checks (#251 G7); the views, cards, and handover call some of them. */
 export interface HostUi {
@@ -50,16 +50,16 @@ const load = (importModule: () => Promise<unknown>): Promise<Loaded> =>
   );
 
 const exported = (loaded: Loaded, name: keyof HostUi): unknown =>
-  loaded.ok && Predicate.hasProperty(loaded.module, name) ? loaded.module[name] : undefined;
+  loaded.ok && hasProperty(loaded.module, name) ? loaded.module[name] : undefined;
 
 // The run-time check can only see a function; `cli/talk/types/` declares its signature.
 const isHostUi = (ui: Record<keyof HostUi, unknown>): ui is HostUi =>
-  Predicate.isFunction(ui.jsx) &&
-  Predicate.isFunction(ui.signal) &&
-  Predicate.isFunction(ui.isUiNode) &&
-  Predicate.isFunction(ui.visibleWidth) &&
-  Predicate.isFunction(ui.truncate) &&
-  Predicate.isFunction(ui.wrap);
+  isFunction(ui.jsx) &&
+  isFunction(ui.signal) &&
+  isFunction(ui.isUiNode) &&
+  isFunction(ui.visibleWidth) &&
+  isFunction(ui.truncate) &&
+  isFunction(ui.wrap);
 
 /**
  * Loads both host modules and checks each export that talk uses (G7). The
@@ -84,7 +84,7 @@ export const probeHost = async (loader: HostModuleLoader): Promise<HostProbe> =>
       return;
     }
     for (const name of names) {
-      if (!Predicate.isFunction(ui[name])) missing.push(`${name} of ${module}`);
+      if (!isFunction(ui[name])) missing.push(`${name} of ${module}`);
     }
   };
   check(tui, TUI_MODULE, ["jsx", "signal", "isUiNode"]);

@@ -5,9 +5,8 @@
  */
 import { Result, Schema } from "effect";
 
-import { InstanceId } from "../transport/handshake";
 import type { RequestOutcome, Target } from "../transport/request";
-import { ID_HEX_LENGTH, present } from "../shared";
+import { ID_HEX_LENGTH, isInstanceId, present } from "../shared";
 import { literal } from "./attachments";
 import { isMessageId } from "./protocol";
 
@@ -106,8 +105,6 @@ export class TalkSelectorError extends Schema.TaggedError<
     return `The action ${this.action} ${FAULT_TEXT[this.reason](targets)}.`;
   }
 }
-
-const isInstanceId = Schema.is(InstanceId);
 
 /**
  * Checks the target fields against the action: `send` and `ask` need one of

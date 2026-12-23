@@ -6,9 +6,9 @@ import { dirname, join, resolve } from "node:path";
 import { isObject, parseJson } from "../src/engine-native/jq";
 import type { JsonObject } from "../src/engine-native/sharedTypes";
 import { payloadBytes, payloadPaths, payloadText } from "../src/payload";
+import { PLUGIN_SOURCE_PREFIX } from "../src/payloadSource";
 
-const SOURCE_PREFIX = "SoT/.omp/plugin/";
-const SOURCE_MANIFEST = `${SOURCE_PREFIX}package.json`;
+const SOURCE_MANIFEST = `${PLUGIN_SOURCE_PREFIX}package.json`;
 const KEYWORDS = ["omp-plugin", "oh-my-pi", "omp"];
 const USAGE = "usage: bun cli/scripts/pack-plugin.ts <out-dir> [version]";
 
@@ -53,8 +53,8 @@ export async function packPlugin(outDir: string, version?: string): Promise<stri
   const destination = resolve(outDir);
   const stage = mkdtempSync(join(tmpdir(), `${name}-pack-`));
   try {
-    for (const source of payloadPaths(SOURCE_PREFIX)) {
-      const target = join(stage, source.slice(SOURCE_PREFIX.length));
+    for (const source of payloadPaths(PLUGIN_SOURCE_PREFIX)) {
+      const target = join(stage, source.slice(PLUGIN_SOURCE_PREFIX.length));
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(
         target,

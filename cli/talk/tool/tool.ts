@@ -4,9 +4,25 @@
  * `cli/talk/extension.ts` runs; this module runs no effect. The transport
  * reaches it as plain functions that return promises (E12).
  */
-import { Effect, type JsonSchema, Predicate, Result, Schema } from "effect";
+import { Effect, type JsonSchema, Result, Schema } from "effect";
 
-import { ID_HEX_LENGTH, causeText, newId, present } from "../shared";
+import {
+  ID_HEX_LENGTH,
+  causeText,
+  isInstanceId,
+  isRecord,
+  newId,
+  present,
+  sameTarget,
+  targetKey,
+} from "../shared";
+import {
+  type DispatchRecord,
+  type FlowEnd,
+  type HandoverFlow,
+  NO_LIVE_SESSIONS,
+  type ResolvedTarget,
+} from "./contracts";
 import {
   ASK_TIMEOUT_MS,
   type AgentRef,
@@ -59,7 +75,6 @@ import {
   selectorFor,
   sessionName,
 } from "./targets";
-import { InstanceId } from "../transport/handshake";
 import {
   RequestOutcome,
   type RequestTrace,
@@ -162,8 +177,8 @@ const unshownForm = (node: unknown): Error =>
   new Error(`talk: the tool schema has no form for the JSON Schema ${JSON.stringify(node)}`);
 
 const schemaNode = (value: unknown): JsonSchema.JsonSchema => {
-  if (!Predicate.isObject(value) || Array.isArray(value)) throw unshownForm(value);
-  return value;
+  if (!isRecord(value)) throw unshownForm(value);
+  return { ...value };
 };
 
 const propertiesOf = (node: JsonSchema.JsonSchema): JsonSchema.JsonSchema =>
@@ -229,7 +244,7 @@ const shownSchema = (Type: TypeBuilder, node: JsonSchema.JsonSchema): unknown =>
   }
   if (Array.isArray(literals)) {
     const shown = literals.map((value) => {
-      if (!Predicate.isString(value)) throw unshownForm(node);
+      if (typeof value !== "string") throw unshownForm(node);
       return Type.Literal(value);
     });
     return shown.length === 1 && options === undefined ? shown[0] : Type.Union(shown, options);
@@ -442,10 +457,7 @@ const requireMessage = (
     ? fail(`talk: the action ${action} needs message.`)
     : Effect.succeed(message);
 
-const isOwn = (self: TalkSelf, peer: Target): boolean =>
-  self.registration !== undefined &&
-  self.registration.instanceId === peer.instanceId &&
-  self.registration.sessionId === peer.sessionId;
+const isOwn = (self: TalkSelf, peer: Target): boolean => sameTarget(self.registration, peer);
 
 /**
  * The registration whose pending asks this session sees (E6): its own, while
@@ -546,13 +558,6 @@ export const listSessions = Effect.fnUntraced(function* (
   publish?.(rows);
   return rows;
 });
-
-/** The exact registration pair that a selector resolved to, with the metadata that the listing gave. */
-export interface ResolvedTarget {
-  readonly target: Target;
-  readonly name: string | undefined;
-  readonly cwd?: string | undefined;
-}
 
 const NO_TARGET = "talk: the action needs a target.";
 
@@ -971,9 +976,7 @@ const NO_REPLY_ADDRESS =
   "talk: no reply address: neither this session nor a main session that it descends from has a live talk registration. Nothing was sent.";
 
 const sameRoute = (left: typeof AskRoute.Type, right: typeof AskRoute.Type): boolean =>
-  left.origin === right.origin &&
-  left.replyTo.instanceId === right.replyTo.instanceId &&
-  left.replyTo.sessionId === right.replyTo.sessionId;
+  left.origin === right.origin && sameTarget(left.replyTo, right.replyTo);
 
 const decodeDeliverResultNow = Schema.decodeUnknownResult(Schema.toCodecJson(DeliverResult));
 
@@ -1174,8 +1177,6 @@ const GROUP_ASK_TAKES_NO_WAIT =
 const GROUP_ASK_NEEDS_LATER_REPLY =
   'talk: this session runs one task and exits, so it cannot take the later replies of a group ask. Nothing was sent. Send to the group with the action "send", or ask each session with its own call.';
 
-const isInstanceId = Schema.is(InstanceId);
-
 const entryFailure = (entry: string, error: TalkToolFailed): TalkToolFailed => {
   const reason = error.message.replace(/^talk: /u, "");
   const sent = reason.includes(NOTHING_SENT) ? "" : `${NOTHING_SENT} `;
@@ -1201,8 +1202,6 @@ type MatchedGroupEntry =
       readonly kind: "Failed";
       readonly error: TalkToolFailed;
     };
-
-const pairKey = (target: Target): string => `${target.instanceId}\u0000${target.sessionId}`;
 
 const memberUnanswered = (
   member: { readonly name: string; readonly instanceId: string },
@@ -1235,7 +1234,7 @@ const groupMembers = Effect.fnUntraced(function* (
     const probeTargets: Array<Target> = [];
     const seenTargets = new Set<string>();
     const queueTarget = (target: Target): void => {
-      const key = pairKey(target);
+      const key = targetKey(target);
       if (seenTargets.has(key)) return;
       seenTargets.add(key);
       probeTargets.push(target);
@@ -1316,7 +1315,7 @@ const groupMembers = Effect.fnUntraced(function* (
     if (probeTargets.length > 0) {
       const probeResults = yield* transportCall("the probes", () =>
         context.transport.probeAll(probeTargets, context.signal, (pair, reason) => {
-          const key = pairKey(pair);
+          const key = targetKey(pair);
           const list = hostErrorsByKey.get(key);
           if (list === undefined) hostErrorsByKey.set(key, [reason]);
           else list.push(reason);
@@ -1330,14 +1329,14 @@ const groupMembers = Effect.fnUntraced(function* (
       for (let index = 0; index < probeTargets.length; index += 1) {
         const target = probeTargets[index];
         const probe = probeResults[index];
-        if (target !== undefined && probe !== undefined) probeByKey.set(pairKey(target), probe);
+        if (target !== undefined && probe !== undefined) probeByKey.set(targetKey(target), probe);
       }
     }
     const resolvedMembers: Array<GroupMember> = [];
     for (const item of matched) {
       if (item.kind === "Failed") return yield* item.error;
       if (item.kind === "Instance") {
-        const key = pairKey(item.target);
+        const key = targetKey(item.target);
         const errors = hostErrorsByKey.get(key);
         const host = errors === undefined ? {} : { diagnostic: errors.join("; ") };
         const resolved = yield* checkInstanceProbe(
@@ -1355,7 +1354,7 @@ const groupMembers = Effect.fnUntraced(function* (
         const errors: Array<string> = [];
         const candidates: Array<Candidate<ListedPeer>> = [];
         for (const peer of item.peers) {
-          const key = pairKey(peer);
+          const key = targetKey(peer);
           const peerErrors = hostErrorsByKey.get(key);
           if (peerErrors !== undefined) errors.push(...peerErrors);
           const probe = probeByKey.get(key);
@@ -1757,8 +1756,6 @@ const runCancel = Effect.fnUntraced(function* (
   } satisfies TalkToolOutcome;
 });
 
-export const NO_LIVE_SESSIONS = "No live talk sessions.";
-
 const runList = Effect.fnUntraced(function* (context: ToolContext) {
   // E8: `list` omits registrations proven ended and marks unresolved ones.
   const rows = yield* listSessions(context);
@@ -1827,68 +1824,6 @@ const runStatus = Effect.fnUntraced(function* (context: ToolContext) {
 });
 
 // ── handover (#260 H1 to H5) ──
-
-/**
- * One send of a `/talk` flow, outside the promise of the send (#260 H5).
- * The end of a flow interrupts that promise and its sending view drops the
- * result, so the flow returns this record instead.
- */
-export interface DispatchRecord {
-  /** The message id and the target, fixed before the request goes out. */
-  sent: { readonly messageId: string; readonly target: ResolvedTarget } | undefined;
-  /** A failure of the send before `sent` was fixed; no text when it holds a host error (H4). */
-  refused:
-    | { readonly instanceId: string; readonly outcome: string; readonly text: string | undefined }
-    | undefined;
-  readonly trace: RequestTrace;
-}
-
-export const newDispatchRecord = (): DispatchRecord => ({
-  sent: undefined,
-  refused: undefined,
-  trace: newRequestTrace(),
-});
-
-/** How a `/talk` flow ended (#260 H2, H4). */
-export type FlowEnd =
-  /** Nothing was sent: a view was cancelled, or the flow ended before a send. */
-  | { readonly _tag: "Cancelled" }
-  /** Nothing was sent: an error ended the flow, and its notice names the error. */
-  | { readonly _tag: "Failed" }
-  /** Nothing was sent: the side turn gave no draft. */
-  | { readonly _tag: "SideTurnFailed" }
-  /** A send started; `settled` is true when its result came before the flow ended. */
-  | { readonly _tag: "Dispatched"; readonly record: DispatchRecord; readonly settled: boolean }
-  /** Nothing was sent: right before the send, the destination was this binding's own registration (#260 H3). */
-  | { readonly _tag: "OwnTarget" };
-
-/** What the `handover` action needs from the binding of its session (#260 H2, H3). */
-export interface HandoverFlow {
-  /** The text of the first refusal of H3 that holds now, else undefined. */
-  readonly refusal: () => string | undefined;
-  /**
-   * Whether `pair` is this binding's registration: at the start of the
-   * call, now, or the one that it publishes and has not attached yet (H3).
-   * It compares the exact pair, never the session id alone.
-   */
-  readonly isOwn: (pair: Target) => boolean;
-  /**
-   * Checks the refusals and the own registration again and, in the same
-   * tick, runs the `/talk` handover flow for one exact target, so no flow
-   * opens in between. It gives the refusal or the end of the flow, and it
-   * never rejects.
-   */
-  readonly start: (
-    target: ResolvedTarget,
-    note: string | undefined,
-    signal: AbortSignal | undefined,
-  ) => Promise<HandoverEnd>;
-  /** Shows the raw error of a failed listing, lookup, or probe in a local notice; the result never holds it (H4). */
-  readonly hostError: (diagnostic: string) => void;
-}
-
-/** How the `handover` action ended: a refusal of H3 when it started its flow, or the end of that flow. */
-type HandoverEnd = FlowEnd | { readonly _tag: "Refused"; readonly text: string };
 
 export const HANDOVER_CANCELLED = "talk: the handover was cancelled. Nothing was sent.";
 /** The side-turn failure of the tool result: the host error goes only to the notice of the flow (H4). */

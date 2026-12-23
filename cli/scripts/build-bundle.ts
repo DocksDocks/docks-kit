@@ -12,7 +12,7 @@ import * as YAML from "yaml";
 import { prepareConfig } from "../src/engine-native/ompYaml";
 import {
   CONFIG_PATH,
-  PLUGIN_PAYLOAD_DIR,
+  PLUGIN_SOURCE_PREFIX,
   readPayloadFiles,
   type PayloadFiles,
 } from "../src/payloadSource";
@@ -22,7 +22,7 @@ import {
   readPackageLicense,
   type ContributingPackage,
   type LicenseSection,
-} from "./build-talk";
+} from "./bundleLicenses";
 
 export const LAUNCHER_PATH = "cli/launch.ts";
 export const BUNDLE_PATH = "cli/dist/docks-kit.js";
@@ -77,7 +77,7 @@ export function embeddedPayloadModule(files: PayloadFiles): string {
   const ends: [number, number] = [0, 0];
   const index: Array<[path: string, span: [block: number, start: number, end: number]]> = [];
   for (const [path, text] of files) {
-    const block = path.startsWith(`${PLUGIN_PAYLOAD_DIR}/`) ? 1 : 0;
+    const block = path.startsWith(PLUGIN_SOURCE_PREFIX) ? 1 : 0;
     const bytes = Buffer.from(text, "utf8");
     const start = ends[block];
     blocks[block].push(bytes);
@@ -89,6 +89,7 @@ export function embeddedPayloadModule(files: PayloadFiles): string {
   );
   return `export const CONFIG_PATH = ${JSON.stringify(CONFIG_PATH)};
 export const CONFIG_IS_STABLE = ${configIsStable(files.get(CONFIG_PATH))};
+export const PLUGIN_SOURCE_PREFIX = ${JSON.stringify(PLUGIN_SOURCE_PREFIX)};
 export const payloadFiles = () => {
   const index = new Map(${JSON.stringify(index)});
   const encoded = ${JSON.stringify(encoded)};

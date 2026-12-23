@@ -3,6 +3,7 @@ import { Clock, Effect } from "effect";
 import { engineHome } from "../engine-native/home";
 import { dispatchCosts, type DispatchCost } from "../engine-native/reviewTelemetry";
 import { parseIssueNumber, parseOptions, type FlagRules } from "./args";
+import { DAY_MS, parseCalendarDate } from "./core";
 import {
   listedPlans,
   namedPlans,
@@ -107,20 +108,13 @@ const SIGNALS: Readonly<Record<ReviewKind, ReadonlyArray<Signal>>> = {
     "re-entry",
   ],
 };
-const DAY_MS = 86_400_000;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const SECTION_LINE = /^[A-Z][A-Za-z ]*:$/;
 const LIST_ITEM = /^\s*[-*+]\s+/;
 
 function dayStart(flag: string, value: string | undefined): number | undefined {
   if (value === undefined) return undefined;
-  const start = Date.parse(`${value}T00:00:00Z`);
-  if (
-    !DATE.test(value) ||
-    !Number.isFinite(start) ||
-    !new Date(start).toISOString().startsWith(value)
-  )
-    fail(`invalid ${flag}: ${value} (use YYYY-MM-DD)`);
+  const start = parseCalendarDate(value);
+  if (start === undefined) fail(`invalid ${flag}: ${value} (use YYYY-MM-DD)`);
   return start;
 }
 

@@ -9,7 +9,7 @@ import { timingSafeEqual } from "node:crypto";
 
 import { Effect, Schema } from "effect";
 
-import { newId } from "../shared";
+import { evictOldest, newId, sameTarget, utf8Bytes } from "../shared";
 import { type AskStore, type PendingAsks, makePendingAsks } from "./asks";
 import { oneLine } from "./attachments";
 import {
@@ -52,7 +52,6 @@ import {
   encodeDeliverResult,
   encodeReplyResult,
 } from "./protocol";
-import { evictOldest } from "../transport/evict";
 import type { RequestHandler, Target } from "../transport/request";
 
 /** The longest time that a before-handler waits for the sends in flight (E2). */
@@ -165,8 +164,6 @@ const cursorFor = (last: EntryCursor | undefined, entries: ReadonlyArray<unknown
   last !== undefined && last.entries === entries && entries.length >= last.offset
     ? last
     : { entries, offset: 0 };
-
-const utf8Bytes = (text: string): number => Buffer.byteLength(text, "utf8");
 
 const sameCancelKey = (held: string | undefined, given: string | undefined): boolean =>
   held !== undefined &&
@@ -294,10 +291,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
 
   const gateOpen = (): boolean => handlersRunning === 0 && holds.size === 0;
 
-  const isCurrent = (target: Target): boolean =>
-    registration !== undefined &&
-    registration.instanceId === target.instanceId &&
-    registration.sessionId === target.sessionId;
+  const isCurrent = (target: Target): boolean => sameTarget(registration, target);
 
   /** E3: a throw of the activity check counts as inactive. */
   const active = (): boolean => {

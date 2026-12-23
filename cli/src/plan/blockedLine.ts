@@ -1,3 +1,5 @@
+import { isCalendarDate } from "./core";
+
 const BLOCKED_LINE = /^(Blocked:[^\n]*)\n?\s*/i;
 const BLOCKED_PREFIX = "Blocked:";
 const BLOCKED_KINDS = ["waiting", "stall", "paused"] as const;
@@ -32,11 +34,6 @@ export function splitBlocked(openQuestions: string): {
 
 export const formatBlocked = (rest: string, reason: string | undefined): string =>
   `${reason === undefined ? "" : `${BLOCKED_PREFIX} ${reason}\n\n`}${rest}`.trim();
-
-const isCalendarDate = (date: string): boolean => {
-  const time = Date.parse(`${date}T00:00:00Z`);
-  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === date;
-};
 
 export function readBlocked(openQuestions: string): BlockedLine {
   const { line } = splitBlocked(openQuestions);
