@@ -192,13 +192,13 @@ export const LATE_LOOKUP = "the lookup did not end by its cutoff";
 /** The longest wait for the check of a folder that a `scratch new` call printed (`folderProblem`). */
 export const FOLDER_CHECK_MS = 5_000;
 
+export type PathLstat = (path: string) => Promise<{ isDirectory(): boolean }>;
+
 /**
  * The state of `path` by an asynchronous `lstat` that races `cutoff` (a `Date.now()` value). A lookup that cannot
  * start before `cutoff`, or that is still pending at it, is `unconfirmed` and `late`: a timer settles it while the
  * read runs, so a stalled lookup delays no deadline of the caller. The read may go on; its result no longer counts.
  */
-export type PathLstat = (path: string) => Promise<{ isDirectory(): boolean }>;
-
 export function pathState(
   path: string,
   cutoff: number,

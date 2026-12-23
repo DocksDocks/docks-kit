@@ -1,9 +1,16 @@
+import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runSmoke } from "../../../.agents/skills/verify/scripts/omp-smoke.ts";
-import { recordStart, scanRun } from "../../../.agents/skills/verify/scripts/processSweep.ts";
+import {
+  RUN_MARKER,
+  recordStart,
+  runBounded,
+  scanRun,
+  sweepRun,
+} from "../../../.agents/skills/verify/scripts/processSweep.ts";
 import {
   closeTerminalSubprocess,
   createBoundedStdout,
@@ -259,6 +266,31 @@ describe("verify smoke durability", () => {
     expect(lines).toEqual(["omp-qualify.ts runs on Linux and macOS only"]);
   });
 
+  it("runQualify restores TMPDIR when originally unset or set to a custom value", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const previousTmpdir = process.env["TMPDIR"];
+    try {
+      delete process.env["TMPDIR"];
+      const unsetCode = await runQualify(["--omp", "omp", "--omp-version", "bad"], {
+        platform: "linux",
+        repo: REPO_DIR,
+      });
+      expect(unsetCode).toBe(2);
+      expect(process.env["TMPDIR"]).toBeUndefined();
+
+      process.env["TMPDIR"] = "relative/custom-tmp";
+      const customCode = await runQualify(["--omp", "omp", "--omp-version", "bad"], {
+        platform: "linux",
+        repo: REPO_DIR,
+      });
+      expect(customCode).toBe(2);
+      expect(process.env["TMPDIR"]).toBe("relative/custom-tmp");
+    } finally {
+      if (previousTmpdir === undefined) delete process.env["TMPDIR"];
+      else process.env["TMPDIR"] = previousTmpdir;
+    }
+  });
+
   it.skipIf(process.platform === "win32")(
     "makeRegistryFolder skips onReadRoots when aborted and invokes it otherwise",
     async () => {
@@ -278,6 +310,19 @@ describe("verify smoke durability", () => {
       });
       expect("failure" in stopped).toBe(true);
       expect(calls).toBe(0);
+
+      const created = await makeRegistryFolder({
+        home: dir,
+        scratch: join(dir, "scratch"),
+        tmp: dir,
+        platform: process.platform,
+        onReadRoots: () => {
+          calls += 1;
+        },
+      });
+      if ("folder" in created) tempDirs.push(created.folder);
+      expect("folder" in created).toBe(true);
+      expect(calls).toBe(1);
     },
   );
 
@@ -300,18 +345,145 @@ describe("verify smoke durability", () => {
       }
 
       const prevPath = process.env["PATH"];
-      writeFileSync(join(dir, "ps"), "#!/bin/sh\nsleep 0.08\necho 'ps boom' >&2\nexit 2\n");
+      writeFileSync(
+        join(dir, "ps"),
+        "#!/bin/sh\nsleep 0.6 >/dev/null 2>&1 &\necho 'ps boom' >&2\nexit 2\n",
+      );
       chmodSync(join(dir, "ps"), 0o755);
       process.env["PATH"] = `${dir}:${prevPath ?? ""}`;
       try {
-        const result = await scanRun({ markers: ["m"], folders: [] }, Date.now() + 40, "darwin");
+        const result = await scanRun({ markers: ["m"], folders: [] }, Date.now() + 300, "darwin");
         expect("failure" in result).toBe(true);
         if ("failure" in result) {
-          expect(result.failure).toMatch(/ps failed: exit 2|timed out|did not end by its cutoff/);
+          expect(result.failure).toContain("the scan did not end by its cutoff");
+          expect(result.failure).toContain("ps failed: exit 2 ps boom");
         }
       } finally {
         if (prevPath === undefined) delete process.env["PATH"];
         else process.env["PATH"] = prevPath;
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "processSweep fails bounded calls, scanRun, and sweepRun on ps stdout stream EIO errors",
+    async () => {
+      const psLine = process.platform === "linux" ? "1 S\\n" : "1 S init\\n";
+      const spawnWithStdoutEio: NonNullable<Parameters<typeof scanRun>[4]> = (
+        _command,
+        _args,
+        options,
+      ) => {
+        const child = spawn(
+          process.execPath,
+          ["-e", `process.stdout.write("${psLine}"); setTimeout(() => process.exit(0), 200);`],
+          options,
+        );
+        child.stdout.once("data", () => {
+          queueMicrotask(() => {
+            child.stdout.emit("error", Object.assign(new Error("read EIO"), { code: "EIO" }));
+          });
+        });
+        return child;
+      };
+
+      const bounded = await runBounded({
+        program: "ps",
+        argv: [],
+        deadline: Date.now() + 5_000,
+        reserveMs: 2_000,
+        maxBytes: 1024 * 1024,
+        stop: "leader",
+        spawnProcess: spawnWithStdoutEio,
+      });
+      expect(bounded.ok).toBe(false);
+      if (!bounded.ok) {
+        expect(bounded.failure).toContain("read EIO");
+      }
+
+      const scan = await scanRun(
+        { markers: ["m"], folders: [] },
+        Date.now() + 5_000,
+        process.platform,
+        undefined,
+        spawnWithStdoutEio,
+      );
+      expect("failure" in scan).toBe(true);
+      if ("failure" in scan) {
+        expect(scan.failure).toContain("read EIO");
+      }
+
+      const sweep = await sweepRun(
+        { markers: ["m"], folders: [] },
+        Date.now() + 5_000,
+        process.platform,
+        undefined,
+        spawnWithStdoutEio,
+      );
+      expect(sweep).toBeDefined();
+      expect(sweep).toContain("read EIO");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "runSmoke removes signal listeners and restores RUN_MARKER when cleanup lstat throws synchronously",
+    async () => {
+      const dir = makeTempDir("smoke-lstat-throw-");
+      const scratch = join(dir, "scratch");
+      const registry = join(dir, "registry");
+      mkdirSync(scratch, { mode: 0o700 });
+      mkdirSync(registry, { mode: 0o700 });
+      const stubOmp = join(dir, "omp");
+      writeFileSync(
+        stubOmp,
+        [
+          "#!/bin/sh",
+          'if [ "$1 $2" = "ps list" ]; then echo \'{"daemon":null,"reports":[]}\'; exit 0; fi',
+          "exit 1",
+          "",
+        ].join("\n"),
+      );
+      chmodSync(stubOmp, 0o755);
+      const stubLauncher = join(dir, "docks-kit");
+      writeFileSync(
+        stubLauncher,
+        [
+          "#!/bin/sh",
+          'if [ "$1 $2" = "scratch remove" ]; then rm -rf "$3"; exit 0; fi',
+          "exit 0",
+          "",
+        ].join("\n"),
+      );
+      chmodSync(stubLauncher, 0o755);
+
+      vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const previousMarker = process.env[RUN_MARKER];
+      delete process.env[RUN_MARKER];
+      const sigintBefore = process.listenerCount("SIGINT");
+      const sigtermBefore = process.listenerCount("SIGTERM");
+      try {
+        await expect(
+          runSmoke(
+            ["--repo", REPO_DIR, "--omp", stubOmp, "--scratch", scratch, "--registry", registry],
+            {
+              launcher: stubLauncher,
+              registryTimeoutMs: 5_000,
+              groupPhaseMs: 2_000,
+              daemonPhaseMs: 4_000,
+              sweepCutoffMs: 5_000,
+              cleanupBudgetMs: 8_000,
+              lstat: () => {
+                throw new Error("lstat sync boom");
+              },
+            },
+          ),
+        ).rejects.toThrow("lstat sync boom");
+        expect(process.listenerCount("SIGINT")).toBe(sigintBefore);
+        expect(process.listenerCount("SIGTERM")).toBe(sigtermBefore);
+        expect(process.env[RUN_MARKER]).toBeUndefined();
+      } finally {
+        if (previousMarker === undefined) delete process.env[RUN_MARKER];
+        else process.env[RUN_MARKER] = previousMarker;
       }
     },
   );

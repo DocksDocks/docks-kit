@@ -14,9 +14,14 @@
  * environment as one text, so a line that names the marker or a folder is only a possible member. A scan that
  * fails, does not end in time, or prints a line that it cannot read is a failed scan, never an empty one.
  */
-import { spawn } from "node:child_process";
+import {
+  type ChildProcessByStdio,
+  type SpawnOptionsWithStdioTuple,
+  spawn,
+} from "node:child_process";
 import { readFile as readFileAsync } from "node:fs/promises";
 import { sep } from "node:path";
+import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { isObject, parseJson } from "../../../../cli/src/runtime/jq.ts";
 
@@ -429,6 +434,12 @@ export function utf8Decoder(): (chunk?: Buffer) => string {
   return (chunk) => (chunk === undefined ? decoder.end() : decoder.write(chunk));
 }
 
+type BoundedSpawn = (
+  command: string,
+  args: readonly string[],
+  options: SpawnOptionsWithStdioTuple<"ignore", "pipe", "pipe">,
+) => ChildProcessByStdio<null, Readable, Readable>;
+
 /** One short subprocess for `runBounded`. */
 export interface BoundedCall extends IdentitySource {
   readonly program: string;
@@ -446,6 +457,7 @@ export interface BoundedCall extends IdentitySource {
    * its process group. `none` (the identity query itself): record no identity and send nothing.
    */
   readonly stop: "leader" | "none";
+  readonly spawnProcess?: BoundedSpawn | undefined;
 }
 
 /**
@@ -518,7 +530,7 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
       stderr: "",
       groupEmpty: true,
     };
-  const child = spawn(call.program, call.argv, {
+  const child = (call.spawnProcess ?? spawn)(call.program, call.argv, {
     ...(call.cwd === undefined ? {} : { cwd: call.cwd }),
     env: call.env ?? process.env,
     detached: true,
@@ -540,16 +552,23 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
   let bytes = 0;
   let closed: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   let startError: Error | undefined;
+  let ignoringStreamErrors = false;
   const ended = Promise.withResolvers<"closed" | "late" | "over" | "error" | "aborted">();
   void abort.then((stopBy) => {
     deadline = Math.min(deadline, stopBy);
     ended.resolve("aborted");
   });
+  const onStreamError = (error: Error): void => {
+    if (ignoringStreamErrors) return;
+    startError ??= error;
+    ended.resolve("error");
+  };
   const read =
     (stream: "stdout" | "stderr") =>
     (chunk: Buffer): void => {
       bytes += chunk.length;
       if (bytes > call.maxBytes) {
+        ignoringStreamErrors = true;
         child.stdout.destroy();
         child.stderr.destroy();
         return ended.resolve("over");
@@ -557,8 +576,8 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
       if (stream === "stdout") stdout += decoders.stdout(chunk);
       else stderr += decoders.stderr(chunk);
     };
-  child.stdout.on("error", () => undefined);
-  child.stderr.on("error", () => undefined);
+  child.stdout.on("error", onStreamError);
+  child.stderr.on("error", onStreamError);
   child.stdout.on("data", read("stdout"));
   child.stderr.on("data", read("stderr"));
   child.on("error", (error) => {
@@ -582,10 +601,18 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
     clearTimeout(timer);
   }
   // A close that the event loop delivers only after the end of the work is no proof in time.
-  const end = settled === "closed" && Date.now() > workEnd ? "late" : settled;
+  const end =
+    settled === "closed"
+      ? startError !== undefined
+        ? "error"
+        : Date.now() > workEnd
+          ? "late"
+          : "closed"
+      : settled;
   stdout += decoders.stdout();
   stderr += decoders.stderr();
   const release = (): void => {
+    ignoringStreamErrors = true;
     child.stdout.destroy();
     child.stderr.destroy();
     child.unref();
@@ -732,6 +759,7 @@ export async function scanRun(
   cutoff: number,
   platform: NodeJS.Platform = process.platform,
   readFile: ProcReader = readProcFile,
+  spawnProcess: BoundedSpawn = spawn,
 ): Promise<ScanResult> {
   const linux = platform === "linux";
   const listed = runBounded({
@@ -743,6 +771,7 @@ export async function scanRun(
     maxBytes: PS_MAX_BYTES,
     stop: "leader",
     platform,
+    spawnProcess,
   });
   const concreteFailure: { value?: { readonly failure: string } } = {};
   const timer = Promise.withResolvers<"cutoff">();
@@ -950,10 +979,11 @@ export async function sweepRun(
   cutoff: number,
   platform: NodeJS.Platform = process.platform,
   readFile: ProcReader = readProcFile,
+  spawnProcess: BoundedSpawn = spawn,
 ): Promise<string | undefined> {
   let last: { readonly confirmed: number[]; readonly possible: number[] } | undefined;
   for (;;) {
-    const scan = await scanRun(match, cutoff, platform, readFile);
+    const scan = await scanRun(match, cutoff, platform, readFile, spawnProcess);
     if ("failure" in scan)
       return last === undefined
         ? `the processes could not be listed: ${scan.failure}`

@@ -2014,123 +2014,128 @@ export async function runQualify(
     join(defaultRepo, ".agents", "skills", "verify", "scripts", "omp-smoke.ts");
   pluginDir = join(repo, "SoT", ".omp", "plugin");
   realRepo = realpathSync(repo);
+  const previousTmpdir = process.env["TMPDIR"];
   process.env["TMPDIR"] = resolve(tmpdir());
-
-  runId = randomBytes(8).toString("hex");
-  shutdown.cancelled = false;
-  shutdown.stop = new AbortController();
-  shutdown.programs.clear();
-  shutdown.folders.clear();
-  shutdown.held.clear();
-  shutdown.pending.clear();
-  shutdown.calls.clear();
-  scratchRoots.clear();
-  homeCount = 0;
-  effective = {};
-  globalLayer = null;
-  outcomes.clear();
-  activeChecks.clear();
-  interruption = undefined;
-
-  const failUsage = (message: string): number => {
-    console.log(`${message}\n${USAGE}`);
-    return 2;
-  };
-
-  let parsed: {
-    omp?: string;
-    "omp-version"?: string;
-    checks?: string;
-    "no-talk"?: boolean;
-    report?: string;
-  };
   try {
-    parsed = parseArgs({
-      args: [...argv],
-      options: {
-        omp: { type: "string" },
-        "omp-version": { type: "string" },
-        checks: { type: "string" },
-        "no-talk": { type: "boolean" },
-        report: { type: "string" },
-      },
-      strict: true,
-    }).values;
-  } catch (error) {
-    return failUsage(error instanceof Error ? error.message : String(error));
-  }
+    runId = randomBytes(8).toString("hex");
+    shutdown.cancelled = false;
+    shutdown.stop = new AbortController();
+    shutdown.programs.clear();
+    shutdown.folders.clear();
+    shutdown.held.clear();
+    shutdown.pending.clear();
+    shutdown.calls.clear();
+    scratchRoots.clear();
+    homeCount = 0;
+    effective = {};
+    globalLayer = null;
+    outcomes.clear();
+    activeChecks.clear();
+    interruption = undefined;
 
-  const ompOption = parsed.omp;
-  const versionOption = parsed["omp-version"];
-  if (ompOption === undefined || versionOption === undefined)
-    return failUsage("give both --omp and --omp-version");
-  if (!/^\d+\.\d+\.\d+$/.test(versionOption))
-    return failUsage(`--omp-version ${versionOption} is not x.y.z`);
-  const selected: Array<SelectableCheck> = [];
-  for (const name of parsed.checks === undefined ? CHECKS : parsed.checks.split(",")) {
-    const check = CHECKS.find((known) => known === name.trim());
-    if (check === undefined) return failUsage(`unknown check ${name}`);
-    if (selected.includes(check)) return failUsage(`--checks names ${check} more than once`);
-    selected.push(check);
-  }
-  expectedVersion = versionOption;
-  noTalk = parsed["no-talk"] === true;
-  reportFile = parsed.report;
-  omp = resolve(ompOption);
-
-  const runnerFor = (name: SelectableCheck): (() => Promise<CheckOutcome>) =>
-    hooks.runners?.[name] ?? RUNNERS[name];
-
-  const signalHandlers: Array<readonly [NodeJS.Signals, () => void]> = [
-    ["SIGINT", 130] as const,
-    ["SIGTERM", 143] as const,
-  ].map(([signal, code]) => {
-    const handler = (): void => {
-      interruption ??= interrupt(signal, code);
+    const failUsage = (message: string): number => {
+      console.log(`${message}\n${USAGE}`);
+      return 2;
     };
-    process.on(signal, handler);
-    return [signal, handler] as const;
-  });
 
-  try {
-    const version = await runCheck("version", versionCheck);
-    if (version.result === "pass") {
-      let index = 0;
-      while (index < selected.length) {
-        if (READ_ONLY_CHECKS.has(selected[index])) {
-          const batch: Array<SelectableCheck> = [];
-          while (index < selected.length && READ_ONLY_CHECKS.has(selected[index])) {
-            batch.push(selected[index]);
+    let parsed: {
+      omp?: string;
+      "omp-version"?: string;
+      checks?: string;
+      "no-talk"?: boolean;
+      report?: string;
+    };
+    try {
+      parsed = parseArgs({
+        args: [...argv],
+        options: {
+          omp: { type: "string" },
+          "omp-version": { type: "string" },
+          checks: { type: "string" },
+          "no-talk": { type: "boolean" },
+          report: { type: "string" },
+        },
+        strict: true,
+      }).values;
+    } catch (error) {
+      return failUsage(error instanceof Error ? error.message : String(error));
+    }
+
+    const ompOption = parsed.omp;
+    const versionOption = parsed["omp-version"];
+    if (ompOption === undefined || versionOption === undefined)
+      return failUsage("give both --omp and --omp-version");
+    if (!/^\d+\.\d+\.\d+$/.test(versionOption))
+      return failUsage(`--omp-version ${versionOption} is not x.y.z`);
+    const selected: Array<SelectableCheck> = [];
+    for (const name of parsed.checks === undefined ? CHECKS : parsed.checks.split(",")) {
+      const check = CHECKS.find((known) => known === name.trim());
+      if (check === undefined) return failUsage(`unknown check ${name}`);
+      if (selected.includes(check)) return failUsage(`--checks names ${check} more than once`);
+      selected.push(check);
+    }
+    expectedVersion = versionOption;
+    noTalk = parsed["no-talk"] === true;
+    reportFile = parsed.report;
+    omp = resolve(ompOption);
+
+    const runnerFor = (name: SelectableCheck): (() => Promise<CheckOutcome>) =>
+      hooks.runners?.[name] ?? RUNNERS[name];
+
+    const signalHandlers: Array<readonly [NodeJS.Signals, () => void]> = [
+      ["SIGINT", 130] as const,
+      ["SIGTERM", 143] as const,
+    ].map(([signal, code]) => {
+      const handler = (): void => {
+        interruption ??= interrupt(signal, code);
+      };
+      process.on(signal, handler);
+      return [signal, handler] as const;
+    });
+
+    try {
+      const version = await runCheck("version", versionCheck);
+      if (version.result === "pass") {
+        let index = 0;
+        while (index < selected.length) {
+          if (READ_ONLY_CHECKS.has(selected[index])) {
+            const batch: Array<SelectableCheck> = [];
+            while (index < selected.length && READ_ONLY_CHECKS.has(selected[index])) {
+              batch.push(selected[index]);
+              index += 1;
+            }
+            if (batch.length === 1) await runCheck(batch[0], runnerFor(batch[0]));
+            else await runReadOnlyBatch(batch, runnerFor);
+          } else {
+            await runCheck(selected[index], runnerFor(selected[index]));
             index += 1;
           }
-          if (batch.length === 1) await runCheck(batch[0], runnerFor(batch[0]));
-          else await runReadOnlyBatch(batch, runnerFor);
-        } else {
-          await runCheck(selected[index], runnerFor(selected[index]));
-          index += 1;
         }
       }
-    }
-    const launcherRun = await launcherCall(["--version"]);
-    const launcherVersion = firstLine(launcherRun.stdout);
-    const activeInterrupt = ((): Promise<never> | undefined => interruption)();
-    if (activeInterrupt !== undefined) await activeInterrupt;
-    console.log(`launcher ./docks-kit ${launcherVersion}`);
+      const launcherRun = await launcherCall(["--version"]);
+      const launcherVersion = firstLine(launcherRun.stdout);
+      const activeInterrupt = ((): Promise<never> | undefined => interruption)();
+      if (activeInterrupt !== undefined) await activeInterrupt;
+      console.log(`launcher ./docks-kit ${launcherVersion}`);
 
-    const results = [...outcomes.values()].map((outcome) => outcome.result);
-    const exitCode = results.some((result) => result === "mismatch" || result === "invalid")
-      ? 1
-      : results.some((result) => result === "unavailable")
-        ? 3
-        : 0;
-    if (
-      reportFile !== undefined &&
-      !writeReport(reportFile, { ...reportFields(launcherVersion), exitCode })
-    )
-      return 1;
-    return exitCode;
+      const results = [...outcomes.values()].map((outcome) => outcome.result);
+      const exitCode = results.some((result) => result === "mismatch" || result === "invalid")
+        ? 1
+        : results.some((result) => result === "unavailable")
+          ? 3
+          : 0;
+      if (
+        reportFile !== undefined &&
+        !writeReport(reportFile, { ...reportFields(launcherVersion), exitCode })
+      )
+        return 1;
+      return exitCode;
+    } finally {
+      for (const [signal, handler] of signalHandlers) process.off(signal, handler);
+    }
   } finally {
-    for (const [signal, handler] of signalHandlers) process.off(signal, handler);
+    if (previousTmpdir === undefined) delete process.env["TMPDIR"];
+    else process.env["TMPDIR"] = previousTmpdir;
   }
 }
 

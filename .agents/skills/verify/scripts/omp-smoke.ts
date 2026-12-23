@@ -5254,14 +5254,17 @@ export async function runSmoke(argv: readonly string[], hooks: SmokeHooks = {}):
   } finally {
     // A signal handler that already runs ends the process itself after the shared cleanup, with its own exit status;
     // a signal can also come while this cleanup runs, so the check follows it too.
-    const stopBefore = currentStop();
-    if (stopBefore !== undefined) await stopBefore;
-    if (!(await reportCleanup()).complete) exitCode = 3;
-    const stopAfter = currentStop();
-    if (stopAfter !== undefined) await stopAfter;
-    for (const [signal, handler] of signalHandlers) process.off(signal, handler);
-    if (previousRunMarker === undefined) delete process.env[RUN_MARKER];
-    else process.env[RUN_MARKER] = previousRunMarker;
+    try {
+      const stopBefore = currentStop();
+      if (stopBefore !== undefined) await stopBefore;
+      if (!(await reportCleanup()).complete) exitCode = 3;
+      const stopAfter = currentStop();
+      if (stopAfter !== undefined) await stopAfter;
+    } finally {
+      for (const [signal, handler] of signalHandlers) process.off(signal, handler);
+      if (previousRunMarker === undefined) delete process.env[RUN_MARKER];
+      else process.env[RUN_MARKER] = previousRunMarker;
+    }
   }
   return exitCode;
 }
