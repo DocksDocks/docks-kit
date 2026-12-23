@@ -5,6 +5,8 @@
 // which includes our source text but omits dependency source text.
 
 import {
+  copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -407,18 +409,22 @@ export function bundleProblems(bundle: string): ReadonlyArray<string> {
 
 const USAGE = "usage: bun cli/scripts/build-bundle.ts [--test-entry <path> [--source <path>]]";
 
+export interface BuildReleaseOptions {
+  readonly entry?: string;
+  readonly outDir?: string;
+  readonly noticeFile?: string;
+  readonly srcDir?: string;
+  readonly rename?: (from: string, to: string) => void;
+}
+
 export async function buildReleaseBundle(
-  options: {
-    readonly entry?: string;
-    readonly outDir?: string;
-    readonly noticeFile?: string;
-    readonly srcDir?: string;
-  } = {},
+  options: BuildReleaseOptions = {},
 ): Promise<{ readonly debugId: string; readonly leftOut: number }> {
   const entry = options.entry ?? CLI_ENTRY;
   const outDir = options.outDir ?? dirname(join(REPO_DIR, BUNDLE_PATH));
   const noticeFile = options.noticeFile ?? join(REPO_DIR, NOTICE_FILE);
   const srcDir = options.srcDir ?? join(REPO_DIR, "cli", "src");
+  const renameFile = options.rename ?? renameSync;
   const bundleName = basename(BUNDLE_PATH);
   const stageParent = dirname(outDir);
   mkdirSync(stageParent, { recursive: true });
@@ -454,8 +460,24 @@ export async function buildReleaseBundle(
     if (notices.length > 0) throw new BuildBundleError(notices);
 
     mkdirSync(outDir, { recursive: true });
-    renameSync(stagedMapPath, join(outDir, `${bundleName}.map`));
-    renameSync(stagedBundlePath, join(outDir, bundleName));
+    const outMapPath = join(outDir, `${bundleName}.map`);
+    const outBundlePath = join(outDir, bundleName);
+    const hadPriorMap = existsSync(outMapPath);
+    const backupMapPath = join(stageDir, "prior.map");
+    if (hadPriorMap) copyFileSync(outMapPath, backupMapPath);
+    renameFile(stagedMapPath, outMapPath);
+    try {
+      renameFile(stagedBundlePath, outBundlePath);
+    } catch (error) {
+      if (hadPriorMap) {
+        try {
+          renameFile(backupMapPath, outMapPath);
+        } catch {}
+      } else {
+        rmSync(outMapPath, { force: true });
+      }
+      throw error;
+    }
     // `bundleProblems` found the debug id line, so `bundleDebugId` gives it.
     return { debugId: bundleDebugId(bundle) ?? "", leftOut };
   } finally {

@@ -2256,11 +2256,11 @@ describe("group thread (#505)", () => {
 });
 
 describe("timer cleanup", () => {
-  it("cancels active watches, aside watches, and hold timers on detach", async () => {
+  it("cancels active watches, aside watches, and mid-flight transition holds on a single dispose", async () => {
     const activeTimers = new Set<number>();
     let nextTimerId = 1;
-    let firedAfterDetach = 0;
-    let detached = false;
+    let firedAfterDispose = 0;
+    let disposed = false;
     const baseClock = systemClock(() => undefined);
     const trackedClock: TalkClock = {
       now: () => baseClock.now(),
@@ -2271,7 +2271,7 @@ describe("timer cleanup", () => {
         activeTimers.add(id);
         const cancel = baseClock.schedule(delayMs, () => {
           activeTimers.delete(id);
-          if (detached) firedAfterDetach += 1;
+          if (disposed) firedAfterDispose += 1;
           callback();
         });
         return () => {
@@ -2295,16 +2295,57 @@ describe("timer cleanup", () => {
     await flushMicrotasks();
     const hold = delivery.beforeTransition({ kind: "tree" });
     await flushMicrotasks();
+    expect(delivery.gateOpen).toBe(false);
     expect(activeTimers.size).toBeGreaterThan(0);
-    detached = true;
-    delivery.detach();
+    disposed = true;
+    delivery.dispose();
     expect(await first).toMatchObject({ outcome: "submitted" });
     expect(await aside).toMatchObject({ outcome: "submitted" });
     await hold;
-    delivery.detach();
+    expect(delivery.gateOpen).toBe(true);
     expect(activeTimers.size).toBe(0);
     await vi.advanceTimersByTimeAsync(HOLD_MS + WATCH_LIMIT_MS);
-    expect(firedAfterDetach).toBe(0);
+    expect(firedAfterDispose).toBe(0);
+  });
+
+  it("preserves an active transition hold across detach alone until afterTransition or dispose", async () => {
+    const activeTimers = new Set<number>();
+    let nextTimerId = 1;
+    const baseClock = systemClock(() => undefined);
+    const trackedClock: TalkClock = {
+      now: () => baseClock.now(),
+      elapsed: () => baseClock.elapsed(),
+      schedule: (delayMs, callback) => {
+        const id = nextTimerId;
+        nextTimerId += 1;
+        activeTimers.add(id);
+        const cancel = baseClock.schedule(delayMs, () => {
+          activeTimers.delete(id);
+          callback();
+        });
+        return () => {
+          activeTimers.delete(id);
+          cancel();
+        };
+      },
+    };
+    const { host } = makeFakeHost();
+    const delivery = makeDelivery({
+      host,
+      clock: trackedClock,
+      retain: async () => true,
+    });
+    delivery.attach(REG_A);
+    await delivery.beforeTransition({ kind: "tree" });
+    expect(delivery.gateOpen).toBe(false);
+    expect(activeTimers.size).toBe(1);
+    delivery.detach();
+    expect(delivery.registration).toBeUndefined();
+    expect(delivery.gateOpen).toBe(false);
+    expect(activeTimers.size).toBe(1);
+    delivery.dispose();
+    expect(delivery.gateOpen).toBe(true);
+    expect(activeTimers.size).toBe(0);
   });
 
   it("does not leave a QUEUE_RETRY_MS timer armed when the last queued message flushes", async () => {

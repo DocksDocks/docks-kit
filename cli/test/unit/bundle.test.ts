@@ -410,6 +410,75 @@ describe("atomic release bundle build and CLI args", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "restores the prior map or deletes the new map when the second rename fails",
+    () => {
+      const base = mkdtempSync(join(tmpdir(), "bundle-rename-fail-"));
+      try {
+        const existingDir = join(base, "existing");
+        const freshDir = join(base, "fresh");
+        const priorDebugId = "0123456789abcdef";
+        const priorBundle = `#!/usr/bin/env bun\nconsole.log("prior");\n//# debugId=${priorDebugId}\n`;
+        const priorMap = JSON.stringify({
+          version: 3,
+          debugId: priorDebugId,
+          sources: [],
+          mappings: "",
+        });
+        mkdirSync(existingDir, { recursive: true });
+        writeFileSync(join(existingDir, "docks-kit.js"), priorBundle);
+        writeFileSync(join(existingDir, "docks-kit.js.map"), priorMap);
+
+        const script = `
+          import { renameSync } from "node:fs";
+          import { buildReleaseBundle } from "./cli/scripts/build-bundle.ts";
+          const runWithFailingSecondRename = async (outDir) => {
+            try {
+              await buildReleaseBundle({
+                outDir,
+                rename: (from, to) => {
+                  if (to.endsWith("docks-kit.js")) throw new Error("simulated second rename failure");
+                  renameSync(from, to);
+                },
+              });
+              throw new Error("expected buildReleaseBundle to fail");
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              if (message !== "simulated second rename failure") throw error;
+            }
+          };
+          await runWithFailingSecondRename(${JSON.stringify(existingDir)});
+          await runWithFailingSecondRename(${JSON.stringify(freshDir)});
+        `;
+        const result = spawnSync(BUN_RUNTIME, ["--no-env-file", "--no-install", "-e", script], {
+          cwd: REPO_DIR,
+          encoding: "utf8",
+          timeout: SPAWN_TIMEOUT_MS,
+        });
+        expect(result.status).toBe(0);
+
+        const onDiskBundle = readFileSync(join(existingDir, "docks-kit.js"), "utf8");
+        const onDiskMap = readFileSync(join(existingDir, "docks-kit.js.map"), "utf8");
+        expect(onDiskBundle).toBe(priorBundle);
+        expect(onDiskMap).toBe(priorMap);
+        expect(bundleDebugId(onDiskBundle)).toBe(priorDebugId);
+        const parsedMap: unknown = JSON.parse(onDiskMap);
+        expect(
+          typeof parsedMap === "object" && parsedMap !== null && "debugId" in parsedMap
+            ? parsedMap.debugId
+            : undefined,
+        ).toBe(priorDebugId);
+
+        expect(existsSync(join(freshDir, "docks-kit.js"))).toBe(false);
+        expect(existsSync(join(freshDir, "docks-kit.js.map"))).toBe(false);
+        expect(readdirSync(base).sort()).toEqual(["existing", "fresh"]);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });
 
 describe("package entry", () => {

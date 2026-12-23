@@ -244,6 +244,7 @@ export interface TalkDelivery {
    * `not-live`, and its pending asks end.
    */
   readonly detach: () => void;
+  readonly dispose: () => void;
   /** Open while no before-handler runs and no hold remains (E2). */
   readonly gateOpen: boolean;
   readonly queued: ReadonlyArray<QueuedRow>;
@@ -284,6 +285,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   let cursor: EntryCursor | undefined;
   let reservationCursor: WeakCursor | undefined;
   let handlersRunning = 0;
+  let shutdownGeneration = 0;
   let registration: Target | undefined;
   let plannedFlush: PlannedFlush | undefined;
   let cancelTick: CancelTimer | undefined;
@@ -733,11 +735,16 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     cancelPlannedFlush();
     for (const watch of watches.values()) endWatch(watch, "unknown");
     for (const watch of asideWatches.values()) endWatch(watch, "unknown");
-    for (const cancel of holds.values()) cancel();
-    holds.clear();
     cancelTick?.();
     cancelTick = undefined;
     cursor = undefined;
+  };
+
+  const dispose = (): void => {
+    shutdownGeneration += 1;
+    detach();
+    for (const cancel of holds.values()) cancel();
+    holds.clear();
   };
 
   return {
@@ -749,6 +756,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       registration = target;
     },
     detach,
+    dispose,
     get gateOpen() {
       return gateOpen();
     },
@@ -767,12 +775,13 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     pending,
     beforeTransition: async (event) => {
       readReservations();
+      const generation = shutdownGeneration;
       handlersRunning += 1;
       try {
         await sendsSettled(event);
       } finally {
         handlersRunning -= 1;
-        addHold(event);
+        if (generation === shutdownGeneration) addHold(event);
       }
     },
     afterTransition: (event) => {

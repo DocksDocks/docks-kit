@@ -303,9 +303,10 @@ const groupMembers = Effect.fnUntraced(function* (
     return members;
   }
   const { folder } = selector;
+  const isWindowsPath = /^[A-Za-z]:[\\/]|^\\\\/u.test(folder);
   const path =
     folder.length > 1 &&
-    (folder.endsWith("/") || folder.endsWith("\\")) &&
+    (folder.endsWith("/") || (isWindowsPath && folder.endsWith("\\"))) &&
     !/^[A-Za-z]:[\\/]$/u.test(folder)
       ? folder.slice(0, -1)
       : folder;

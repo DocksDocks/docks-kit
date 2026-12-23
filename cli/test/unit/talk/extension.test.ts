@@ -4216,6 +4216,113 @@ describe.skipIf(process.platform === "win32")("real transport facade (in-process
       await runtime.dispose();
     }
   });
+
+  it("keeps a pending session_before_tree hold across a resume switch to a new session id until session_tree arrives", async () => {
+    const folder = join(base, "reg-tree-hold");
+    const entryCount = (): number =>
+      readdirSync(folder).filter((name) => !name.endsWith(".sock")).length;
+    const repairTicks: Array<() => void> = [];
+    const bind = realFactory(folder);
+    const target = await realSession(bind, "s-tree-old", (fake) => {
+      const originalSetInterval = fake.ctx["setInterval"];
+      if (typeof originalSetInterval !== "function") throw new Error("missing setInterval");
+      fake.ctx["setInterval"] = (callback: () => void, delayMs: number) => {
+        repairTicks.push(callback);
+        return originalSetInterval(callback, delayMs);
+      };
+    });
+    const sender = await realSession(bind, "s-tree-sender");
+    try {
+      expect((await target.tool({ action: "status" })).text).toContain("Registration: instance ");
+      expect(entryCount()).toBe(2);
+      await target.emit("session_before_tree");
+      const previous = target.state.file;
+      await target.emit("session_before_switch", { reason: "resume" });
+      target.reset("s-tree-new");
+      await target.emit("session_switch", { reason: "resume", previousSessionFile: previous });
+      await waitFor(() => entryCount() === 1, "withdrawal of s-tree-old");
+      for (const tick of repairTicks) tick();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(entryCount()).toBe(1);
+      expect((await target.tool({ action: "status" })).text).not.toContain(
+        "Registration: instance ",
+      );
+      const tooEarly = await sender.tool({
+        action: "send",
+        to: "s-tree-new",
+        message: "before-tree",
+      });
+      expect(tooEarly.ok).toBe(false);
+      expect(target.sent).toEqual([]);
+
+      await target.emit("session_tree");
+      for (const tick of repairTicks) tick();
+      await waitFor(() => entryCount() === 2, "registration after session_tree");
+      const afterTree = await sender.tool({
+        action: "send",
+        to: "s-tree-new",
+        message: "after-tree",
+      });
+      expect(afterTree.ok).toBe(true);
+      expect(target.talkTexts().join("\n")).toContain("after-tree");
+    } finally {
+      await target.emit("session_shutdown");
+      await sender.emit("session_shutdown");
+    }
+  });
+
+  it("keeps a pending session_before_switch hold across suspension on a repair tick until session_switch arrives", async () => {
+    const folder = join(base, "reg-switch-suspend");
+    const entryCount = (): number =>
+      readdirSync(folder).filter((name) => !name.endsWith(".sock")).length;
+    const repairTicks: Array<() => void> = [];
+    const bind = realFactory(folder);
+    const target = await realSession(bind, "s-susp-hold", (fake) => {
+      const originalSetInterval = fake.ctx["setInterval"];
+      if (typeof originalSetInterval !== "function") throw new Error("missing setInterval");
+      fake.ctx["setInterval"] = (callback: () => void, delayMs: number) => {
+        repairTicks.push(callback);
+        return originalSetInterval(callback, delayMs);
+      };
+    });
+    const sender = await realSession(bind, "s-susp-sender");
+    try {
+      expect((await target.tool({ action: "status" })).text).toContain("Registration: instance ");
+      expect(entryCount()).toBe(2);
+      const previous = target.state.file;
+      await target.emit("session_before_switch", { reason: "resume" });
+      target.suspended = true;
+      for (const tick of repairTicks) tick();
+      await waitFor(() => entryCount() === 1, "withdrawal during suspension");
+      target.suspended = false;
+      for (const tick of repairTicks) tick();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(entryCount()).toBe(1);
+      expect((await target.tool({ action: "status" })).text).not.toContain(
+        "Registration: instance ",
+      );
+      const duringSwitch = await sender.tool({
+        action: "send",
+        to: "s-susp-hold",
+        message: "during-switch",
+      });
+      expect(duringSwitch.ok).toBe(false);
+      expect(target.sent).toEqual([]);
+
+      await target.emit("session_switch", { reason: "resume", previousSessionFile: previous });
+      await waitFor(() => entryCount() === 2, "registration after session_switch");
+      const afterSwitch = await sender.tool({
+        action: "send",
+        to: "s-susp-hold",
+        message: "after-switch",
+      });
+      expect(afterSwitch.ok).toBe(true);
+      expect(target.talkTexts().join("\n")).toContain("after-switch");
+    } finally {
+      await target.emit("session_shutdown");
+      await sender.emit("session_shutdown");
+    }
+  });
 });
 
 // ── The /talk command, the shortcut, and the views (#251 G1 to G4) ──
@@ -5608,22 +5715,30 @@ describe("handover action of the talk tool (#260)", () => {
     expect(callerCalls).toBe(2);
   });
 
-  it("strips Windows trailing backslashes in folder group targets while preserving drive roots", async () => {
+  it("strips trailing backslashes only for Windows folder group targets and preserves drive roots and POSIX backslashes", async () => {
     const bind = factory();
     const sender = await start(bind, "s-win-sender", (fake) => {
       fake.cwd = "D:\\other";
     });
     const repoPeer = await start(bind, "s-win-repo", (fake) => {
       fake.name = "win-repo";
-      fake.cwd = "C:\\work\\repo";
+      fake.cwd = "C:\\work\\proj";
     });
     const rootPeer = await start(bind, "s-win-root", (fake) => {
       fake.name = "win-root";
       fake.cwd = "C:\\";
     });
+    const uncPeer = await start(bind, "s-win-unc", (fake) => {
+      fake.name = "win-unc";
+      fake.cwd = "\\\\server\\share\\sub";
+    });
+    const posixPeer = await start(bind, "s-posix-proj", (fake) => {
+      fake.name = "posix-proj";
+      fake.cwd = "/work/proj";
+    });
     const stripped = await sender.tool({
       action: "send",
-      folder: "C:\\work\\repo\\",
+      folder: "C:\\work\\proj\\",
       message: "hello repo",
     });
     expect(stripped.ok).toBe(true);
@@ -5636,6 +5751,22 @@ describe("handover action of the talk tool (#260)", () => {
     });
     expect(driveRoot.ok).toBe(true);
     expect(rootPeer.talkTexts().join("\n")).toContain("hello root");
+
+    const uncStripped = await sender.tool({
+      action: "send",
+      folder: "\\\\server\\share\\sub\\",
+      message: "hello unc",
+    });
+    expect(uncStripped.ok).toBe(true);
+    expect(uncPeer.talkTexts().join("\n")).toContain("hello unc");
+
+    const posixBackslash = await sender.tool({
+      action: "send",
+      folder: "/work/proj\\",
+      message: "should not match posix",
+    });
+    expect(posixBackslash.ok).toBe(false);
+    expect(posixPeer.sent).toEqual([]);
   });
 
   it("clears the prior session repair timer when session_start re-fires with a new context", async () => {

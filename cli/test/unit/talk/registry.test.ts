@@ -19,11 +19,11 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { connect } from "node:net";
+import { Server, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { Effect, Exit, Fiber, Layer, Option } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withUmask } from "../../lib/talk/helpers";
 import { fakeDpapi } from "../../lib/talk/wire";
 
@@ -996,18 +996,25 @@ describe.skipIf(!POSIX)("POSIX registry (real)", () => {
   });
 
   it("cleans up an interrupted bindEndpoint without leaking a socket file", async () => {
-    const exit = await Effect.runPromise(
-      Effect.gen(function* () {
-        const fiber = yield* Effect.forkChild(
-          bindEndpoint({ folder, platform: process.platform, onConnection: () => undefined }),
-        );
-        yield* Fiber.interrupt(fiber);
-        return yield* Fiber.await(fiber);
-      }),
-    );
-    expect(Exit.isFailure(exit)).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(readdirSync(folder).filter((name) => name.endsWith(".sock"))).toEqual([]);
+    const listenSpy = vi.spyOn(Server.prototype, "listen");
+    try {
+      const exit = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(
+            bindEndpoint({ folder, platform: process.platform, onConnection: () => undefined }),
+            { startImmediately: true },
+          );
+          expect(listenSpy).toHaveBeenCalledTimes(1);
+          yield* Fiber.interrupt(fiber);
+          return yield* Fiber.await(fiber);
+        }),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(readdirSync(folder).filter((name) => name.endsWith(".sock"))).toEqual([]);
+    } finally {
+      listenSpy.mockRestore();
+    }
   });
 });
 
