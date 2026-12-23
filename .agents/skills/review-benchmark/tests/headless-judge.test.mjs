@@ -5,6 +5,7 @@ import { afterEach, test } from 'vitest';
 import {
   buildJudgeView,
   judgeReadScope,
+  packJudgeShards,
   parseJudgeArgs,
   runHeadlessJudge,
   validateShardJudgment,
@@ -805,4 +806,151 @@ test('judge.mjs rejects tool-use preamble followed by empty discarded-turn and r
   );
   const judgeMetaFile = readJson(path.join(ws, 'judge-meta.json'));
   assert.equal(judgeMetaFile.costUsd, 0.04);
+});
+
+test('judgeReadScope allows public http(s) URLs and headless grep url-search results while rejecting forbidden URLs, bad schemes, direct cache reads, and symlinks', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+
+  const sessionDir = path.join(root, 'runtime', 'judge-sessions', 'shard-1');
+  const sessionFile = path.join(sessionDir, '2026-12-23T12-10-00Z_judge.jsonl');
+  const stemCacheDir = path.join(sessionDir, '2026-12-23T12-10-00Z_judge', 'url-search');
+  fs.mkdirSync(stemCacheDir, { recursive: true });
+  fs.writeFileSync(sessionFile, '{"type":"session","version":1}\n');
+  const cachedDocFile = path.join(stemCacheDir, '4z8q1m2n.md');
+  fs.writeFileSync(cachedDocFile, '# GitHub Issues docs\n');
+
+  const allowed = judgeReadScope(
+    [
+      {
+        name: 'read',
+        path: 'https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues',
+      },
+      {
+        name: 'grep',
+        path: 'https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues#overview',
+        pattern: 'issues',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.deepEqual(allowed.outside, []);
+
+  const outsideSecret = path.join(root, 'secret.txt');
+  fs.writeFileSync(outsideSecret, 'secret\n');
+  const symlinkedCacheFile = path.join(stemCacheDir, '9a8b7c6d.md');
+  fs.symlinkSync(outsideSecret, symlinkedCacheFile);
+
+  const rejected = judgeReadScope(
+    [
+      { name: 'read', path: 'https://github.com/DocksDocks/docks-kit/blob/main/README.md' },
+      {
+        name: 'grep',
+        path: 'https://github.com/DocksDocks/docks-kit/blob/main/README.md',
+        resultFiles: [cachedDocFile],
+      },
+      { name: 'read', path: 'file:///etc/passwd' },
+      { name: 'read', path: 'skill://code-reviewer' },
+      { name: 'read', path: cachedDocFile },
+      {
+        name: 'grep',
+        path: 'code-1/snapshot/src/app.mjs;https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues',
+        resultFiles: [cachedDocFile],
+      },
+      {
+        name: 'grep',
+        path: 'https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues',
+        resultFiles: [symlinkedCacheFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(rejected.outside.some((entry) => entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit')));
+  assert.ok(rejected.outside.some((entry) => entry.includes('file:///etc/passwd')));
+  assert.ok(rejected.outside.some((entry) => entry.includes('skill://code-reviewer')));
+  assert.ok(rejected.outside.some((entry) => entry === `read: ${cachedDocFile}`));
+  assert.ok(rejected.outside.some((entry) => entry === `grep result: ${cachedDocFile}`));
+  assert.ok(rejected.outside.some((entry) => entry === `grep result: ${symlinkedCacheFile}`));
+
+  const linkedSessionDir = path.join(root, 'runtime', 'judge-sessions', 'shard-linked');
+  const linkedSessionFile = path.join(linkedSessionDir, 'judge.jsonl');
+  const externalCacheDir = path.join(root, 'external-judge-cache');
+  fs.mkdirSync(path.join(linkedSessionDir, 'judge'), { recursive: true });
+  fs.mkdirSync(externalCacheDir, { recursive: true });
+  fs.writeFileSync(linkedSessionFile, '{"type":"session","version":1}\n');
+  fs.writeFileSync(path.join(externalCacheDir, '4z8q1m2n.md'), 'cached\n');
+  const linkedUrlSearchDir = path.join(linkedSessionDir, 'judge', 'url-search');
+  fs.symlinkSync(externalCacheDir, linkedUrlSearchDir);
+  const linkedResultFile = path.join(linkedUrlSearchDir, '4z8q1m2n.md');
+
+  const linkedRejected = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: 'https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues',
+        resultFiles: [linkedResultFile],
+      },
+    ],
+    viewDir,
+    { sessionFile: linkedSessionFile },
+  );
+  assert.deepEqual(linkedRejected.outside, [`grep result: ${linkedResultFile}`]);
+});
+
+test('packJudgeShards enforces both maxItems and maxFindings caps across per-case chunking and bin-packing', () => {
+  const makeBundle = (caseId, idx, weight) => ({
+    caseId,
+    finding: { finding: `F-${caseId}-${String(idx).padStart(2, '0')}` },
+    weight,
+  });
+
+  const oneCaseMany = Array.from({ length: 15 }, (_, idx) => makeBundle('case-a', idx + 1, 2));
+  const defaultShards = packJudgeShards(oneCaseMany);
+  assert.equal(defaultShards.length, 2);
+  assert.deepEqual(
+    defaultShards.map((shard) => shard.bundles.length),
+    [12, 3],
+  );
+  assert.ok(defaultShards.every((shard) => shard.weight <= 100 && shard.bundles.length <= 12));
+
+  const crossCaseFindingCap = [
+    ...Array.from({ length: 8 }, (_, idx) => makeBundle('case-a', idx + 1, 2)),
+    ...Array.from({ length: 8 }, (_, idx) => makeBundle('case-b', idx + 1, 2)),
+  ];
+  const findingCappedShards = packJudgeShards(crossCaseFindingCap);
+  assert.equal(findingCappedShards.length, 2);
+  assert.deepEqual(
+    findingCappedShards.map((shard) => shard.bundles.length),
+    [8, 8],
+  );
+
+  const crossCasePackable = [
+    ...Array.from({ length: 5 }, (_, idx) => makeBundle('case-a', idx + 1, 2)),
+    ...Array.from({ length: 5 }, (_, idx) => makeBundle('case-b', idx + 1, 2)),
+  ];
+  const packedShards = packJudgeShards(crossCasePackable);
+  assert.equal(packedShards.length, 1);
+  assert.equal(packedShards[0].bundles.length, 10);
+  assert.equal(packedShards[0].weight, 20);
+
+  const weightCapped = [
+    makeBundle('case-a', 1, 60),
+    makeBundle('case-a', 2, 50),
+    makeBundle('case-b', 1, 40),
+  ];
+  const weightShards = packJudgeShards(weightCapped, 100, 12);
+  assert.equal(weightShards.length, 2);
+  assert.ok(weightShards.every((shard) => shard.weight <= 100 && shard.bundles.length <= 12));
+
+  const oversized = [makeBundle('case-a', 1, 150), makeBundle('case-a', 2, 5)];
+  const oversizedShards = packJudgeShards(oversized, 100, 12);
+  assert.equal(oversizedShards.length, 2);
+  assert.deepEqual(
+    oversizedShards.map((shard) => shard.weight),
+    [150, 5],
+  );
 });

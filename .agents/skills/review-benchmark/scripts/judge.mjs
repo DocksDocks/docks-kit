@@ -17,6 +17,8 @@ import {
 import {
   findingsCommand,
   globParts,
+  headlessUrlCacheForSession,
+  isAllowedHeadlessUrlCacheResult,
   linkedPath,
   pairsCommand,
   parseTranscript,
@@ -36,7 +38,8 @@ const JUDGE_INSTRUCTIONS_FILE = path.join(SKILL_DIR, 'references', 'judge.md');
 
 const JUDGE_TOOLS = 'read,grep,glob';
 const ALLOWED_JUDGE_TOOLS = new Set(['read', 'grep', 'glob', 'web_search']);
-const MAX_ITEMS_PER_SHARD = 20;
+const MAX_ITEMS_PER_SHARD = 100;
+const MAX_FINDINGS_PER_SHARD = 12;
 const DEFAULT_CONCURRENCY = 2;
 const MAX_CONCURRENCY = 4;
 const DEFAULT_TIMEOUT_SECONDS = 300;
@@ -439,7 +442,14 @@ function hasDisallowedBraceBranch(text, realRoot) {
   return false;
 }
 
-function checkJudgeLocalTarget(rawTarget, name, realRoot) {
+function isInsideUrlCache(resolved, urlCache) {
+  if (!urlCache) return false;
+  const under = (item) => urlCache.roots.some((root) => item === root || item.startsWith(`${root}${path.sep}`));
+  const reached = linkedPath(resolved);
+  return reached === null || under(resolved) || under(reached);
+}
+
+function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null) {
   const trimmed = rawTarget.trim();
   const unprefixed = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
   if (unprefixed === '~' || unprefixed.startsWith('~/')) {
@@ -447,8 +457,8 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot) {
   }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(unprefixed)) {
     if (/^(?:artifact|local):\/\//i.test(unprefixed)) return null;
-    if (/^https?:\/\//i.test(unprefixed) && !webPageAllowed(unprefixed)) {
-      return `${name}: forbidden url ${rawTarget}`;
+    if (/^https?:\/\//i.test(unprefixed)) {
+      return webPageAllowed(unprefixed) ? null : `${name}: forbidden url ${rawTarget}`;
     }
     return `${name}: ${rawTarget}`;
   }
@@ -468,7 +478,7 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot) {
     }
     const checkPath = rest.length > 0 ? base : checkVal;
     const resolved = path.isAbsolute(checkPath) ? path.resolve(checkPath) : path.resolve(realRoot, checkPath);
-    if (!isInsideRoot(resolved, realRoot)) {
+    if (!isInsideRoot(resolved, realRoot) || isInsideUrlCache(resolved, urlCache)) {
       return `${name}: ${rawTarget}`;
     }
     if (isForbiddenJudgeViewPath(resolved, realRoot)) {
@@ -482,8 +492,9 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot) {
   return null;
 }
 
-export function judgeReadScope(toolCalls, judgeViewDir) {
+export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } = {}) {
   const realRoot = fs.existsSync(judgeViewDir) ? fs.realpathSync(judgeViewDir) : path.resolve(judgeViewDir);
+  const urlCache = sessionFile ? headlessUrlCacheForSession(sessionFile) : null;
   const outside = [];
   for (const call of toolCalls ?? []) {
     const name = call?.name ?? '';
@@ -518,13 +529,16 @@ export function judgeReadScope(toolCalls, judgeViewDir) {
     }
     const rawPaths = expandToolPaths(call);
     for (const rawTarget of rawPaths) {
-      const violation = checkJudgeLocalTarget(rawTarget, name, realRoot);
+      const violation = checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache);
       if (violation) outside.push(violation);
     }
     if (SEARCH_TOOLS.has(name)) {
       for (const resultFile of call.resultFiles ?? []) {
         if (/^(?:artifact|local):\/\//i.test(resultFile)) continue;
-        const violation = checkJudgeLocalTarget(resultFile, `${name} result`, realRoot);
+        if (name === GREP_TOOL && urlCache !== null && isAllowedHeadlessUrlCacheResult(resultFile, rawPaths, urlCache)) {
+          continue;
+        }
+        const violation = checkJudgeLocalTarget(resultFile, `${name} result`, realRoot, urlCache);
         if (violation) outside.push(violation);
       }
     }
@@ -595,7 +609,11 @@ function buildFindingBundles(pairsDoc, viewDir, { model, effort, instructionsHas
   return bundles;
 }
 
-export function packJudgeShards(bundles, maxItems = MAX_ITEMS_PER_SHARD) {
+export function packJudgeShards(
+  bundles,
+  maxItems = MAX_ITEMS_PER_SHARD,
+  maxFindings = MAX_FINDINGS_PER_SHARD,
+) {
   const byCase = new Map();
   for (const bundle of bundles) {
     if (!byCase.has(bundle.caseId)) byCase.set(bundle.caseId, []);
@@ -610,7 +628,10 @@ export function packJudgeShards(bundles, maxItems = MAX_ITEMS_PER_SHARD) {
     let current = [];
     let currentWeight = 0;
     for (const item of items) {
-      if (current.length > 0 && currentWeight + item.weight > maxItems) {
+      if (
+        current.length > 0 &&
+        (currentWeight + item.weight > maxItems || current.length + 1 > maxFindings)
+      ) {
         chunks.push({ caseId, items: current, weight: currentWeight });
         current = [];
         currentWeight = 0;
@@ -623,7 +644,9 @@ export function packJudgeShards(bundles, maxItems = MAX_ITEMS_PER_SHARD) {
   chunks.sort((left, right) => right.weight - left.weight || left.caseId.localeCompare(right.caseId));
   const bins = [];
   for (const chunk of chunks) {
-    const fit = bins.find((bin) => bin.weight + chunk.weight <= maxItems);
+    const fit = bins.find(
+      (bin) => bin.weight + chunk.weight <= maxItems && bin.bundles.length + chunk.items.length <= maxFindings,
+    );
     if (fit) {
       fit.bundles.push(...chunk.items);
       fit.weight += chunk.weight;
@@ -1112,7 +1135,7 @@ export async function runHeadlessJudge(options, deps = {}) {
       uncached.push(bundle);
     }
 
-    const shards = packJudgeShards(uncached, MAX_ITEMS_PER_SHARD);
+    const shards = packJudgeShards(uncached, MAX_ITEMS_PER_SHARD, MAX_FINDINGS_PER_SHARD);
     let totalTokens = 0;
     let totalSeconds = 0;
     let totalCostUsd = 0;
@@ -1200,7 +1223,7 @@ export async function runHeadlessJudge(options, deps = {}) {
             allServedEfforts.add(servedEffort);
           }
 
-          const scope = judgeReadScope(execution.toolCalls, viewDir);
+          const scope = judgeReadScope(execution.toolCalls, viewDir, { sessionFile: execution.sessionFile });
           if (scope.outside.length > 0) {
             fail(`judge shard ${shard.index} violated read scope: ${scope.outside.join('; ')}`);
           }
