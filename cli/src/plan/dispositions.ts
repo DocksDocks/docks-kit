@@ -12,7 +12,7 @@ import {
 } from "./args";
 import { argumentBytes } from "./bytes";
 import { checkCheckout } from "./checkoutProof";
-import { DISPOSITIONS_REFUSED, escapeControls, gitBlobId, refusal as makeRefusal } from "./core";
+import { DISPOSITIONS_REFUSED, dispositionsRefusal, escapeControls, gitBlobId } from "./core";
 import {
   checkCodeRecord,
   checkPlanRecord,
@@ -44,8 +44,6 @@ export {
   type PassExport,
 } from "./dispositionRecords";
 export { goalClosures, strictPlan } from "./strictPlan";
-
-const refusal = (reason: string) => makeRefusal(reason, DISPOSITIONS_REFUSED);
 
 const USAGE =
   "dispositions requires an issue, --export, --head, --export-blob, --round, and --list or --results";
@@ -105,12 +103,12 @@ export const readBoundedPlanFile = Effect.fn("plan.dispositions.readBoundedPlanF
     .readBounded(Buffer.from(bytes, "latin1"), limit)
     .pipe(
       Effect.catchTag("FileError", (error) =>
-        Effect.fail(refusal(`cannot read ${file}: ${error.message}`)),
+        Effect.fail(dispositionsRefusal(`cannot read ${file}: ${error.message}`)),
       ),
     );
-  if (read.kind === "not-file") return yield* refusal(`${file} is not a regular file`);
+  if (read.kind === "not-file") return yield* dispositionsRefusal(`${file} is not a regular file`);
   if (read.kind === "too-large")
-    return yield* refusal(
+    return yield* dispositionsRefusal(
       read.size === undefined
         ? `${file} holds more than the ${limit} bytes that the gate reads`
         : `${file} holds ${read.size} bytes, more than the ${limit} that the gate reads`,
@@ -164,7 +162,8 @@ export const reviewedExport = Effect.fn("plan.dispositions.reviewedExport")(func
 ) {
   const exportBytes = yield* readBoundedPlanFile(file, bytes, EXPORT_LIMIT);
   const exportBlob = gitBlobId(exportBytes, blob.length === 40 ? "sha1" : "sha256");
-  if (exportBlob !== blob) return yield* refusal(`${file} has blob ${exportBlob}, not ${blob}`);
+  if (exportBlob !== blob)
+    return yield* dispositionsRefusal(`${file} has blob ${exportBlob}, not ${blob}`);
   return exportBytes.toString("utf8");
 });
 
@@ -178,7 +177,7 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
 ) {
   const override = GIT_OVERRIDES.find((name) => process.env[name] !== undefined);
   if (override !== undefined)
-    return yield* refusal(
+    return yield* dispositionsRefusal(
       `the environment sets ${override}; run the gate without it, in the reviewed checkout`,
     );
 
@@ -188,16 +187,16 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
   const exported = yield* attempt(() => strictPlan(exportedText, "the reviewed export"));
 
   const number = yield* attempt(() => parseIssueNumber(gate.issue)).pipe(
-    Effect.mapError((error) => refusal(error.message)),
+    Effect.mapError((error) => dispositionsRefusal(error.message)),
   );
   const { issue } = yield* readSnapshot(number, { comments: true, parent: true }).pipe(
     Effect.catchTags({
-      GhError: (error) => Effect.fail(refusal(error.message)),
-      GraphqlError: (error) => Effect.fail(refusal(error.message)),
+      GhError: (error) => Effect.fail(dispositionsRefusal(error.message)),
+      GraphqlError: (error) => Effect.fail(dispositionsRefusal(error.message)),
     }),
   );
   if (!contractVersion(issue.body))
-    return yield* refusal(`unreadable plan contract: #${issue.number}`);
+    return yield* dispositionsRefusal(`unreadable plan contract: #${issue.number}`);
   const { nameWithOwner } = yield* currentRepository();
   const live = yield* attempt(() => strictPlan(issue.body, `plan #${issue.number}`));
 
@@ -209,7 +208,7 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
   if (launcher === CHECKOUT_LAUNCHER) {
     sharedTop = yield* checkoutRoot();
     if (!(yield* isKitCheckout(sharedTop)))
-      return yield* refusal(
+      return yield* dispositionsRefusal(
         `the gate row calls ${CHECKOUT_LAUNCHER}, which only the checkout of docks-kit holds; call the installed docks-kit`,
       );
   }
@@ -223,7 +222,7 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
   if (changes.includes("Research") && keepsFindingLists(exported, live))
     changes = changes.filter((name) => name !== "Research");
   if (changes.length > 0)
-    return yield* refusal(
+    return yield* dispositionsRefusal(
       `the plan changed after its reviewed export in ${changes.join(", ")}; review those edits first`,
     );
 
@@ -280,7 +279,7 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
   const gate = gateArguments(issue, flags);
 
   const recovered = yield* argumentBytes(args);
-  if (!recovered.ok) return yield* refusal(recovered.cause);
+  if (!recovered.ok) return yield* dispositionsRefusal(recovered.cause);
   const paths = gateArguments(recovered.value[0], valuesAt(flags, recovered.value.slice(1)));
   const { values, header, closures, rows, results } = yield* replayDispositions(gate, paths);
   yield* printLine(`dispositions: ${values}`);

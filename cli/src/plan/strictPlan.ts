@@ -13,7 +13,7 @@ import {
 } from "./records";
 import { attempt, PlanRefusal } from "./types";
 
-const ROW = "[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?";
+export const ROW = "[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?";
 const PLAIN_ID = new RegExp(`^${ROW}$`);
 
 const gateCommand = (number: number, launcher: string): string =>
@@ -22,7 +22,7 @@ export const CHECKOUT_LAUNCHER = "./docks-kit";
 const GATE_LAUNCHERS = ["docks-kit", CHECKOUT_LAUNCHER];
 
 const HELPER_NAME = /docks-kit\s+plan\s+dispositions/;
-const CONTAINER_RUN = /^(?:[ \t]|>|(?:[-*+]|[0-9]{1,9}[.)])(?=[ \t]|$))*/;
+export const CONTAINER_RUN = /^(?:[ \t]|>|(?:[-*+]|[0-9]{1,9}[.)])(?=[ \t]|$))*/;
 const FENCE_RUN = /`{3,}|~{3,}/;
 
 function goalText(goal: string, label: string): string {

@@ -40,8 +40,11 @@ export function escapeControls(text: string): string {
 export const refusal = (reason: string, prefix: string): PlanRefusal =>
   new PlanRefusal({ message: `${prefix}${escapeControls(reason)}` });
 
+export const dispositionsRefusal = (reason: string): PlanRefusal =>
+  refusal(reason, DISPOSITIONS_REFUSED);
+
 export const refused = (reason: string): never => {
-  throw refusal(reason, DISPOSITIONS_REFUSED);
+  throw dispositionsRefusal(reason);
 };
 
 export const spanContent = (content: string): string =>

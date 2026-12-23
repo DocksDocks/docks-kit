@@ -5,17 +5,15 @@ import { Effect, Exit } from "effect";
 
 import {
   DISPOSITIONS_REFUSED,
+  dispositionsRefusal,
   escapeControls,
   gitBlobId,
-  refusal,
   refused,
   type GitObjectFormat,
 } from "./core";
 import { errorText, GIT_ENV, gitResult, runGit } from "./git";
 import { PlanFiles } from "./services";
 import { attempt, PlanRefusal } from "./types";
-
-const dispositionsRefusal = (reason: string): PlanRefusal => refusal(reason, DISPOSITIONS_REFUSED);
 
 const pathList = (paths: ReadonlyArray<string>): string =>
   `${paths[0]}${paths.length > 1 ? ` and ${paths.length - 1} more` : ""}`;

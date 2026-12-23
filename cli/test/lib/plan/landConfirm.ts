@@ -2,15 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
+import { MERGED_EVENT_QUERY } from "../../../src/plan/landing";
 import type { StubState } from "../../fixtures/gh-stub/state.ts";
 import { GH_STUB_DIR, shellQuote } from "./harness";
 
-// The four GitHub reads of `docks-kit plan land-confirm` (runs.md, Merge without the question, the checks after a
+// The three GitHub reads of `docks-kit plan land-confirm` (runs.md, Merge without the question, the checks after a
 // merge) and the replies of a landing that holds, for the cases that run land-confirm against the fake gh.
-
-/** The contract's MergedEvent query of check 2. */
-const MERGED_EVENT_QUERY =
-  "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { timelineItems(itemTypes: MERGED_EVENT, first: 1) { nodes { ... on MergedEvent { mergeRefName commit { oid } } } } } } }";
 
 /** A landing that a case confirms: the repository and default branch of its record, and its pull request and commits. */
 export interface ConfirmedLanding {
@@ -24,17 +21,10 @@ export interface ConfirmedLanding {
   readonly head: string;
 }
 
-/** The four reads of land-confirm, in order: they pin the host, the repository, and the default branch of the record. */
+/** The three reads of land-confirm, in order: they pin the host, the repository, and the default branch of the record. */
 export function landConfirmReads(landing: ConfirmedLanding): Array<Array<string>> {
   const nwo = `${landing.owner}/${landing.name}`;
   return [
-    [
-      "pr",
-      "view",
-      `https://${landing.host}/${nwo}/pull/${landing.pr}`,
-      "--json",
-      "state,mergeCommit",
-    ],
     [
       "api",
       "graphql",
@@ -59,10 +49,15 @@ export function landConfirmReads(landing: ConfirmedLanding): Array<Array<string>
   ];
 }
 
-/** The replies of the four reads; a case changes one. */
+/** The replies of the three reads; a case changes one. */
 export interface LandConfirmReplies {
-  merged: unknown;
-  mergedEvent: unknown;
+  pullRequest: {
+    state: string;
+    mergeCommit: { readonly oid: string } | null;
+    timelineItems: {
+      nodes: Array<{ readonly mergeRefName: string; readonly commit: { readonly oid: string } }>;
+    };
+  };
   compare: unknown;
   commit: unknown;
 }
@@ -70,16 +65,11 @@ export interface LandConfirmReplies {
 /** The replies of a landing that holds: merged by its own merge commit into the default branch, base then head. */
 export function landedReplies(landing: ConfirmedLanding): LandConfirmReplies {
   return {
-    merged: { state: "MERGED", mergeCommit: { oid: landing.merge } },
-    mergedEvent: {
-      data: {
-        repository: {
-          pullRequest: {
-            timelineItems: {
-              nodes: [{ mergeRefName: landing.defaultBranch, commit: { oid: landing.merge } }],
-            },
-          },
-        },
+    pullRequest: {
+      state: "MERGED",
+      mergeCommit: { oid: landing.merge },
+      timelineItems: {
+        nodes: [{ mergeRefName: landing.defaultBranch, commit: { oid: landing.merge } }],
       },
     },
     compare: { status: "identical", ahead_by: 0, behind_by: 0, total_commits: 0 },
@@ -87,12 +77,16 @@ export function landedReplies(landing: ConfirmedLanding): LandConfirmReplies {
   };
 }
 
-/** The recorded responses of the fake gh that answer the four reads with `replies`, once each. */
+/** The recorded responses of the fake gh that answer the three reads with `replies`, once each. */
 export function recordedReads(
   landing: ConfirmedLanding,
   replies: LandConfirmReplies,
 ): NonNullable<StubState["recorded"]> {
-  const ordered = [replies.merged, replies.mergedEvent, replies.compare, replies.commit];
+  const ordered = [
+    { data: { repository: { pullRequest: replies.pullRequest } } },
+    replies.compare,
+    replies.commit,
+  ];
   return landConfirmReads(landing).map((args, index) => ({
     args,
     stdout: `${JSON.stringify(ordered[index])}\n`,
