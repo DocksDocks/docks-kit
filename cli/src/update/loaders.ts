@@ -1,41 +1,41 @@
-let execModulePromise: Promise<typeof import("../engine-native/exec")> | undefined;
+let execModulePromise: Promise<typeof import("../runtime/exec")> | undefined;
 export const loadExecModule = () => {
-  execModulePromise ??= import("../engine-native/exec");
+  execModulePromise ??= import("../runtime/exec");
   return execModulePromise;
 };
 
-let whichModulePromise: Promise<typeof import("../engine-native/which")> | undefined;
+let whichModulePromise: Promise<typeof import("../runtime/which")> | undefined;
 export const loadWhichModule = () => {
-  whichModulePromise ??= import("../engine-native/which");
+  whichModulePromise ??= import("../runtime/which");
   return whichModulePromise;
 };
 
-let osModulePromise: Promise<typeof import("../engine-native/os")> | undefined;
+let osModulePromise: Promise<typeof import("../runtime/os")> | undefined;
 export const loadOsModule = () => {
-  osModulePromise ??= import("../engine-native/os");
+  osModulePromise ??= import("../runtime/os");
   return osModulePromise;
 };
 
-let depsModulePromise: Promise<typeof import("../engine-native/deps")> | undefined;
+let depsModulePromise: Promise<typeof import("../toolchain/deps")> | undefined;
 export const loadDepsModule = () => {
-  depsModulePromise ??= import("../engine-native/deps");
+  depsModulePromise ??= import("../toolchain/deps");
   return depsModulePromise;
 };
 
 type PostUpdateModules = readonly [
-  typeof import("../engine-native/home"),
-  typeof import("../engine-native/ompFullSync"),
-  typeof import("../engine-native/ompPaths"),
-  typeof import("../engine-native/ompKitPlugin"),
+  typeof import("../runtime/home"),
+  typeof import("../omp/ompFullSync"),
+  typeof import("../omp/ompPaths"),
+  typeof import("../omp/ompKitPlugin"),
 ];
 
 let postUpdateModulesPromise: Promise<PostUpdateModules> | undefined;
 export const loadPostUpdateModules = (): Promise<PostUpdateModules> => {
   postUpdateModulesPromise ??= Promise.all([
-    import("../engine-native/home"),
-    import("../engine-native/ompFullSync"),
-    import("../engine-native/ompPaths"),
-    import("../engine-native/ompKitPlugin"),
+    import("../runtime/home"),
+    import("../omp/ompFullSync"),
+    import("../omp/ompPaths"),
+    import("../omp/ompKitPlugin"),
   ]);
   return postUpdateModulesPromise;
 };

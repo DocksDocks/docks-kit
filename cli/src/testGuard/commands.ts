@@ -2,7 +2,7 @@ import { resolve, win32 } from "node:path";
 
 import { Effect, Schema } from "effect";
 
-import { printable } from "../engine-native/errorText";
+import { printable } from "../runtime/errorText";
 import { TestFiles, type TestEntryType } from "./files";
 import { isScriptPath, isTestFileName, scanTestSource } from "./scan";
 

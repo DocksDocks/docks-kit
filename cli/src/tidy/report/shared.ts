@@ -2,9 +2,9 @@ import { join } from "node:path";
 
 import { Effect, FileSystem, Option, Schema } from "effect";
 
-import { runBounded } from "../../engine-native/boundedPool";
-import { errnoCode } from "../../engine-native/errorText";
-import { nodeError } from "../../engine-native/fileText";
+import { runBounded } from "../../runtime/boundedPool";
+import { errnoCode } from "../../runtime/errorText";
+import { nodeError } from "../../runtime/fileText";
 import { lstatOrUndefined, sortedEntries } from "../fs";
 import { DAY_MS, firstLine, HOUR_MS, type TidyFailure, type TidyHost } from "../types";
 

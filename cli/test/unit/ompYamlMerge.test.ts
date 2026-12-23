@@ -4,7 +4,7 @@ import { Predicate, Result } from "effect";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-import { mergeOmpConfig, mergeOmpModels, prepareConfig } from "../../src/engine-native/ompYaml";
+import { mergeOmpConfig, mergeOmpModels, prepareConfig } from "../../src/omp/ompYaml";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
 const RELEASE_HOME = join(

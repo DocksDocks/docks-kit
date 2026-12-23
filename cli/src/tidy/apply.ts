@@ -1,12 +1,12 @@
 import { Console, Effect, FileSystem, Result } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
-import { kitCacheDir } from "../engine-native/cachePaths";
-import { errnoCode, errorMessage } from "../engine-native/errorText";
-import type { ProcessStopFailed } from "../engine-native/exec";
-import { ensureDirectory, nodeError } from "../engine-native/fileText";
-import { removeTemporaryPath } from "../engine-native/scratch";
-import { mutationRegion } from "../engine-native/signalGuard";
+import { kitCacheDir } from "../runtime/cachePaths";
+import { errnoCode, errorMessage } from "../runtime/errorText";
+import type { ProcessStopFailed } from "../runtime/exec";
+import { ensureDirectory, nodeError } from "../runtime/fileText";
+import { removeTemporaryPath } from "../scratch/scratch";
+import { mutationRegion } from "../runtime/signalGuard";
 import { localDocker, notLocalMessage, removeProjectNetworks } from "./docker";
 import { agentRoots, entryActivity, tidyLogPath } from "./fs";
 import {

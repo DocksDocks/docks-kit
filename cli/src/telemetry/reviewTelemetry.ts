@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 
 import { KIT_VERSION } from "../kitVersion";
-import { errorMessage } from "./errorText";
+import { errorMessage } from "../runtime/errorText";
 import { inTransaction, probeKitDb, sqlite, withKitDb } from "./kitDb";
 
 const TELEMETRY_SCHEMA = 2;

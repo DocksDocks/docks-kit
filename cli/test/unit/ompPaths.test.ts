@@ -5,7 +5,7 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { ompPaths, type OmpPaths } from "../../src/engine-native/ompPaths";
+import { ompPaths, type OmpPaths } from "../../src/omp/ompPaths";
 
 let sandbox = "";
 let home = "";

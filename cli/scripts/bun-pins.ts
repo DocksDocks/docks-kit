@@ -1,9 +1,9 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { type HostTarget, parseHostTargets } from "../src/engine-native/os/targetData";
+import { type HostTarget, parseHostTargets } from "../src/runtime/os/targetData";
 
 const TOOLCHAIN_SOURCE = "SoT/toolchain.json";
-const HOSTS_SOURCE = "cli/src/engine-native/os/targets.json";
+const HOSTS_SOURCE = "cli/src/runtime/os/targets.json";
 
 interface BunVersions {
   readonly verified: string;

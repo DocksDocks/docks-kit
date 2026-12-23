@@ -33,11 +33,11 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, Exit, Fiber } from "effect";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
-import { releaseKitLock, scopedKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
+import { releaseKitLock, scopedKitLock, tryAcquireKitLock } from "../../src/runtime/kitLock";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
-const LOCK_MODULE = resolve(import.meta.dirname, "../../src/engine-native/kitLock.ts");
+const LOCK_MODULE = resolve(import.meta.dirname, "../../src/runtime/kitLock.ts");
 const EFFECT_MODULE = import.meta.resolve("effect");
 const BUN_SERVICES_MODULE = import.meta.resolve("@effect/platform-bun");
 const RACERS = 8;

@@ -76,9 +76,9 @@
     },
     {
       "files": [
-        "cli/src/engine-native/kitDb.ts",
-        "cli/src/engine-native/kitLock.ts",
-        "cli/src/engine-native/telemetrySnapshot.ts"
+        "cli/src/telemetry/kitDb.ts",
+        "cli/src/telemetry/telemetrySnapshot.ts",
+        "cli/src/runtime/kitLock.ts"
       ],
       "rules": {
         "no-restricted-imports": [
@@ -99,7 +99,7 @@
     },
     {
       "files": [
-        "cli/src/engine-native/exec.ts",
+        "cli/src/runtime/exec.ts",
         "cli/src/agentDocs/services.ts",
         "cli/src/plan/services.ts"
       ],
@@ -121,10 +121,17 @@
     },
     {
       "files": [
-        "cli/src/engine-native/**/*.ts"
+        "cli/src/runtime/**/*.ts",
+        "cli/src/toolchain/**/*.ts",
+        "cli/src/omp/**/*.ts",
+        "cli/src/engine/**/*.ts",
+        "cli/src/scratch/**/*.ts",
+        "cli/src/telemetry/**/*.ts",
+        "cli/src/tidy/**/*.ts",
+        "cli/src/update/**/*.ts"
       ],
       "excludeFiles": [
-        "cli/src/engine-native/os/index.ts"
+        "cli/src/runtime/os/index.ts"
       ],
       "rules": {
         "no-restricted-properties": [

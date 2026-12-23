@@ -2,7 +2,7 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
 
 import { engine } from "../../src/engine";
-import type { EngineOperation } from "../../src/engine-native";
+import type { EngineOperation } from "../../src/engine/index";
 import { runPublicMain } from "../../src/publicRun";
 import { EngineServicesLive } from "../../src/services";
 

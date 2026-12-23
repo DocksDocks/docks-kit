@@ -18,7 +18,7 @@ import { spawn } from "node:child_process";
 import { readFile as readFileAsync } from "node:fs/promises";
 import { sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { isObject, parseJson } from "../../../../cli/src/engine-native/jq.ts";
+import { isObject, parseJson } from "../../../../cli/src/runtime/jq.ts";
 
 /** The variable that carries the run marker of the qualifier. */
 export const RUN_MARKER = "DOCKS_KIT_QUALIFY_RUN";

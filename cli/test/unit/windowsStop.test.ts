@@ -20,9 +20,9 @@ import { TestClock } from "effect/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { updateNudge } from "../../src/commands/sync";
-import { VERSION_PROBE_LIMIT_MS } from "../../src/engine-native/deps";
-import { HostProcess, type ProcessOptions } from "../../src/engine-native/exec";
-import { makeLogger } from "../../src/engine-native/logger";
+import { VERSION_PROBE_LIMIT_MS } from "../../src/toolchain/deps";
+import { HostProcess, type ProcessOptions } from "../../src/runtime/exec";
+import { makeLogger } from "../../src/runtime/logger";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import {
   childEnv,

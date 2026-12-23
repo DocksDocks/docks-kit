@@ -28,24 +28,24 @@ vi.mock("../../src/payload", () => ({
 }));
 import { BunServices } from "@effect/platform-bun";
 import { Effect, FileSystem, Layer, Result } from "effect";
-import { EngineContext } from "../../src/engine-native/engineCtx";
+import { EngineContext } from "../../src/engine/engineCtx";
 import {
   OMP_RETIRED_VALUES,
   RETIREMENT_MINORS,
   pruneOmpConfig,
   type OmpRetiredValue,
-} from "../../src/engine-native/ompRemovals";
-import { ompSync, ompWriteFolders } from "../../src/engine-native/ompSync";
-import { prepareConfig } from "../../src/engine-native/ompYaml";
-import { deployYaml, prepareOmpConfig } from "../../src/engine-native/ompFileDeploy";
-import { DEPENDENCIES } from "../../src/engine-native/deps";
-import { HostProcess } from "../../src/engine-native/exec";
-import { p } from "../../src/engine-native/pathJoin";
-import type { Ctx } from "../../src/engine-native";
-import { makeLogger } from "../../src/engine-native/logger";
-import { makePlatform, type EngineServices } from "../../src/engine-native/services";
+} from "../../src/omp/ompRemovals";
+import { ompSync, ompWriteFolders } from "../../src/omp/ompSync";
+import { prepareConfig } from "../../src/omp/ompYaml";
+import { deployYaml, prepareOmpConfig } from "../../src/omp/ompFileDeploy";
+import { DEPENDENCIES } from "../../src/toolchain/deps";
+import { HostProcess } from "../../src/runtime/exec";
+import { p } from "../../src/runtime/pathJoin";
+import type { Ctx } from "../../src/engine/index";
+import { makeLogger } from "../../src/runtime/logger";
+import { makePlatform, type EngineServices } from "../../src/engine/services";
 import { kitHome } from "../../src/kitHome";
-import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
+import { OMP_PATH_ENV_KEYS } from "../../src/omp/ompPaths";
 import { KIT_VERSION } from "../../src/kitVersion";
 
 const roots: Array<string> = [];
@@ -765,7 +765,7 @@ describe("retirement end rule", () => {
   it(`keeps each retirement for ${RETIREMENT_MINORS} minor releases after its own release`, () => {
     expect(
       endedRetirements(OMP_RETIRED_VALUES, KIT_VERSION),
-      `delete this entry from OMP_RETIRED_VALUES in cli/src/engine-native/ompRemovals.ts, and its key from cli/test/fixtures/omp-config-shipped-keys.json unless SoT/.omp/config.yml ships it: docks-kit ${KIT_VERSION} is more than ${RETIREMENT_MINORS} minor releases past its release`,
+      `delete this entry from OMP_RETIRED_VALUES in cli/src/omp/ompRemovals.ts, and its key from cli/test/fixtures/omp-config-shipped-keys.json unless SoT/.omp/config.yml ships it: docks-kit ${KIT_VERSION} is more than ${RETIREMENT_MINORS} minor releases past its release`,
     ).toEqual([]);
   });
 });

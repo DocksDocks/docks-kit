@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { describe, expect, it } from "vitest";
 
-import { engineHome } from "../../src/engine-native/home";
+import { engineHome } from "../../src/runtime/home";
 
 describe("engineHome", () => {
   it("resolves the engine home from HOME with a homedir fallback", () => {

@@ -4,23 +4,19 @@ import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, FileSystem, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type * as EngineNativeModule from "../../src/engine-native";
+import type * as EngineNativeModule from "../../src/engine/index";
 
 const mocks = vi.hoisted(() => ({ runEngineNative: vi.fn() }));
 
-vi.mock("../../src/engine-native", () => ({ runEngineNative: mocks.runEngineNative }));
+vi.mock("../../src/engine/index", () => ({ runEngineNative: mocks.runEngineNative }));
 
 import { engine } from "../../src/engine";
-import { HostProcess } from "../../src/engine-native/exec";
-import { failureText } from "../../src/engine-native/errorText";
-import { LoggerWriteFailed } from "../../src/engine-native/logger";
-import {
-  makeDependencyManager,
-  makeEngineServices,
-  makePlatform,
-} from "../../src/engine-native/services";
+import { HostProcess } from "../../src/runtime/exec";
+import { failureText } from "../../src/runtime/errorText";
+import { LoggerWriteFailed } from "../../src/runtime/logger";
+import { makeDependencyManager, makeEngineServices, makePlatform } from "../../src/engine/services";
 import { engineServicesLayer, EngineServicesLive } from "../../src/services";
-import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
+import { OMP_PATH_ENV_KEYS } from "../../src/omp/ompPaths";
 
 beforeEach(() => {
   mocks.runEngineNative.mockReset();
@@ -187,7 +183,7 @@ describe("EngineNative Effect seam", () => {
   });
 
   it("prints the verbose-only output of a dry run only with the verbose flag", async () => {
-    const actual = await vi.importActual<typeof EngineNativeModule>("../../src/engine-native");
+    const actual = await vi.importActual<typeof EngineNativeModule>("../../src/engine/index");
     mocks.runEngineNative.mockImplementation(actual.runEngineNative);
     const home = mkdtempSync(join(tmpdir(), "engine-public-"));
     vi.stubEnv("HOME", home);

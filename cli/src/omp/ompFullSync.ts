@@ -1,8 +1,8 @@
 import { Effect, Schema } from "effect";
 
-import { replaceFile } from "./atomicWrite";
-import { p } from "./pathJoin";
-import { readTextKeepingBom } from "./fileText";
+import { replaceFile } from "../runtime/atomicWrite";
+import { p } from "../runtime/pathJoin";
+import { readTextKeepingBom } from "../runtime/fileText";
 import type { OmpPaths } from "./ompPaths";
 
 const Receipt = Schema.fromJsonString(

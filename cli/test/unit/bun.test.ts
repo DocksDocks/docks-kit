@@ -26,19 +26,19 @@ vi.mock("node:os", async () => {
 
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect";
 import { engineFailureDetail } from "../../src/engine";
-import { bunBootstrap } from "../../src/engine-native/bun";
-import type { Ctx } from "../../src/engine-native";
-import type { BunRuntimeState } from "../../src/engine-native/engineCtx";
-import type { ProbeExecutor } from "../../src/engine-native/deps";
-import { errnoCode } from "../../src/engine-native/errorText";
-import { HostProcess, type ProcessOptions, type ProcessResult } from "../../src/engine-native/exec";
-import { hostOs } from "../../src/engine-native/os";
+import { bunBootstrap } from "../../src/toolchain/bun";
+import type { Ctx } from "../../src/engine/index";
+import type { BunRuntimeState } from "../../src/engine/engineCtx";
+import type { ProbeExecutor } from "../../src/toolchain/deps";
+import { errnoCode } from "../../src/runtime/errorText";
+import { HostProcess, type ProcessOptions, type ProcessResult } from "../../src/runtime/exec";
+import { hostOs } from "../../src/runtime/os";
 import {
   makeDependencyManager,
   makeEngineServices,
   makePlatform,
   type EngineServices,
-} from "../../src/engine-native/services";
+} from "../../src/engine/services";
 import { runEngine } from "../lib/engineRun";
 import { verifiedVersion } from "../lib/toolchainManifest";
 

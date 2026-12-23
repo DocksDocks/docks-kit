@@ -419,7 +419,7 @@ The action needs `ctx.hasUI` as well as `ctx.ui.custom`. omp's no-op UI has
 
 The end of a flow interrupts the promise of its send. So the result follows a
 dispatch record outside that promise (`DispatchRecord` in
-`cli/talk/tool/tool.ts`), not what ended the flow. The client sets the write
+`cli/talk/tool/contracts.ts`), not what ended the flow. The client sets the write
 state from the completion of the socket write, because Bun can return from
 `socket.write` before it reports an error such as `EPIPE`. `cancelled` means
 that nothing went out, so it carries no ids.

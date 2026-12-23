@@ -10,15 +10,11 @@ import { BunServices } from "@effect/platform-bun";
 import { Clock, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, Predicate } from "effect";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
-import type { Ctx } from "../../src/engine-native";
-import { writeCache } from "../../src/engine-native/kitDb";
-import { makeEngineServices } from "../../src/engine-native/services";
-import {
-  latestUpstream,
-  outdatedReport,
-  type UpstreamInputs,
-} from "../../src/engine-native/toolchain";
-import type { FetchLike } from "../../src/engine-native/sharedTypes";
+import type { Ctx } from "../../src/engine/index";
+import { writeCache } from "../../src/telemetry/kitDb";
+import { makeEngineServices } from "../../src/engine/services";
+import { latestUpstream, outdatedReport, type UpstreamInputs } from "../../src/toolchain/toolchain";
+import type { FetchLike } from "../../src/runtime/sharedTypes";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { REPO_DIR } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";

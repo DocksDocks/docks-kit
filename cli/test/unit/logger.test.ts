@@ -4,7 +4,7 @@ import { Cause, Deferred, Effect, Exit, Fiber, Option, Result } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { engineFailureDetail } from "../../src/engine";
-import { makeLogger, type TerminalLease } from "../../src/engine-native/logger";
+import { makeLogger, type TerminalLease } from "../../src/runtime/logger";
 
 /** Run a logger write, or any Effect that cannot wait, at once. */
 const now = <A, E>(effect: Effect.Effect<A, E>): A => Effect.runSync(effect);

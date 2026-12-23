@@ -3,12 +3,12 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { Effect, FileSystem, Option, Result, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
-import { kitCacheDir } from "./cachePaths";
-import { errnoCode, errorMessage } from "./errorText";
-import { nodeError } from "./fileText";
-import { rawPlatform } from "./os";
-import { p } from "./pathJoin";
-import { mutationRegion } from "./signalGuard";
+import { kitCacheDir } from "../runtime/cachePaths";
+import { errnoCode, errorMessage } from "../runtime/errorText";
+import { nodeError } from "../runtime/fileText";
+import { rawPlatform } from "../runtime/os";
+import { p } from "../runtime/pathJoin";
+import { mutationRegion } from "../runtime/signalGuard";
 
 const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const REMOVE_CONCURRENCY = 8;

@@ -13,7 +13,7 @@ import { Predicate, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import type { SectionTable } from "../../src/agentDocs/routingTable";
-import { OMP_RETIRED_VALUES } from "../../src/engine-native/ompRemovals";
+import { OMP_RETIRED_VALUES } from "../../src/omp/ompRemovals";
 import { extractFrontmatter, parseFrontmatter } from "../../src/skills/frontmatter";
 import { verifiedVersion } from "../lib/toolchainManifest";
 
@@ -804,7 +804,7 @@ describe("omp SoT", () => {
     const current = new Set(shipped);
     expect(
       [...ledger].filter((path) => !current.has(path) && !retired.has(path)),
-      `SoT/.omp/config.yml no longer ships these keys, and the merge is additive, so deployed copies keep them: add { path, last shipped value, retiredIn: the next release } to OMP_RETIRED_VALUES in cli/src/engine-native/ompRemovals.ts. A key leaves ${ledgerFile} when the end rule of RETIREMENT_MINORS deletes its last entry`,
+      `SoT/.omp/config.yml no longer ships these keys, and the merge is additive, so deployed copies keep them: add { path, last shipped value, retiredIn: the next release } to OMP_RETIRED_VALUES in cli/src/omp/ompRemovals.ts. A key leaves ${ledgerFile} when the end rule of RETIREMENT_MINORS deletes its last entry`,
     ).toEqual([]);
   });
 

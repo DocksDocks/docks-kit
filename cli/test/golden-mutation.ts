@@ -14,8 +14,8 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { isObject, parseJson } from "../src/engine-native/jq";
-import { hostOs } from "../src/engine-native/os";
+import { isObject, parseJson } from "../src/runtime/jq";
+import { hostOs } from "../src/runtime/os";
 import { banner, labelSelected, parseArgs } from "./lib/goldenCli";
 import {
   GOLDEN_CONCURRENCY,

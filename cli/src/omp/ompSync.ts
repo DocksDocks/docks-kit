@@ -1,16 +1,16 @@
 import { Effect } from "effect";
 
 import * as payload from "../payload";
-import { bunBootstrap } from "./bun";
-import { EngineContext, recordFailure, type Ctx } from "./engineCtx";
-import { ensureDirectory } from "./fileText";
+import { bunBootstrap } from "../toolchain/bun";
+import { EngineContext, recordFailure, type Ctx } from "../engine/engineCtx";
+import { ensureDirectory } from "../runtime/fileText";
 import { ompPaths, type OmpPaths } from "./ompPaths";
 import { mergeOmpModels } from "./ompYaml";
 import { deployYaml, prepareMergedYaml, prepareOmpConfig, syncWholeFile } from "./ompFileDeploy";
 import { recordOmpFullSync } from "./ompFullSync";
 import { syncKitPlugin } from "./ompKitPlugin";
 import { syncPlugins } from "./ompPlugins";
-import { p } from "./pathJoin";
+import { p } from "../runtime/pathJoin";
 
 export interface OmpState {
   readonly pluginsInstalled: number | undefined;

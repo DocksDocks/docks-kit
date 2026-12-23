@@ -17,12 +17,12 @@ import { Effect, type FileSystem } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { openTelemetrySnapshot } from "../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
-import { kitDbFile, MIGRATIONS } from "../../src/engine-native/kitDb";
+import { kitDbFile, MIGRATIONS } from "../../src/telemetry/kitDb";
 import {
   parseDispatchRow,
   recordDispatch,
   setTelemetry,
-} from "../../src/engine-native/reviewTelemetry";
+} from "../../src/telemetry/reviewTelemetry";
 import { KIT_VERSION } from "../../src/kitVersion";
 import config from "../../scripts/pluginContent/config.json" with { type: "json" };
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";

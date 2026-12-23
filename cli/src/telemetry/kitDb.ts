@@ -3,10 +3,10 @@ import { Clock, Effect, Exit, FileSystem, Schema } from "effect";
 
 import { openTelemetrySnapshot } from "./telemetrySnapshot";
 import { KIT_VERSION } from "../kitVersion";
-import { errorMessage } from "./errorText";
-import { p } from "./pathJoin";
-import { pathExists } from "./fileText";
-import { rawPlatform } from "./os";
+import { errorMessage } from "../runtime/errorText";
+import { p } from "../runtime/pathJoin";
+import { pathExists } from "../runtime/fileText";
+import { rawPlatform } from "../runtime/os";
 
 export const MIGRATIONS: ReadonlyArray<string> = [
   `CREATE TABLE harness_selection (

@@ -24,7 +24,7 @@ Hosts: the commands are POSIX shell for Linux and macOS. On Windows, run `.\dock
 
 | Id | Flow | Command or tool action | Expected result |
 |---|---|---|---|
-| V1 | omp sync plan | `./docks-kit sync --dry-run; echo "exit $?"` | Each preview line starts with `[dry-run]`, and no line installs a plugin (`omp plugin install`). The previews target the agent folder that `cli/src/engine-native/ompPaths.ts` resolves from `PI_CONFIG_DIR`, `OMP_PROFILE`, and `PI_CODING_AGENT_DIR`. The output ends with `--- Sync complete ---`, a `Repo:` line, an `omp:` line, and `exit 0` |
+| V1 | omp sync plan | `./docks-kit sync --dry-run; echo "exit $?"` | Each preview line starts with `[dry-run]`, and no line installs a plugin (`omp plugin install`). The previews target the agent folder that `cli/src/omp/ompPaths.ts` resolves from `PI_CONFIG_DIR`, `OMP_PROFILE`, and `PI_CODING_AGENT_DIR`. The output ends with `--- Sync complete ---`, a `Repo:` line, an `omp:` line, and `exit 0` |
 | V2 | Toolchain doctor | `./docks-kit toolchain check 2>&1 \| grep -E '^omp '` | One omp row whose INSTALLED, FLOOR, and VERIFIED columns are equal and whose STATUS is `ok` |
 | V3 | Dry-run goldens through the engine and the public CLI | `bun run golden:dryrun` | A line `golden-dryrun: OK (<n> case(s))` and exit 0 |
 | V4 | Removed sync target and flag | `./docks-kit sync omp --dry-run; echo "exit $?"; ./docks-kit sync --dry-run --prune; echo "exit $?"` | The sync help, then `Unexpected positional argument: "omp"` on stderr and `exit 1`. Then `unknown flag --prune for 'sync'` and `exit 2` |

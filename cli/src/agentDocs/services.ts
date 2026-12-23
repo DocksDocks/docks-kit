@@ -3,7 +3,7 @@ import fs from "node:fs";
 
 import { Context, Effect, Layer } from "effect";
 
-import { errorMessage } from "../engine-native/errorText";
+import { errorMessage } from "../runtime/errorText";
 import { type FileError, fileOperation } from "../fileOperation";
 import { SpawnError } from "../plan/types";
 

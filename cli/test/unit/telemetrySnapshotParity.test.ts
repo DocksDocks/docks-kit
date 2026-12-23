@@ -6,8 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openTelemetrySnapshot as pluginOpenTelemetrySnapshot } from "../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
-import { MIGRATIONS } from "../../src/engine-native/kitDb";
-import { openTelemetrySnapshot as cliOpenTelemetrySnapshot } from "../../src/engine-native/telemetrySnapshot";
+import { MIGRATIONS } from "../../src/telemetry/kitDb";
+import { openTelemetrySnapshot as cliOpenTelemetrySnapshot } from "../../src/telemetry/telemetrySnapshot";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { isolatedHomeEnv, REPO_DIR } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
@@ -101,7 +101,7 @@ function sliceBetween(source: string, start: string, end?: string): string {
 
 function normalizedCliSnapshotSource(): string {
   const raw = readFileSync(
-    join(REPO_DIR, "cli/src/engine-native/telemetrySnapshot.ts"),
+    join(REPO_DIR, "cli/src/telemetry/telemetrySnapshot.ts"),
     "utf8",
   ).replaceAll("\r\n", "\n");
   return sliceBetween(raw, "const SQLITE_BUSY =").replaceAll("rawPlatform()", "process.platform");
@@ -235,7 +235,7 @@ describe("telemetrySnapshot parity with review-telemetry-core", () => {
       const file = join(dir, "kit.db");
       seedWalStore(file, 2, 12345);
       const source = `
-        import { openTelemetrySnapshot as cliOpen } from "./cli/src/engine-native/telemetrySnapshot.ts";
+        import { openTelemetrySnapshot as cliOpen } from "./cli/src/telemetry/telemetrySnapshot.ts";
         import { openTelemetrySnapshot as pluginOpen } from "./SoT/.omp/plugin/extensions/review-telemetry-core.ts";
         const read = (open) => {
           const snap = open(${JSON.stringify(file)});

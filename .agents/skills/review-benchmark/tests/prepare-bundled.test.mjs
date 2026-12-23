@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'vitest';
-import { isNewer } from '../../../../cli/src/engine-native/toolchain.ts';
+import { isNewer } from '../../../../cli/src/toolchain/toolchain.ts';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
 import { ompPins, PROJECT_CONFIG } from '../scripts/omp.mjs';
 import * as prepare from '../scripts/prepare.mjs';

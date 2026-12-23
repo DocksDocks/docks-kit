@@ -1,8 +1,8 @@
 import { Command, Flag } from "effect/cli";
 import { Effect } from "effect";
 import { bail } from "../bail";
-import type { HostArgumentRefused, ProcessStopFailed } from "../engine-native/exec";
-import type { Logger } from "../engine-native/logger";
+import type { HostArgumentRefused, ProcessStopFailed } from "../runtime/exec";
+import type { Logger } from "../runtime/logger";
 
 const kitCheckoutHome = Effect.fnUntraced(function* () {
   const { isKitCheckout, kitHome } = yield* Effect.promise(() => import("../kitHome"));
@@ -13,7 +13,7 @@ const kitCheckoutHome = Effect.fnUntraced(function* () {
 
 const updateNudgeWarning = Effect.fnUntraced(function* (home: string) {
   const { HostProcess, SPAWN_SYNC_MAX_OUTPUT } = yield* Effect.promise(
-    () => import("../engine-native/exec"),
+    () => import("../runtime/exec"),
   );
   const hostProcess = yield* HostProcess;
   const fetch = yield* hostProcess.run("git", ["-C", home, "fetch", "--quiet"], {
@@ -44,8 +44,8 @@ const installedVersionNudgeWarning = Effect.fnUntraced(function* () {
   const [{ HostProcess, SPAWN_SYNC_MAX_OUTPUT }, { isNewer }, { KIT_VERSION }] =
     yield* Effect.promise(() =>
       Promise.all([
-        import("../engine-native/exec"),
-        import("../engine-native/toolchain"),
+        import("../runtime/exec"),
+        import("../toolchain/toolchain"),
         import("../kitVersion"),
       ]),
     );

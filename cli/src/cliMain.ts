@@ -6,7 +6,7 @@ import { KIT_VERSION } from "./kitVersion";
 import { prepareArgv } from "./argv";
 import { COMMANDS } from "./commands/registry";
 import { rootCommand } from "./commands/root";
-import { OmpYamlReader } from "./engine-native/ompYamlReader";
+import { OmpYamlReader } from "./omp/ompYamlReader";
 import { runPublicMain } from "./publicRun";
 import { TIER_USAGE } from "./summary";
 

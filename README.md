@@ -41,9 +41,10 @@ Invoke-WebRequest.
 Run `docks-kit` for a short list of the commands, `docks-kit --help` for each
 command and flag, and `docks-kit docs` for the documentation topics.
 
-The CLI is a typed Effect 4 front-end on Bun; all mutation runs through
-EngineNative in `cli/src/engine-native/`, with golden-regression coverage for
-dry-run output, mutation snapshots, and command arguments. `package.json` pins
+The CLI is a typed Effect 4 front-end on Bun. Mutation runs through the
+domain modules under `cli/src/` (`engine/`, `omp/`, `runtime/`, `scratch/`,
+`telemetry/`, `toolchain/`), with golden-regression coverage for dry-run
+output, mutation snapshots, and command arguments. `package.json` pins
 Effect, its Bun and Node adapters, and Vitest. `bun run typecheck` reports
 TypeScript errors and Effect diagnostics in one pass. For the editor, use
 `node_modules/.bin/effect-tsgo tsc --lsp --stdio`.
@@ -125,8 +126,9 @@ Report a problem with a skill, an agent, or the kit in
 |------|---------|
 | `SoT/.omp/` | omp SoT (AGENTS.md, config.yml, models.yml, mcp.json, and the `plugin/` source of `docks-kit-omp`) |
 | `SoT/toolchain.json` | Verified-version floors |
-| `cli/src/engine-native/` | EngineNative sync/toolchain implementation |
-| `cli/` | docks-kit CLI (Effect 4 on Bun) + bundled docs topics |
+| `cli/src/` | docks-kit CLI (Effect 4 on Bun) and domain modules: `engine/`, `omp/`, `runtime/`, `scratch/`, `telemetry/`, `toolchain/`, `plan/`, `tidy/`, `update/`, `commands/` |
+| `cli/docs/` | Bundled offline CLI documentation topics (`docks-kit docs <topic>`) |
+| `cli/talk/docs/` | Design docs for the `talk` extension and tool |
 | `docks-kit` / `docks-kit.ps1` | POSIX and Windows launchers (Bun-from-source) |
 | `install.sh` / `install.ps1` | POSIX and Windows global installers |
 | `docs/PLAN.md` | Plan pointer and project plan rules; plans are GitHub issues |

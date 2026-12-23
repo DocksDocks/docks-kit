@@ -14,7 +14,7 @@ import { delimiter, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { hostOs } from "../../src/engine-native/os/index";
+import { hostOs } from "../../src/runtime/os/index";
 import { childEnv, stubFolderProblem } from "../lib/goldenResources";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { floorVersion, verifiedVersion } from "../lib/toolchainManifest";
