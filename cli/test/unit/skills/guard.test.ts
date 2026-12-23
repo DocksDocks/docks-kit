@@ -8,7 +8,7 @@ import {
 } from "../../../src/skills/guard";
 import { parseSkill, scoreSkill, scoreSkillOf } from "../../../src/skills/rubric";
 
-import { expectRun, fixture } from "../../lib/agentDocs/harness";
+import { expectRun, fixture } from "../../lib/cliHarness";
 import {
   RECENT,
   SKILLS_HOST_SUPPORTED,

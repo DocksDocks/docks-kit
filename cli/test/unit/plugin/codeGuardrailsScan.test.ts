@@ -12,8 +12,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { IS_ROOT } from "../../lib/agentDocs/harness.ts";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { IS_ROOT, shellQuote } from "../../lib/cliHarness";
 import { git as runGit } from "../../lib/gitFixture";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
@@ -53,10 +53,7 @@ interface Fixture {
   readonly env: NodeJS.ProcessEnv;
 }
 
-/** A temporary root with an empty HOME and TMPDIR, and Git without user or system settings. */
-function fixture(): Fixture {
-  const root = mkdtempSync(join(tmpdir(), "guardrails-scan-"));
-  roots.push(root);
+function initFixture(root: string): Fixture {
   const home = join(root, "home");
   const tmp = join(root, "tmp");
   mkdirSync(home);
@@ -70,6 +67,32 @@ function fixture(): Fixture {
     GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
   };
   return { root, home, tmp, env };
+}
+
+/** A temporary root with an empty HOME and TMPDIR, and Git without user or system settings. */
+function fixture(): Fixture {
+  const root = mkdtempSync(join(tmpdir(), "guardrails-scan-"));
+  roots.push(root);
+  return initFixture(root);
+}
+
+function sharedSuiteRepo(build: (fx: Fixture) => string): () => string {
+  let root: string | undefined;
+  let dir: string | undefined;
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), "guardrails-scan-"));
+    dir = build(initFixture(root));
+  });
+  afterAll(() => {
+    const target = root;
+    root = undefined;
+    dir = undefined;
+    if (target !== undefined) rmSync(target, { recursive: true, force: true });
+  });
+  return () => {
+    if (dir === undefined) throw new Error("shared fixture repo was not initialized");
+    return dir;
+  };
 }
 
 const git = (fx: Fixture, cwd: string, ...args: ReadonlyArray<string>): string =>
@@ -140,9 +163,6 @@ function shim(fx: Fixture, name: string, body: string, shebang = "#!/bin/sh"): N
   chmodSync(join(dir, name), 0o755);
   return { PATH: `${dir}:${fx.env["PATH"]}` };
 }
-
-/** `text` as one single-quoted shell word, also when it holds a single quote. */
-const shellQuote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
 
 /** The absolute path of the command `name` that the scan finds on PATH. */
 function realCommand(fx: Fixture, name: string): string {
@@ -225,17 +245,18 @@ function scannedFiles(run: ScanRun): Array<string> {
 
 describe.skipIf(WINDOWS)("code-guardrails scan scope", () => {
   const BASE_SET = ["-dash.py", "a.ts", "b.rs", "c.swift", "d.py", "e.sh"];
+  const sharedScope = sharedSuiteRepo(scopeRepo);
 
   it("reads the default language list without a pathspec", () => {
     const fx = fixture();
-    const dir = scopeRepo(fx);
+    const dir = sharedScope();
     expect(scannedFiles(scan(fx, dir))).toEqual(BASE_SET);
     expect(scannedFiles(scan(fx, dir, { pathspecs: DEFAULT_LANGUAGES }))).toEqual(BASE_SET);
   });
 
   it("narrows the default list with an exclusion alone", () => {
     const fx = fixture();
-    const dir = scopeRepo(fx);
+    const dir = sharedScope();
     const narrowed = BASE_SET.filter((name) => name !== "e.sh" && name !== "d.py");
     expect(scannedFiles(scan(fx, dir, { pathspecs: [":!e.sh", ":(exclude)d.py"] }))).toEqual(
       narrowed,
@@ -244,7 +265,7 @@ describe.skipIf(WINDOWS)("code-guardrails scan scope", () => {
 
   it("replaces the default list with a positive pathspec, also one that starts with -", () => {
     const fx = fixture();
-    const dir = scopeRepo(fx);
+    const dir = sharedScope();
     expect(scannedFiles(scan(fx, dir, { pathspecs: ["*.md"] }))).toEqual(["f.md", "g.md"]);
     expect(scannedFiles(scan(fx, dir, { pathspecs: ["-dash.py", "d.py"] }))).toEqual([
       "-dash.py",
@@ -254,10 +275,14 @@ describe.skipIf(WINDOWS)("code-guardrails scan scope", () => {
 });
 
 describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
+  const sharedPair = sharedSuiteRepo((fx) => pairRepo(fx, join(fx.root, "pair")));
+
   describe("earlier behavior", () => {
+    const sharedValues = sharedSuiteRepo(valuesRepo);
+
     it("lists each value that 2 or more files hold, with every location, under any Git display setting", () => {
       const fx = fixture();
-      const run = scan(fx, valuesRepo(fx));
+      const run = scan(fx, sharedValues());
       expect(run.stderr).toBe("");
       expect(run.status).toBe(0);
       const out = lines(run.stdout);
@@ -276,7 +301,7 @@ describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
 
     it("gives the same result under noclobber and nounset, and leaves no file in TMPDIR", () => {
       const fx = fixture();
-      const dir = valuesRepo(fx);
+      const dir = sharedValues();
       const plain = scan(fx, dir);
       for (const flags of [["-o", "noclobber"], ["-u"]]) {
         const run = scan(fx, dir, { flags });
@@ -325,7 +350,7 @@ describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
     ])("fails when %s fails", (tool, message) => {
       const fx = fixture();
       // The shim reads its input first, so git grep does not meet a closed pipe.
-      const run = scan(fx, valuesRepo(fx), { env: shim(fx, tool, "cat > /dev/null\nexit 3") });
+      const run = scan(fx, sharedValues(), { env: shim(fx, tool, "cat > /dev/null\nexit 3") });
       expect(run.status).not.toBe(0);
       expect(lines(run.stderr)).toContain(message);
     });
@@ -351,7 +376,7 @@ describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
         writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
         chmodSync(join(dir, name), 0o755);
       }
-      const run = scan(fx, pairRepo(fx, join(fx.root, "pair")), {
+      const run = scan(fx, sharedPair(), {
         env: { PATH: `${dir}:${fx.env["PATH"]}` },
       });
       expect(run.stderr).not.toContain("descriptor 4 is open");
@@ -378,7 +403,7 @@ describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
       const fx = fixture();
       const program = readFileSync(SHIPPED_SCRIPT, "utf8");
       expect(program).toContain(END_WRITE);
-      const run = scan(fx, pairRepo(fx, join(fx.root, "pair")), {
+      const run = scan(fx, sharedPair(), {
         program: program.replace(END_WRITE, write),
       });
       expect(run.status).toBe(2);
@@ -391,7 +416,7 @@ describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
     ])("fails when a stage writes only %s to its error output", (_, write) => {
       const fx = fixture();
       const tr = realCommand(fx, "tr");
-      const run = scan(fx, pairRepo(fx, join(fx.root, "pair")), {
+      const run = scan(fx, sharedPair(), {
         env: shim(fx, "tr", `${write}\nexec ${shellQuote(tr)} "$@"`),
       });
       expect(run.status).toBe(2);
@@ -417,7 +442,7 @@ describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
       ["an alias named command", "shopt -s expand_aliases; alias command=:"],
     ])("gives the normal result with %s in the calling shell", (_, before) => {
       const fx = fixture();
-      const run = scan(fx, pairRepo(fx, join(fx.root, "pair")), { before });
+      const run = scan(fx, sharedPair(), { before });
       expect(run.status, run.stderr).toBe(0);
       expect(lines(run.stdout)).toEqual(NORMAL);
       expect(run.stderr).not.toContain("hijack");
@@ -428,7 +453,7 @@ describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
       const marker = join(fx.root, "bash-env-ran");
       const bashEnv = join(fx.root, "bash-env.sh");
       writeFileSync(bashEnv, `touch ${shellQuote(marker)}\n`);
-      const run = scan(fx, pairRepo(fx, join(fx.root, "pair")), {
+      const run = scan(fx, sharedPair(), {
         before: `set -x; export SHELLOPTS BASH_ENV=${shellQuote(bashEnv)}`,
       });
       expect(run.status, run.stderr).toBe(0);
@@ -443,7 +468,7 @@ describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
       // Each wrapper reads all of its input when it lists the environment or would start a shell.
       const drainer = (name: string) =>
         `case " $* " in *" -0 "* | *" bash "* | *" -s "*) cat > /dev/null ;; esac\nexec ${shellQuote(realCommand(fx, name))} "$@"`;
-      const dir = pairRepo(fx, join(fx.root, "pair"));
+      const dir = sharedPair();
       const envOnPath = scan(fx, dir, { env: shim(fx, "env", drainer("env")) });
       // A bash wrapper in the command cache of the calling shell, not on PATH.
       const cached = join(fx.root, "cached-bash");
@@ -500,7 +525,7 @@ describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
         "fi",
         `exec ${shellQuote(resolvedBash)} "$@"`,
       ].join("\n");
-      const run = scan(fx, pairRepo(fx, join(fx.root, "pair")), {
+      const run = scan(fx, sharedPair(), {
         env: shim(fx, "bash", wrapper),
         before:
           "export POSIXLY_CORRECT=1 BASH_COMPAT=31 BASH_XTRACEFD=2 TMOUT=1 FUNCNEST=2 EXECIGNORE=nothing",
@@ -533,7 +558,7 @@ describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
 
     it("waits for a slow scan when the caller exports a read timeout", () => {
       const fx = fixture();
-      const run = scan(fx, pairRepo(fx, join(fx.root, "pair")), {
+      const run = scan(fx, sharedPair(), {
         env: {
           ...shim(fx, "git", `sleep 2\nexec ${shellQuote(realCommand(fx, "git"))} "$@"`),
           TMOUT: "1",
@@ -547,7 +572,7 @@ describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
       const fx = fixture();
       const realEnv = realCommand(fx, "env");
       const realGit = realCommand(fx, "git");
-      const dir = pairRepo(fx, join(fx.root, "pair"));
+      const dir = sharedPair();
       // `first` is the env -0 behavior of the first call, `later` of each later call.
       const withShims = (name: string, first: string, later: string) => {
         const calls = join(fx.root, `${name}-calls`);
@@ -585,7 +610,7 @@ describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
 
     it("gives no command of the scan a function of the caller, also through a Bash-based wrapper", () => {
       const fx = fixture();
-      const dir = pairRepo(fx, join(fx.root, "pair"));
+      const dir = sharedPair();
       const wrapper = shim(
         fx,
         "tr",
@@ -616,7 +641,7 @@ describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
         // so the entry after a broken value counts, whatever its name.
         const tr = realCommand(fx, "tr");
         const report = `env | grep -v -E '${KEPT_NAMES}' | sed 's/=.*//; s/^/leaked /' >&2`;
-        const run = scan(fx, pairRepo(fx, join(fx.root, "pair")), {
+        const run = scan(fx, sharedPair(), {
           env: { ...shim(fx, "tr", `${report}\nexec ${shellQuote(tr)} "$@"`), LC_ALL: UTF8_LOCALE },
           before:
             "export BROKEN_A=$'a\\xc3' SECRET_1=1 BROKEN_B=$'b\\xc3' SECRET_2=2 BROKEN_C=$'c\\xc3' SECRET_3=3",
