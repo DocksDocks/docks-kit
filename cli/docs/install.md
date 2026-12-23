@@ -14,6 +14,8 @@ bunx docks-kit toolchain check
 
 `--no-cache` makes Bun fetch fresh package metadata. Without it, a cache from before a release can resolve `docks-kit@latest` to an older version.
 
+`docks-kit sync` requires `omp` and `git` to link `docks-kit-omp` into omp. Without `omp`, sync skips the plugin pass. Without `git`, sync writes the plugin files but skips plugin changes in omp.
+
 Bun compiles the installed bundle on first use. That first command takes longer, and later commands reuse the compiled binary in the package directory. A different Bun build or bundle triggers a fresh compile. No install script or extra download is required. Keep Bun on `PATH`.
 
 - Set `DOCKS_KIT_NATIVE=0` to run the JavaScript bundle instead.
@@ -104,7 +106,7 @@ docks-kit update --no-sync  # update only
 
 Because of this order, a global `docks-kit` updates the global package even when you run it inside a checkout. Set `DOCKS_KIT_HOME` to update a specific checkout instead.
 
-A kit home with `.git` is a checkout. Updating it requires a clean worktree and an upstream branch, runs `git pull --ff-only`, and runs `bun install --frozen-lockfile` when the pull changed `bun.lock` or `package.json`. A kit home under `node_modules` is a global package. Updating it runs `bun add -g --no-cache docks-kit@latest` or `npm install -g --prefer-online docks-kit@latest`.
+A kit home with `.git` is a checkout. Updating it requires a clean worktree and an upstream branch, fetches the upstream branch and fast-forwards with `git merge --ff-only`, and runs `bun install --frozen-lockfile` when the fast-forward changed `bun.lock` or `package.json`. A kit home under `node_modules` is a global package. Updating it runs `bun add -g --no-cache docks-kit@latest` or `npm install -g --prefer-online docks-kit@latest`.
 
 The update chains a sync only for the active omp target recorded by a full sync. Another profile under the same home does not count. The chained sync runs even when the kit is already current to repair drift. Without a recorded target, the update changes only the CLI and prints both next commands: `omp plugin upgrade docks-kit-omp` for the plugin and `docks-kit sync` for the full kit. Existing full-sync users must run `docks-kit sync` once for each target they want updates to keep syncing, because the old shared plugin folder does not record which targets opted in. A dry run does not record a target.
 
@@ -115,6 +117,7 @@ Every `docks-kit sync` except `--dry-run` also warns when a checkout is behind i
 ## Prerequisites
 
 - Bun is required for every install. Both the checkout launchers and the npm package run on Bun.
+- `docks-kit sync` requires `omp` and `git` to link `docks-kit-omp` into omp. Without `omp`, sync skips the plugin pass. Without `git`, sync skips plugin changes.
 - npm is required only for an npm-installed kit.
 - `jq` is optional doctor tooling. Unit tests require it on Linux and macOS.
 - `curl` is needed only when Bun is missing, to download the Bun installer in the POSIX launcher, `install.sh`, `sync`, and `docks-kit toolchain ensure bun`. `docks-kit.ps1` and `install.ps1` use `Invoke-WebRequest`.

@@ -20,7 +20,25 @@ docks-kit sync
 
 `--no-cache` forces Bun to fetch fresh package metadata instead of resolving `@latest` from a stale cache.
 
-If Bun is not installed on the machine yet, download and run `install.sh` (Linux and macOS) or `install.ps1` (Windows) to bootstrap Bun and install the CLI. Never pipe a remote script directly into a shell. See `docks-kit docs install` for the exact download-then-run commands.
+`docks-kit sync` requires `omp` and `git` to link `docks-kit-omp` into omp. Without `omp`, sync skips the plugin pass. Without `git`, sync writes the plugin files but skips plugin changes in omp.
+
+If Bun is not installed on the machine yet, download and run the installer script to install Bun and `docks-kit`. Never pipe a remote script directly into a shell.
+
+Linux and macOS:
+
+```bash
+tmp="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/DocksDocks/docks-kit/main/install.sh -o "$tmp" && bash "$tmp"; rc=$?; rm -f "$tmp"; (exit "$rc")
+```
+
+Windows PowerShell:
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/DocksDocks/docks-kit/main/install.ps1 -OutFile "$env:TEMP\docks-kit-install.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\docks-kit-install.ps1"
+Remove-Item "$env:TEMP\docks-kit-install.ps1"
+```
+
+See [cli/docs/install.md](cli/docs/install.md) or run `docks-kit docs install` after installation for full installer details and checkout routes.
 
 Run `docks-kit update` later to upgrade the CLI and re-sync active full-kit targets.
 
@@ -68,9 +86,9 @@ Sync writes the `docks-kit-omp` plugin to `~/.docks-kit/omp-plugin` and links it
 
 ## How `docks-kit sync` works
 
-- **Additive by default.** Settings keys and plugins you added stay untouched across syncs.
+- **Additive by default.** Settings keys and plugins you added stay untouched across syncs, except `config.yml` keys containing `/` directly under `retry.fallbackChains`, which the merge drops.
 - **Idempotent.** Re-running sync with nothing new is a no-op.
-- **Toolchain floors.** `docks-kit toolchain check` compares installed tools against the verified version floors in `SoT/toolchain.json`. Bun is the one managed install and stays pinned to its verified version.
+- **Toolchain floors.** `docks-kit toolchain check` compares installed tools against the verified version floors in `SoT/toolchain.json`. Bun is the only tool sync bootstraps. When Bun is absent, bootstrap installs the verified version. It does not downgrade or lock an existing Bun installation.
 
 Key flags for `docks-kit sync`:
 
@@ -90,7 +108,13 @@ Run `docks-kit docs flags` for the full flag list and `docks-kit docs sync-layer
 | macOS | arm64 | Supported | Native |
 | Windows | x64 | Supported | Native |
 
-Every install requires Bun. The bootstrap installers use `curl` on POSIX or `Invoke-WebRequest` on Windows only when Bun is absent. `jq` is an optional doctor tool. On Apple silicon Macs, run docks-kit from a native arm64 shell rather than Rosetta. See `docks-kit docs platforms`.
+### Prerequisites
+
+- Every install requires Bun.
+- `docks-kit sync` requires `omp` and `git` to link `docks-kit-omp` into omp. Without `omp`, sync skips the plugin pass. Without `git`, sync skips plugin changes.
+- The bootstrap installers use `curl` on POSIX or `Invoke-WebRequest` on Windows only when Bun is absent.
+- `jq` is an optional doctor tool.
+- On Apple silicon Macs, run docks-kit from a native arm64 shell rather than Rosetta. See `docks-kit docs platforms`.
 
 ## Updates, native cache, and releases
 

@@ -36,14 +36,14 @@ Each checkout launcher checks the host platform first and exits immediately on u
 - **Preview every SoT edit.** Run `./docks-kit sync --dry-run` (or `.\docks-kit.ps1 sync --dry-run`) before a real sync.
 - **Keep engine and config pull requests separate.** Put CLI engine changes and `SoT/` config changes in separate pull requests unless one requires the other.
 - **Bump the version only on user-visible behavior changes.** Leave `package.json` alone for internal refactors, tests, or docs edits.
-- **Regenerate derived files when inputs change.** Run `bun run regen` after editing `cli/talk/`, `SoT/toolchain.json`, or skill dates. It updates skill dates, rebuilds `talk.js`, syncs Bun pins, and formats the repository.
+- **Regenerate derived files when inputs change.** Run `bun run regen` after editing `cli/talk/`, `SoT/toolchain.json`, or any skill's `SKILL.md`, `references/`, `scripts/`, or `assets/`. It updates skill dates, rebuilds `talk.js`, syncs Bun pins, and formats the repository.
 
 ## Local verification and editor setup
 
 Use focused commands while iterating:
 
 - `bun run test:changed origin/main` runs tests affected since `origin/main`.
-- `bun run test:since` reruns tests affected since your previous run.
+- `bun run test:since` reruns tests affected since your previous run. The first run has no earlier record and runs the full suite.
 - `bun run typecheck` reports TypeScript errors and Effect diagnostics in one pass.
 
 For editor diagnostics, point your TypeScript language server at `node_modules/.bin/effect-tsgo tsc --lsp --stdio`.
@@ -61,7 +61,7 @@ CI runs on request, not on pushes or draft pull requests.
 
 1. Open a draft pull request targeting `main` for every change, including prose and docs. Never push to `main` or rewrite its published history.
 2. Update your branch against `main` and review the exact head and base commits, including any changed workflows, local actions, or CI commands.
-3. Mark the pull request ready (`gh pr ready <pr>`) to trigger `Full CI`.
-4. If either commit changes after the review, repeat the review and request `Full CI` again. Merge only after `Full CI` passes for the latest ready event and those exact commits.
+3. A **maintainer with push access** marks the pull request ready (`gh pr ready <pr>`) to trigger `Full CI`. `parity.yml` rejects ready events from actors without push access.
+4. If either commit changes after the review, repeat the review and request `Full CI` again. Return the pull request to draft (`gh pr ready --undo <pr>`), then have a maintainer mark it ready again (`gh pr ready <pr>`). Merge only after `Full CI` passes for the latest ready event and those exact commits.
 
 Read [AGENTS.md](AGENTS.md) for the full landing rules. If a `Full CI` job fails, follow [Re-runs of failed jobs](SoT/.omp/plugin/skills/ci-speed/references/github-actions.md#re-runs-of-failed-jobs) before retrying anything.

@@ -15,7 +15,7 @@ docks-kit is a portable configuration kit for the Oh My Pi (`omp`) coding agent.
 
 - **Idempotent.** Every sync step is safe to re-run. A sync with no changes is a no-op.
 - **Quiet on no-ops.** A re-run prints only real changes, warnings with a platform install command when a tool is missing, and the summary. `--verbose` or `-v` also prints no-op confirmations.
-- **Additive by default.** Keys and plugins that only the user added survive a sync.
+- **Additive by default.** Keys and plugins that only the user added survive a sync, except `config.yml` keys containing `/` directly under `retry.fallbackChains`.
 - **Authoring and runtime split.** Changes begin in `SoT/`. A checkout reads `SoT/` at runtime; the npm bundle embeds it at build time.
 
 ## Where to go next
