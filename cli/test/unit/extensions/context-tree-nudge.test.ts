@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { git } from "../../lib/gitFixture";
 import {
   createRootCache,
@@ -565,5 +565,81 @@ describe("context-tree-nudge extension", () => {
         "sub",
       );
     });
+  });
+
+  it("terminates existingFolder when stat fails all the way to the filesystem root", async () => {
+    const dirs = shared;
+    const statSpy = vi
+      .spyOn(fs.promises, "stat")
+      .mockRejectedValue(Object.assign(new Error("EACCES"), { code: "EACCES" }));
+    try {
+      expect(await nudgeText([path.join(dirs.main, "sub/a.txt")], dirs.main)).toBe(null);
+    } finally {
+      statSpy.mockRestore();
+    }
+  });
+
+  it("treats empty git rev-parse output as outside a repository", async () => {
+    const dirs = shared;
+    const work = tempDir("context-tree-empty-root-");
+    const stubEnv = gitStub(path.join(work, "git-empty-stub"), "process.exit(0);");
+    await withEnv({ ...stubEnv, GIT_CEILING_DIRECTORIES: path.dirname(dirs.root) }, async () => {
+      expect(await nudgeText([path.join(dirs.main, "sub/a.txt")], dirs.main)).toBe(null);
+    });
+  });
+
+  it("resolves symlinked GIT_WORK_TREE paths to match existingFolder", async () => {
+    const dirs = shared;
+    const link = path.join(tempDir("context-tree-wt-link-"), "wt-link");
+    fs.symlinkSync(dirs.main, link, "junction");
+    await withEnv(
+      {
+        GIT_DIR: path.join(dirs.main, ".git"),
+        GIT_WORK_TREE: link,
+        GIT_CEILING_DIRECTORIES: path.dirname(dirs.root),
+      },
+      async () => {
+        expect(await nudgeText([path.join(dirs.main, "sub/a.txt")], dirs.main)).toContain("sub");
+      },
+    );
+  });
+
+  it("ignores empty path strings so they cannot nudge the parent of ctx.cwd", async () => {
+    const dirs = shared;
+    const deepCwd = path.join(dirs.main, "sub/deep");
+    expect(
+      await runNudge(dirs, { cwd: deepCwd, toolName: "edit", details: { path: "" } }),
+    ).toBeUndefined();
+    expect(
+      await runNudge(dirs, {
+        cwd: deepCwd,
+        toolName: "edit",
+        details: { perFileResults: [{ path: "", sourcePath: "" }] },
+      }),
+    ).toBeUndefined();
+    expect(
+      await runNudge(dirs, {
+        cwd: deepCwd,
+        toolName: "write",
+        input: { path: "a.txt", content: "a\n" },
+        details: { resolvedPath: "" },
+      }),
+    ).toBeUndefined();
+    expect(
+      await runNudge(dirs, {
+        cwd: deepCwd,
+        toolName: "write",
+        input: { path: "xd://resolve", content: "" },
+        details: {
+          xdev: {
+            inner: {
+              action: "apply",
+              sourceToolName: "ast_edit",
+              sourceResultDetails: { applied: true, files: [""], scopePath: "." },
+            },
+          },
+        },
+      }),
+    ).toBeUndefined();
   });
 });

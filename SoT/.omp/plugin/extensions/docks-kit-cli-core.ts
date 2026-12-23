@@ -58,15 +58,40 @@ export function run(
   return promise;
 }
 
+function envSearchPath(env: NodeJS.ProcessEnv, windows: boolean): string {
+  if (!windows) return env["PATH"] ?? "";
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === "path" && value !== undefined && value !== "") return value;
+  }
+  return "";
+}
+
+function pathEntries(searchPath: string, windows: boolean): ReadonlyArray<string> {
+  if (!windows) return searchPath.split(":");
+  const entries: Array<string> = [];
+  let entry = "";
+  let quoted = false;
+  for (const char of searchPath) {
+    if (char === '"') quoted = !quoted;
+    if (char === ";" && !quoted) {
+      entries.push(entry);
+      entry = "";
+    } else {
+      entry += char;
+    }
+  }
+  entries.push(entry);
+  return entries.map((value) => (/^".*"$/.test(value) ? value.slice(1, -1) : value));
+}
+
 export function resolveDocksKit(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): string {
   const windows = platform === "win32";
   const paths = windows ? win32 : posix;
-  const searchPath = env["PATH"] ?? env["Path"] ?? "";
-  for (const entry of searchPath.split(windows ? ";" : ":")) {
-    const directory = entry.replace(/^"(.*)"$/, "$1");
+  const searchPath = envSearchPath(env, windows);
+  for (const directory of pathEntries(searchPath, windows)) {
     if (directory === "" || !paths.isAbsolute(directory)) continue;
     const candidate = paths.join(directory, windows ? "docks-kit.exe" : "docks-kit");
     if (isRunnableFile(candidate, windows)) return candidate;
@@ -130,6 +155,28 @@ export function npmInstallVersion(packageRoot: string, home: string): string | u
   }
 }
 
+function comparePrerelease(left: string, right: string): number {
+  const leftParts = left.slice(1).split(".");
+  const rightParts = right.slice(1).split(".");
+  const limit = Math.min(leftParts.length, rightParts.length);
+  for (let index = 0; index < limit; index += 1) {
+    const a = leftParts[index] ?? "";
+    const b = rightParts[index] ?? "";
+    if (a === b) continue;
+    const aNumeric = /^\d+$/.test(a);
+    const bNumeric = /^\d+$/.test(b);
+    if (aNumeric && bNumeric) {
+      const aValue = BigInt(a);
+      const bValue = BigInt(b);
+      if (aValue !== bValue) return aValue < bValue ? -1 : 1;
+      continue;
+    }
+    if (aNumeric !== bNumeric) return aNumeric ? -1 : 1;
+    return a < b ? -1 : 1;
+  }
+  return Math.sign(leftParts.length - rightParts.length);
+}
+
 function compareVersions(left: string, right: string): number | undefined {
   const a = RELEASE_VERSION.exec(left);
   const b = RELEASE_VERSION.exec(right);
@@ -138,8 +185,10 @@ function compareVersions(left: string, right: string): number | undefined {
     const difference = Number(a[index]) - Number(b[index]);
     if (difference !== 0) return Math.sign(difference);
   }
-  if ((a[4] === undefined) === (b[4] === undefined)) return 0;
-  return a[4] === undefined ? 1 : -1;
+  if (a[4] === undefined && b[4] === undefined) return 0;
+  if (a[4] === undefined) return 1;
+  if (b[4] === undefined) return -1;
+  return comparePrerelease(a[4], b[4]);
 }
 
 function versionNotice(pluginVersion: string, cliVersion: string | undefined): string | undefined {
@@ -160,7 +209,12 @@ export async function cliVersionNotice(pluginVersion: string): Promise<string | 
   } catch {
     return versionNotice(pluginVersion, undefined);
   }
-  const result = await run(docksKit, ["--version"], { timeoutMs: VERSION_CHECK_TIMEOUT_MS });
+  let result: RunResult;
+  try {
+    result = await run(docksKit, ["--version"], { timeoutMs: VERSION_CHECK_TIMEOUT_MS });
+  } catch {
+    return undefined;
+  }
   if (result.code !== 0) return undefined;
   return versionNotice(pluginVersion, result.stdout.trim().split("\n")[0]?.trim() ?? "");
 }

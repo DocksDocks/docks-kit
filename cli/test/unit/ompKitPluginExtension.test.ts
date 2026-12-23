@@ -27,6 +27,7 @@ const faults = vi.hoisted(() => ({
   pending: [] as Array<{ call: string; path: string; code: string; match: "exact" | "prefix" }>,
   /** Each wrapped call and its path, also a call that throws an injected fault. */
   seen: [] as Array<{ call: string; path: string }>,
+  virtualFiles: new Set<string>(),
 }));
 
 vi.mock("node:fs", async () => {
@@ -59,6 +60,13 @@ vi.mock("node:fs", async () => {
     ...actual,
     openSync: faulty("openSync", actual.openSync),
     readFileSync: faulty("readFileSync", actual.readFileSync),
+    statSync: new Proxy(actual.statSync, {
+      apply(wrapped, _self: unknown, args: Array<unknown>): unknown {
+        const target = String(args[0]);
+        if (faults.virtualFiles.has(target)) return { isFile: () => true };
+        return Reflect.apply(wrapped, undefined, args);
+      },
+    }),
     unlinkSync: faulty("unlinkSync", actual.unlinkSync),
   };
 });
@@ -103,6 +111,7 @@ import {
   type HygieneResource,
 } from "../../../SoT/.omp/plugin/extensions/hygiene-core.ts";
 import {
+  cliVersionNotice,
   npmInstallVersion,
   resolveDocksKit,
   run,
@@ -199,6 +208,7 @@ function worktrees(command: string): Array<string> {
 afterEach(() => {
   faults.pending.length = 0;
   faults.seen.length = 0;
+  faults.virtualFiles.clear();
   dockerChecks.answer = undefined;
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -1502,6 +1512,25 @@ describe("subprocesses", () => {
       "docks-kit is not on PATH; install docks-kit and run docks-kit sync",
     );
   });
+
+  it("resolves Windows PATH case-insensitively and parses quoted semicolon segments", () => {
+    const quotedExe = "C:\\Program Files;v2\\bin\\docks-kit.exe";
+    const secondExe = "C:\\tools\\bin\\docks-kit.exe";
+    faults.virtualFiles.add(quotedExe);
+    faults.virtualFiles.add(secondExe);
+
+    expect(
+      resolveDocksKit(
+        { PATH: "", pAtH: '"relative;dir";"C:\\Program Files;v2\\bin";C:\\tools\\bin' },
+        "win32",
+      ),
+    ).toBe(quotedExe);
+
+    faults.virtualFiles.delete(quotedExe);
+    expect(
+      resolveDocksKit({ PATH: "", path: '"C:\\Program Files;v2\\bin";C:\\tools\\bin' }, "win32"),
+    ).toBe(secondExe);
+  });
 });
 
 describe("extension handlers", () => {
@@ -2238,6 +2267,87 @@ describe("extension handlers", () => {
       dockerChecks.answer = (respond) => respond("");
       await stopText(handlers);
     });
+
+    it("evicts oldest stashSnapshots entries FIFO past the 256 cap", async () => {
+      const { handlers } = await load();
+      const repo = repository();
+      const command = "git stash push -q -m agent";
+      await handlers.get("tool_call")?.(
+        { toolName: "bash", toolCallId: "cap-0", input: { command } },
+        { cwd: repo.main },
+      );
+
+      const emptyBin = sandbox();
+      vi.stubEnv("PATH", emptyBin);
+      try {
+        for (let index = 1; index < 256; index += 1) {
+          await handlers.get("tool_call")?.(
+            { toolName: "bash", toolCallId: `cap-${index}`, input: { command } },
+            { cwd: repo.main },
+          );
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      await handlers.get("tool_call")?.(
+        { toolName: "bash", toolCallId: "cap-256", input: { command } },
+        { cwd: repo.main },
+      );
+
+      writeFileSync(join(repo.main, "README"), "cap test\n");
+      repo.git(repo.main, "stash", "push", "-q", "-m", "agent");
+
+      const evicted = await handlers.get("tool_result")?.(
+        { toolName: "bash", toolCallId: "cap-0", input: { command }, content: [], isError: false },
+        { cwd: repo.main },
+      );
+      expect(evicted).toBeUndefined();
+
+      const kept = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "cap-256",
+          input: { command },
+          content: [],
+          isError: false,
+        },
+        { cwd: repo.main },
+      );
+      expect(additionalContext(kept)).toContain("git stash entry");
+
+      await stopText(handlers);
+    });
+
+    it("evicts oldest pendingLedger entries FIFO past the 1,024 cap while keeping active entries", async () => {
+      const { handlers } = await load();
+      dockerChecks.answer = (respond) => respond("");
+      await stopText(handlers);
+
+      const dir = sandbox();
+      const fileFor = (index: number) => join(dir, `tmp-${index}`);
+      writeFileSync(fileFor(0), "");
+      writeFileSync(fileFor(1), "");
+      writeFileSync(fileFor(1024), "");
+
+      for (let index = 0; index <= 1024; index += 1) {
+        await handlers.get("tool_result")?.(
+          {
+            toolName: "bash",
+            toolCallId: `ledger-cap-${index}`,
+            input: { command: "mktemp" },
+            content: [{ type: "text", text: `${fileFor(index)}\n` }],
+            isError: false,
+          },
+          { cwd: "/w" },
+        );
+      }
+
+      const stop = await stopText(handlers);
+      expect(stop).not.toContain(fileFor(0));
+      expect(stop).toContain(fileFor(1));
+      expect(stop).toContain(fileFor(1024));
+    });
   });
 
   it.skipIf(process.platform === "win32")(
@@ -2769,4 +2879,70 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
       expect(failure.message).not.toContain(absent);
     },
   );
+
+  it("does not let an older before_agent_start clear a newer session_start cliNotice", async () => {
+    homeWithFreshSweep();
+    const bin1 = sandbox();
+    const gate1 = join(bin1, "gate1");
+    const launcher1 = join(bin1, "docks-kit");
+    writeFileSync(
+      launcher1,
+      `#!/bin/sh\nwhile [ -d '${bin1}' ] && [ ! -e '${gate1}' ]; do sleep 0.02; done\nprintf '%s\\n' '1.2.9'\n`,
+    );
+    chmodSync(launcher1, 0o755);
+
+    const bin2 = sandbox();
+    const launcher2 = join(bin2, "docks-kit");
+    writeFileSync(launcher2, "#!/bin/sh\nprintf '%s\\n' '1.10.0'\n");
+    chmodSync(launcher2, 0o755);
+
+    const loaded = await loadFrom(npmInstall());
+    vi.stubEnv("PATH", `${bin1}:/usr/bin:/bin`);
+    await loaded.handlers.get("session_start")?.({}, { cwd: "/w" });
+
+    const firstPrompt = loaded.handlers.get("before_agent_start")?.(PROMPT_EVENT, { cwd: "/w" });
+
+    vi.stubEnv("PATH", `${bin2}:/usr/bin:/bin`);
+    await loaded.handlers.get("session_start")?.({}, { cwd: "/w" });
+    writeFileSync(gate1, "");
+
+    const firstNotice = await versionNotice(loaded, await firstPrompt);
+    expect(firstNotice).toContain(`bun add -g docks-kit@${PLUGIN_VERSION}`);
+
+    const secondNotice = await versionNotice(loaded);
+    expect(secondNotice).toContain("omp plugin upgrade docks-kit-omp");
+
+    expect(
+      await loaded.handlers.get("before_agent_start")?.(PROMPT_EVENT, { cwd: "/w" }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ["0.44.0-rc.2", "0.44.0-rc.1", "bun add -g docks-kit@0.44.0-rc.2"],
+    ["0.44.0-rc.2", "0.44.0-rc.10", "omp plugin upgrade docks-kit-omp"],
+    ["0.44.0-rc.2", "0.44.0-rc.2", undefined],
+    ["0.44.0-alpha", "0.44.0-beta", "omp plugin upgrade docks-kit-omp"],
+    ["0.44.0-alpha.1", "0.44.0-alpha", "bun add -g docks-kit@0.44.0-alpha.1"],
+    ["0.44.0-alpha.beta", "0.44.0-alpha.1", "bun add -g docks-kit@0.44.0-alpha.beta"],
+    ["0.44.0", "0.44.0-rc.1", "bun add -g docks-kit@0.44.0"],
+    ["0.44.0-rc.1", "0.44.0", "omp plugin upgrade docks-kit-omp"],
+  ])(
+    "compares prerelease versions accurately (%s plugin vs %s CLI)",
+    async (pluginVersion, cliVersion, expected) => {
+      cliOnPath(cliVersion);
+      const notice = await cliVersionNotice(pluginVersion);
+      if (expected === undefined) expect(notice).toBeUndefined();
+      else expect(notice).toContain(expected);
+    },
+  );
+
+  it("returns undefined from cliVersionNotice when running the CLI rejects", async () => {
+    const bin = sandbox();
+    const broken = join(bin, "docks-kit");
+    writeFileSync(broken, "#!/nonexistent/docks-kit-interpreter-missing\n");
+    chmodSync(broken, 0o755);
+    vi.stubEnv("PATH", bin);
+
+    await expect(cliVersionNotice(PLUGIN_VERSION)).resolves.toBeUndefined();
+  });
 });

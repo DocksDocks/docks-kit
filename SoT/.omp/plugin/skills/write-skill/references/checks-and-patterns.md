@@ -120,8 +120,8 @@ Skill bodies, `references/`, and generated AGENTS.md or README docs are durable
 docs. Rules and self-check live in [`durable-anchors.md`](durable-anchors.md).
 A skill emitting docs states its needed rules inline, except the line-anchor
 rule (the Self-check section: its prose and its block): other skills point to
-`durable-anchors.md` by a path relative to the citing file and do not restate
-it.
+`skill://write-skill/references/durable-anchors.md` using `skill://<skill>/<path>`
+and do not restate it.
 
 | Check | Applies to | Pass when |
 |---|---|---|

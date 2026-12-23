@@ -18,8 +18,19 @@ function repositoryRoot(dir: string): Promise<string | undefined> {
     execFile(
       "git",
       ["rev-parse", "--show-toplevel"],
-      { cwd: dir, encoding: "utf8", timeout: GIT_TIMEOUT_MS },
-      (error, stdout) => resolve(error ? undefined : path.resolve(stdout.trim())),
+      { cwd: dir, encoding: "utf8", shell: false, timeout: GIT_TIMEOUT_MS, windowsHide: true },
+      (error, stdout) => {
+        if (error) {
+          resolve(undefined);
+          return;
+        }
+        const trimmed = stdout.trim();
+        if (trimmed === "") {
+          resolve(undefined);
+          return;
+        }
+        resolve(fs.promises.realpath(trimmed).catch(() => path.resolve(trimmed)));
+      },
     );
   });
 }
@@ -36,8 +47,12 @@ const exists = (file: string): Promise<boolean> =>
 // exist now. The walk stops at the file system root at the latest, because that root exists.
 async function existingFolder(file: string): Promise<string> {
   let dir = path.dirname(file);
-  while (!(await exists(dir))) dir = path.dirname(dir);
-  return fs.promises.realpath(dir);
+  while (!(await exists(dir))) {
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return fs.promises.realpath(dir).catch(() => path.resolve(dir));
 }
 
 // The nearest node of `dir`, as a path relative to `root`, or null when the nearest AGENTS.md

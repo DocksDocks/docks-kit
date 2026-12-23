@@ -71,6 +71,18 @@ function installVersion(): string | undefined {
 // ---------------------------------------------------------------- ledger ----
 
 const MAX_REMINDED = 1_024;
+const MAX_PENDING_LEDGER = 1_024;
+const MAX_STASH_SNAPSHOTS = 256;
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 /**
  * Module state shared across sessions of one omp process. A pending entry
@@ -96,7 +108,7 @@ function markReminded(key: string): void {
  */
 function recordResource(resource: HygieneResource): void {
   const key = resourceKey(resource);
-  if (!reminded.has(key)) pendingLedger.set(key, resource);
+  if (!reminded.has(key)) setBounded(pendingLedger, key, resource, MAX_PENDING_LEDGER);
 }
 
 /**
@@ -171,7 +183,7 @@ async function stashesBefore(event: ToolCallEvent, ctx: ExtensionContext): Promi
       if (entries !== undefined) snapshot.set(directory, new Set(entries.map((entry) => entry.id)));
     }),
   );
-  stashSnapshots.set(event.toolCallId, snapshot);
+  setBounded(stashSnapshots, event.toolCallId, snapshot, MAX_STASH_SNAPSHOTS);
 }
 
 /**
@@ -406,7 +418,7 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
       clearTimeout(timer);
     }
     if (content === CHECK_RUNNING) return undefined;
-    cliNotice = undefined;
+    if (cliNotice === pending) cliNotice = undefined;
     return content === undefined
       ? undefined
       : { message: { customType: "docks-kit-cli-version", content, display: true } };
