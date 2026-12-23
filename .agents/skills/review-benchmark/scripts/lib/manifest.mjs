@@ -11,15 +11,21 @@ const REDACTED_KEYS_TOKEN = '<redacted-keys-dir>';
 function normalizeSecretPaths(secretPaths) {
   if (!Array.isArray(secretPaths) || secretPaths.length === 0) return [];
   const expanded = new Set();
+  const addIfSafe = (candidate) => {
+    if (!candidate || candidate === path.parse(candidate).root) return;
+    expanded.add(candidate);
+  };
   for (const raw of secretPaths) {
     if (typeof raw !== 'string') continue;
     const trimmed = raw.trim();
     if (!trimmed) continue;
-    expanded.add(trimmed);
+    if ((trimmed.includes('/') || trimmed.includes('\\')) && !/^[./\\]+$/.test(trimmed)) {
+      addIfSafe(trimmed);
+    }
     const resolved = path.resolve(trimmed);
-    expanded.add(resolved);
+    addIfSafe(resolved);
     try {
-      expanded.add(fs.realpathSync(resolved));
+      addIfSafe(fs.realpathSync(resolved));
     } catch {}
   }
   return [...expanded].sort((left, right) => right.length - left.length);

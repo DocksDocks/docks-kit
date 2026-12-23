@@ -50,6 +50,8 @@ const DEFAULT_RUNS = 1;
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_TIMEOUT_SECONDS = 300;
 const PROBE_TIMEOUT_MS = 60_000;
+const RESERVED_CASE_DIRS = new Set(['snapshot', 'base-instructions']);
+const RUN_INDEX_DIR = /^run-(\d+)$/;
 
 const USAGE = [
   'usage: run.mjs --out <ws> --configs <provider/model:effort[@tier],...> (--preset <dev-smoke-16|dev-smoke-code-8|dev-smoke-plan-8> | --cases <id,...> | --split <dev|heldout>)',
@@ -297,8 +299,7 @@ function parseJsonStreamOutput(stdout) {
     }
     const message = event.type === 'message_end' ? event.message : event.type === 'message' ? event.message : null;
     if (!message || message.role !== 'assistant') continue;
-    const text = extractTextFromContent(message.content).trim();
-    if (text) finalText = text;
+    finalText = extractTextFromContent(message.content).trim();
     if (message.usage && typeof message.usage === 'object') {
       for (const key of ['input', 'cacheRead', 'cacheWrite', 'output']) {
         if (typeof message.usage[key] === 'number' && Number.isFinite(message.usage[key])) {
@@ -426,13 +427,14 @@ function extractHeadlessResult({ sessionDir, stdout, durationMs, config, runDir,
       timing = parseTranscript(entries, sessionFile, config.model);
     } catch {}
     let finalText = '';
+    let hasAssistantMessage = false;
     for (const entry of entries) {
       if (entry.type === 'message' && entry.message?.role === 'assistant') {
-        const text = extractTextFromContent(entry.message.content).trim();
-        if (text) finalText = text;
+        hasAssistantMessage = true;
+        finalText = extractTextFromContent(entry.message.content).trim();
       }
     }
-    const blockText = unwrapFencedMarkdown(finalText || stream.finalText);
+    const blockText = unwrapFencedMarkdown(hasAssistantMessage ? finalText : stream.finalText);
     const readScope =
       runDir && workDir && caseDir && kind
         ? evaluateHeadlessReadScope(entries, {
@@ -606,6 +608,71 @@ async function runProbe({ ompBin, ws, configs, probeTools, signal }) {
   }
 }
 
+function validateHeldoutKeys(selectedCases, keys, redactPaths) {
+  for (const item of selectedCases) {
+    const caseData = item.caseData;
+    const external = Array.isArray(caseData?.external) ? caseData.external : [];
+    if (item.split !== 'heldout' && external.length === 0) continue;
+    if (!keys) {
+      const detail = item.split === 'heldout' ? ` containing ${item.id}.key.json` : '';
+      fail(`case ${item.id} requires --keys <dir>${detail}`);
+    }
+    if (item.split === 'heldout') {
+      const keyFile = path.join(keys, `${item.id}.key.json`);
+      if (!fs.existsSync(keyFile) || !fs.statSync(keyFile).isFile()) {
+        fail(redactSensitiveText(`held-out case ${item.id} is missing key file ${keyFile}`, redactPaths));
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(fs.readFileSync(keyFile, 'utf8'));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        fail(redactSensitiveText(`held-out key file ${keyFile} is not valid JSON: ${message}`, redactPaths));
+      }
+      if (!Array.isArray(parsed) && !Array.isArray(parsed?.known)) {
+        fail(redactSensitiveText(`held-out key file ${keyFile} must contain a known defect list`, redactPaths));
+      }
+    }
+    for (const field of external) {
+      const fileName = caseData[field];
+      if (typeof fileName !== 'string' || !fileName) continue;
+      const extFile = path.join(keys, fileName);
+      if (!fs.existsSync(extFile) || !fs.statSync(extFile).isFile()) {
+        fail(
+          redactSensitiveText(
+            `case ${item.id} external file ${field} (${fileName}) is missing from ${extFile}`,
+            redactPaths,
+          ),
+        );
+      }
+    }
+  }
+}
+
+function pruneStaleRuns(preparedCases, configs, runs) {
+  for (const prepared of preparedCases.values()) {
+    if (!fs.existsSync(prepared.caseDir)) continue;
+    const expectedArmFolders = new Set(configs.map((config) => `${prepared.arm}-${config.name}`));
+    for (const entry of fs.readdirSync(prepared.caseDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name.startsWith('.') || RESERVED_CASE_DIRS.has(entry.name)) continue;
+      const armDir = path.join(prepared.caseDir, entry.name);
+      if (!expectedArmFolders.has(entry.name)) {
+        fs.rmSync(armDir, { recursive: true, force: true });
+        continue;
+      }
+      for (const runEntry of fs.readdirSync(armDir, { withFileTypes: true })) {
+        const match = RUN_INDEX_DIR.exec(runEntry.name);
+        if (!match) continue;
+        const runIndex = Number(match[1]);
+        if (runIndex < 1 || runIndex > runs) {
+          fs.rmSync(path.join(armDir, runEntry.name), { recursive: true, force: true });
+        }
+      }
+    }
+  }
+}
+
 export async function runHeadlessBenchmark(options, deps = {}) {
   const repoRoot = path.resolve(deps.repoRoot ?? REPO_ROOT);
   const pluginRoot = resolvePluginRoot(repoRoot);
@@ -644,6 +711,8 @@ export async function runHeadlessBenchmark(options, deps = {}) {
 
   const selectedCases = resolveCaseSelection({ preset, cases, split }, casesDir);
   if (selectedCases.length === 0) fail('case selection resolved 0 cases');
+
+  validateHeldoutKeys(selectedCases, keys, redactPaths);
 
   const ompVersion = checkVerifiedOmpVersion(ompBin, repoRoot);
 
@@ -706,6 +775,7 @@ export async function runHeadlessBenchmark(options, deps = {}) {
       hasExternalKeys: Boolean(keys),
     });
     writeManifest(ws, manifest, { redactPaths });
+    pruneStaleRuns(preparedCases, configs, runs);
 
     const tasks = [];
     for (let runIndex = 1; runIndex <= runs; runIndex += 1) {
@@ -741,17 +811,27 @@ export async function runHeadlessBenchmark(options, deps = {}) {
     let failedCount = 0;
     let freshCostUsd = 0;
     let cachedCostUsd = 0;
+    let judgeSummary = null;
 
-    const buildSummary = () => ({
-      totalTasks: tasks.length,
-      completedTasks: completedCount,
-      freshTasks: completedCount - cachedCount,
-      cachedTasks: cachedCount,
-      failedTasks: failedCount,
-      totalCostUsd: Number((freshCostUsd + cachedCostUsd).toFixed(6)),
-      freshCostUsd: Number(freshCostUsd.toFixed(6)),
-      cachedCostUsd: Number(cachedCostUsd.toFixed(6)),
-    });
+    const buildSummary = () => {
+      const reviewerCostUsd = Number((freshCostUsd + cachedCostUsd).toFixed(6));
+      const judgeCostUsd =
+        typeof judgeSummary?.costUsd === 'number' && Number.isFinite(judgeSummary.costUsd)
+          ? Number(judgeSummary.costUsd.toFixed(6))
+          : 0;
+      return {
+        totalTasks: tasks.length,
+        completedTasks: completedCount,
+        freshTasks: completedCount - cachedCount,
+        cachedTasks: cachedCount,
+        failedTasks: failedCount,
+        reviewerCostUsd,
+        ...(judgeSummary !== null ? { judgeCostUsd } : {}),
+        totalCostUsd: Number((reviewerCostUsd + judgeCostUsd).toFixed(6)),
+        freshCostUsd: Number(freshCostUsd.toFixed(6)),
+        cachedCostUsd: Number(cachedCostUsd.toFixed(6)),
+      };
+    };
 
     try {
       await runPool(
@@ -934,7 +1014,6 @@ export async function runHeadlessBenchmark(options, deps = {}) {
         { signal: runController.signal },
       );
 
-      let judgeSummary = null;
       if (judge) {
         const { runHeadlessJudge } = await import('./judge.mjs');
         judgeSummary = await runHeadlessJudge(

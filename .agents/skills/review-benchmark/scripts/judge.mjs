@@ -5,7 +5,15 @@ import { hashDirectoryTree, judgmentCacheKey, readCacheEntry, sha256Hex, writeCa
 import { readManifest, redactSensitiveText } from './lib/manifest.mjs';
 import { runPool, spawnProcessGroup } from './lib/process.mjs';
 import { hasProvider, modelFamily, sameModelFamily } from './lib/selectors.mjs';
-import { EFFORT_LEVELS, OMP_COMMAND, PATH_LIST_TOOLS, READ_TOOL, SEARCH_TOOLS, WEB_SEARCH_TOOL } from './omp.mjs';
+import {
+  EFFORT_LEVELS,
+  GREP_TOOL,
+  OMP_COMMAND,
+  PATH_LIST_TOOLS,
+  READ_TOOL,
+  SEARCH_TOOLS,
+  WEB_SEARCH_TOOL,
+} from './omp.mjs';
 import {
   findingsCommand,
   globParts,
@@ -231,15 +239,13 @@ function copyTreeFiltered(
         continue;
       }
       if (!isUnderDir(rootReal, targetReal)) continue;
-      if (stripBenchmark) {
-        const targetRelPosix = path.relative(rootReal, targetReal).split(path.sep).join('/');
-        if (isStrippedBenchmarkRel(targetRelPosix)) continue;
-      }
+      const targetRelPosix = path.relative(rootReal, targetReal).split(path.sep).join('/');
+      if (stripBenchmark && isStrippedBenchmarkRel(targetRelPosix)) continue;
       const stat = fs.statSync(targetReal);
       if (stat.isDirectory()) {
         copyTreeFiltered(targetReal, destPath, {
           rootReal,
-          relPrefix: relPosix,
+          relPrefix: targetRelPosix,
           stripBenchmark,
           visitedDirs,
         });
@@ -285,11 +291,21 @@ export function buildJudgeView(ws, caseIds) {
       }
     }
   }
-  for (const sharedDir of ['trees', 'contracts']) {
-    const srcShared = path.join(ws, sharedDir);
-    if (fs.existsSync(srcShared) && fs.statSync(srcShared).isDirectory()) {
-      copyTreeFiltered(srcShared, path.join(viewDir, sharedDir), { stripBenchmark: sharedDir === 'trees' });
+  const srcTrees = path.join(ws, 'trees');
+  if (fs.existsSync(srcTrees) && fs.statSync(srcTrees).isDirectory()) {
+    const destTrees = path.join(viewDir, 'trees');
+    fs.mkdirSync(destTrees, { recursive: true });
+    for (const entry of fs.readdirSync(srcTrees, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        copyTreeFiltered(path.join(srcTrees, entry.name), path.join(destTrees, entry.name), {
+          stripBenchmark: true,
+        });
+      }
     }
+  }
+  const srcContracts = path.join(ws, 'contracts');
+  if (fs.existsSync(srcContracts) && fs.statSync(srcContracts).isDirectory()) {
+    copyTreeFiltered(srcContracts, path.join(viewDir, 'contracts'), { stripBenchmark: false });
   }
   fs.mkdirSync(path.join(viewDir, 'shards'), { recursive: true });
   return viewDir;
@@ -433,7 +449,8 @@ export function judgeReadScope(toolCalls, judgeViewDir) {
       }
       continue;
     }
-    for (const patternKey of ['pattern', 'glob']) {
+    const patternKeys = name === GREP_TOOL ? ['glob'] : ['pattern', 'glob'];
+    for (const patternKey of patternKeys) {
       const value = call?.[patternKey];
       if (typeof value !== 'string' || !value.trim()) continue;
       const trimmed = value.trim();
@@ -807,8 +824,7 @@ function parseJudgeStreamOutput(stdout) {
     }
     const message = event.type === 'message_end' ? event.message : event.type === 'message' ? event.message : null;
     if (!message || message.role !== 'assistant') continue;
-    const text = extractTextFromContent(message.content).trim();
-    if (text) finalText = text;
+    finalText = extractTextFromContent(message.content).trim();
     const provider = typeof message.provider === 'string' ? message.provider : '';
     const model = typeof message.model === 'string' ? (provider ? `${provider}/${message.model}` : message.model) : null;
     if (model) servedModels.push(model);
@@ -852,10 +868,11 @@ function extractJudgeExecution({ sessionDir, stdout, durationMs, model }) {
       timing = parseTranscript(entries, sessionFile, model);
     } catch {}
     let finalText = '';
+    let hasAssistantMessage = false;
     for (const entry of entries) {
       if (entry.type === 'message' && entry.message?.role === 'assistant') {
-        const text = extractTextFromContent(entry.message.content).trim();
-        if (text) finalText = text;
+        hasAssistantMessage = true;
+        finalText = extractTextFromContent(entry.message.content).trim();
       }
     }
     const servedMessages = (facts.messages ?? []).filter((message) => !message.failed);
@@ -864,7 +881,7 @@ function extractJudgeExecution({ sessionDir, stdout, durationMs, model }) {
     const toolCalls = facts.toolCalls ? enrichToolCallsWithPatterns(entries, facts.toolCalls) : stream.toolCalls;
     return {
       sessionFile,
-      text: finalText || stream.finalText,
+      text: hasAssistantMessage ? finalText : stream.finalText,
       toolCalls,
       servedModels,
       servedEfforts,
@@ -969,16 +986,32 @@ export async function runHeadlessJudge(options, deps = {}) {
     const allAdjudications = [];
     const uncached = [];
     let cachedBundles = 0;
+    const allServedModels = new Set();
+    const allServedEfforts = new Set();
 
     for (const bundle of bundles) {
       if (!noCache) {
         const cached = readCacheEntry(ws, 'judgments', bundle.cacheKey);
+        const cachedServedModels = Array.isArray(cached?.servedModels)
+          ? cached.servedModels.filter((item) => typeof item === 'string' && item.trim().length > 0)
+          : [];
+        const cachedServedEfforts = Array.isArray(cached?.servedEfforts)
+          ? cached.servedEfforts.filter((item) => typeof item === 'string' && item.trim().length > 0)
+          : [];
+        const servedModelsValid =
+          cachedServedModels.length > 0 &&
+          cachedServedModels.every((servedModel) =>
+            reviewerModels.every((reviewerModel) => !sameModelFamily(servedModel, reviewerModel)),
+          );
         if (
           cached &&
+          servedModelsValid &&
           Array.isArray(cached.matches) &&
           Array.isArray(cached.reargued) &&
           Array.isArray(cached.adjudications)
         ) {
+          for (const servedModel of cachedServedModels) allServedModels.add(servedModel);
+          for (const servedEffort of cachedServedEfforts) allServedEfforts.add(servedEffort);
           for (const item of cached.matches) allMatches.push({ ...item, finding: bundle.finding.finding });
           for (const item of cached.reargued) allReargued.push({ ...item, finding: bundle.finding.finding });
           for (const item of cached.adjudications) allAdjudications.push({ ...item, finding: bundle.finding.finding });
@@ -994,8 +1027,6 @@ export async function runHeadlessJudge(options, deps = {}) {
     let totalSeconds = 0;
     let totalCostUsd = 0;
     let retries = 0;
-    const allServedModels = new Set();
-    const allServedEfforts = new Set();
 
     await runPool(
       shards,
@@ -1088,10 +1119,18 @@ export async function runHeadlessJudge(options, deps = {}) {
             const parsed = extractJsonObject(execution.text);
             const validated = validateShardJudgment(parsed, shard);
             const perBundle = splitValidatedByBundle(validated, shard);
+            const sortedServedModels = [...new Set(execution.servedModels)].sort((left, right) =>
+              left.localeCompare(right),
+            );
+            const sortedServedEfforts = [...new Set(execution.servedEfforts)].sort((left, right) =>
+              left.localeCompare(right),
+            );
             for (const bundle of shard.bundles) {
               const item = perBundle.get(bundle.finding.finding);
               writeCacheEntry(ws, 'judgments', bundle.cacheKey, {
                 cacheKey: bundle.cacheKey,
+                servedModels: sortedServedModels,
+                servedEfforts: sortedServedEfforts,
                 matches: item.matches.map(({ known, verdict, reason }) => ({ known, verdict, reason })),
                 reargued: item.reargued.map(({ protected: protectedId, verdict, reason }) => ({
                   protected: protectedId,

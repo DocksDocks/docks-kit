@@ -1597,12 +1597,29 @@ function standaloneStagingDigest({ casePath, commits, hidden, sources }) {
   return hash.digest('hex');
 }
 
-function isStandaloneCaseCurrent({ caseDir, paths, casePath, sources, digest }) {
+function requiredCaseDiffPaths(caseData, paths) {
+  if (!isPlanKind(caseData.kind)) {
+    return [
+      paths.fullDiff,
+      ...Object.values(paths.focus ?? {}),
+      ...(caseData.kind === 'code-delta' ? [paths.deltaDiff] : []),
+    ];
+  }
+  return caseData.kind === 'plan-delta' ? [paths.planDiff] : [];
+}
+
+function isStandaloneCaseCurrent({ caseDir, caseData, paths, casePath, sources, digest }) {
   const marker = path.join(caseDir, '.staged-digest');
   if (!fs.existsSync(marker) || fs.readFileSync(marker, 'utf8').trim() !== digest) return false;
   if (!fs.existsSync(paths.caseFile) || !fs.existsSync(paths.plan) || !fs.existsSync(paths.snapshot)) return false;
+  for (const diffFile of requiredCaseDiffPaths(caseData, paths)) {
+    if (!fs.existsSync(diffFile)) return false;
+  }
   try {
     if (!fs.statSync(paths.snapshot).isDirectory() || fs.readdirSync(paths.snapshot).length === 0) return false;
+    if (!isPlanKind(caseData.kind)) {
+      if (!fs.existsSync(paths.baseInstructions) || !fs.statSync(paths.baseInstructions).isDirectory()) return false;
+    }
     if (!fs.readFileSync(paths.caseFile).equals(fs.readFileSync(casePath))) return false;
     if (!fs.readFileSync(paths.plan).equals(fs.readFileSync(sources.plan))) return false;
     if (sources.previous_review) {
@@ -1621,11 +1638,20 @@ function isStandaloneCaseCurrent({ caseDir, paths, casePath, sources, digest }) 
   return true;
 }
 
-function swapStagedCaseInputs(tempCaseDir, caseDir) {
+function writeDigestAtomically(caseDir, digest) {
+  const marker = path.join(caseDir, '.staged-digest');
+  const temp = path.join(caseDir, `.staged-digest.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
+  fs.writeFileSync(temp, `${digest}\n`);
+  fs.renameSync(temp, marker);
+}
+
+function swapStagedCaseInputs(tempCaseDir, caseDir, digest) {
   if (!fs.existsSync(caseDir)) {
+    writeDigestAtomically(tempCaseDir, digest);
     fs.renameSync(tempCaseDir, caseDir);
     return;
   }
+  fs.rmSync(path.join(caseDir, '.staged-digest'), { force: true });
   const stagedNames = new Set(fs.readdirSync(tempCaseDir));
   const managedDirs = ['snapshot', BASE_INSTRUCTIONS];
   for (const dirName of managedDirs) {
@@ -1657,6 +1683,7 @@ function swapStagedCaseInputs(tempCaseDir, caseDir) {
     }
   }
   fs.rmSync(tempCaseDir, { recursive: true, force: true });
+  writeDigestAtomically(caseDir, digest);
 }
 
 export function prepareStandaloneCaseWorkspace({ repo, casePath, keys, ws }) {
@@ -1673,7 +1700,7 @@ export function prepareStandaloneCaseWorkspace({ repo, casePath, keys, ws }) {
   const commits = caseCommits(repo, caseData, resolvedCase);
   const hidden = hiddenPathspec(repo, caseData);
   const digest = standaloneStagingDigest({ casePath: resolvedCase, commits, hidden, sources });
-  if (!isStandaloneCaseCurrent({ caseDir, paths, casePath: resolvedCase, sources, digest })) {
+  if (!isStandaloneCaseCurrent({ caseDir, caseData, paths, casePath: resolvedCase, sources, digest })) {
     fs.mkdirSync(resolvedWs, { recursive: true });
     const tempCaseDir = path.join(resolvedWs, `.stage-${caseData.id}-${process.pid}-${randomBytes(4).toString('hex')}`);
     const tempPaths = workspacePaths(tempCaseDir, caseData);
@@ -1691,8 +1718,12 @@ export function prepareStandaloneCaseWorkspace({ repo, casePath, keys, ws }) {
       if (!fs.existsSync(tempPaths.snapshot) || fs.readdirSync(tempPaths.snapshot).length === 0) {
         fail(`staged snapshot for case ${caseData.id} is empty`);
       }
-      fs.writeFileSync(path.join(tempCaseDir, '.staged-digest'), `${digest}\n`);
-      swapStagedCaseInputs(tempCaseDir, caseDir);
+      for (const diffFile of requiredCaseDiffPaths(caseData, tempPaths)) {
+        if (!fs.existsSync(diffFile)) {
+          fail(`staged diff ${path.basename(diffFile)} for case ${caseData.id} is missing`);
+        }
+      }
+      swapStagedCaseInputs(tempCaseDir, caseDir, digest);
     } catch (error) {
       fs.rmSync(tempCaseDir, { recursive: true, force: true });
       throw error;

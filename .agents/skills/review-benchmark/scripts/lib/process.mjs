@@ -105,7 +105,6 @@ export function spawnProcessGroup(command, args = [], options = {}) {
       }
       if (finishClose) finishClose();
     }, graceMs);
-    if (typeof graceTimer.unref === 'function') graceTimer.unref();
   };
 
   const onAbort = () => {

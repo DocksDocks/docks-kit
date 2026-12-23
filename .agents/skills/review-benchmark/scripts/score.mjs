@@ -5294,15 +5294,17 @@ export function evaluateHeadlessReadScope(entries, { runDir, workDir, caseDir, f
   const realWork = linkedPath(path.resolve(workDir));
   const outside = new Set(scope.outside);
   for (const call of tools.calls) {
-    for (const key of ['pattern', 'glob']) {
+    const patternKeys = call.name === GREP_TOOL || call.name === 'ast_grep' ? ['glob'] : ['pattern', 'glob'];
+    for (const key of patternKeys) {
       const value = call.arguments?.[key];
       if (typeof value !== 'string' || !value.trim()) continue;
       const trimmed = value.trim();
+      const unprefixed = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
       if (
-        trimmed.includes('..') ||
-        trimmed === '~' ||
-        trimmed.startsWith('~/') ||
-        (path.isAbsolute(trimmed) && (realWork === null || !isUnder(realWork, path.resolve(trimmed))))
+        unprefixed.includes('..') ||
+        unprefixed === '~' ||
+        unprefixed.startsWith('~/') ||
+        (path.isAbsolute(unprefixed) && (realWork === null || !isUnder(realWork, path.resolve(unprefixed))))
       ) {
         outside.add(`${call.name} ${key}: ${trimmed}`);
       }

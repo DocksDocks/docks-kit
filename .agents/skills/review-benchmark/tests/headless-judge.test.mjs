@@ -60,8 +60,23 @@ function buildJudgableWorkspace(root) {
   put(ws, 'code-1/full.diff', 'diff --git a/src/app.mjs b/src/app.mjs\n');
   put(ws, 'code-1/snapshot/src/app.mjs', 'export const value = 1;\n');
   put(ws, 'code-1/snapshot/fixtures/manifest.json', '{"fixture":true}\n');
+  put(ws, 'code-1/snapshot/.agents/skills/review-benchmark/SKILL.md', '# Benchmark skill\n');
   put(ws, 'code-1/snapshot/.agents/skills/review-benchmark/results.md', '# Historical arm leak\n');
   put(ws, 'code-1/snapshot/.agents/skills/review-benchmark/cases/dev/secret.json', '{"known":[]}\n');
+  fs.mkdirSync(path.join(ws, 'code-1/snapshot/.claude/skills'), { recursive: true });
+  fs.symlinkSync(
+    '../../.agents/skills/review-benchmark',
+    path.join(ws, 'code-1/snapshot/.claude/skills/review-benchmark'),
+  );
+  put(ws, 'trees/R-deadbeef/src/app.mjs', 'export const value = 2;\n');
+  put(ws, 'trees/R-deadbeef/.agents/skills/review-benchmark/SKILL.md', '# Tree skill\n');
+  put(ws, 'trees/R-deadbeef/.agents/skills/review-benchmark/results.md', '# Tree historical leak\n');
+  put(ws, 'trees/R-deadbeef/.agents/skills/review-benchmark/cases/dev/secret.json', '{"known":[]}\n');
+  fs.mkdirSync(path.join(ws, 'trees/R-deadbeef/.claude/skills'), { recursive: true });
+  fs.symlinkSync(
+    '../../.agents/skills/review-benchmark',
+    path.join(ws, 'trees/R-deadbeef/.claude/skills/review-benchmark'),
+  );
   put(ws, 'code-1/base-instructions/MANIFEST', 'absent AGENTS.md\n');
 
   const outsideSecret = path.join(root, 'outside-secret.txt');
@@ -383,8 +398,12 @@ test('judgeReadScope rejects home paths, full omp selector escapes, brace globs,
       {
         name: 'grep',
         path: 'code-1/snapshot',
+        pattern: 'a..b',
         resultFiles: ['code-1/snapshot/src/app.mjs', 'code-1/snapshot/fixtures/manifest.json'],
       },
+      { name: 'grep', path: 'code-1/snapshot', pattern: "from '../lib" },
+      { name: 'grep', path: 'code-1/snapshot', pattern: '~/.claude' },
+      { name: 'grep', path: 'code-1/snapshot', pattern: '/usr/bin/env bash' },
     ],
     viewDir,
   );
@@ -398,6 +417,7 @@ test('judgeReadScope rejects home paths, full omp selector escapes, brace globs,
       { name: 'read', path: '~/secret.txt' },
       { name: 'glob', path: '{c,../..}/**' },
       { name: 'glob', path: '.', pattern: '{c,../..}/**' },
+      { name: 'grep', path: 'code-1/snapshot', glob: '../secret/*' },
       { name: 'grep', path: 'code-1/snapshot', resultFiles: ['../findings.json'] },
       { name: 'read', path: 'code-1/snapshot/.agents/skills/review-benchmark/results.md' },
       { name: 'find', path: 'code-1/snapshot' },
@@ -406,7 +426,7 @@ test('judgeReadScope rejects home paths, full omp selector escapes, brace globs,
     ],
     viewDir,
   );
-  assert.equal(bad.outside.length, 11);
+  assert.equal(bad.outside.length, 12);
 });
 
 test('validateShardJudgment rejects invalid verdict and rating enum values', () => {
@@ -519,6 +539,41 @@ test('judge.mjs builds symlink-free blinded .judge-view without results.md/cases
   }
   assert.equal(fs.existsSync(path.join(viewDir, 'code-1', 'snapshot', 'src', 'app.mjs')), true);
   assert.equal(fs.existsSync(path.join(viewDir, 'code-1', 'snapshot', 'internal-link.mjs')), true);
+  assert.equal(
+    fs.existsSync(path.join(viewDir, 'code-1', 'snapshot', '.claude', 'skills', 'review-benchmark', 'SKILL.md')),
+    true,
+  );
+  assert.equal(
+    fs.existsSync(path.join(viewDir, 'code-1', 'snapshot', '.claude', 'skills', 'review-benchmark', 'results.md')),
+    false,
+    'symlink alias .claude/skills/review-benchmark must strip results.md',
+  );
+  assert.equal(
+    fs.existsSync(path.join(viewDir, 'code-1', 'snapshot', '.claude', 'skills', 'review-benchmark', 'cases')),
+    false,
+    'symlink alias .claude/skills/review-benchmark must strip cases/',
+  );
+  assert.equal(fs.existsSync(path.join(viewDir, 'trees', 'R-deadbeef', 'src', 'app.mjs')), true);
+  assert.equal(
+    fs.existsSync(path.join(viewDir, 'trees', 'R-deadbeef', '.agents', 'skills', 'review-benchmark', 'results.md')),
+    false,
+    'trees/<run-label>/ must strip results.md',
+  );
+  assert.equal(
+    fs.existsSync(path.join(viewDir, 'trees', 'R-deadbeef', '.agents', 'skills', 'review-benchmark', 'cases')),
+    false,
+    'trees/<run-label>/ must strip cases/',
+  );
+  assert.equal(
+    fs.existsSync(path.join(viewDir, 'trees', 'R-deadbeef', '.claude', 'skills', 'review-benchmark', 'results.md')),
+    false,
+    'trees/<run-label>/ symlink alias must strip results.md',
+  );
+  assert.equal(
+    fs.existsSync(path.join(viewDir, 'trees', 'R-deadbeef', '.claude', 'skills', 'review-benchmark', 'cases')),
+    false,
+    'trees/<run-label>/ symlink alias must strip cases/',
+  );
   assert.equal(fs.existsSync(path.join(viewDir, 'code-1', 'plan.md')), true);
 
   const judgments = readJson(path.join(ws, 'judgments.json'));
@@ -541,6 +596,8 @@ test('judge.mjs builds symlink-free blinded .judge-view without results.md/cases
   const cachedMeta = await runHeadlessJudge(options, { ompBin: mockOmp });
   assert.equal(cachedMeta.cachedBundles, 4);
   assert.equal(cachedMeta.freshBundles, 0);
+  assert.deepEqual(cachedMeta.servedModels, ['anthropic/claude-opus-5-6']);
+  assert.deepEqual(cachedMeta.servedEfforts, ['high']);
   assert.equal(Number(fs.readFileSync(counterFile, 'utf8').trim()), callsBeforeSecond);
 
   put(ws, 'code-1/snapshot/src/app.mjs', 'export const value = 999;\n');
@@ -580,4 +637,80 @@ test('judge.mjs fails immediately when judge escapes .judge-view via selector or
 
   const viewDir = buildJudgeView(ws, ['code-1']);
   assert.equal(fs.existsSync(path.join(viewDir, 'code-1/snapshot/escape-link.txt')), false);
+});
+
+test('judge.mjs rejects cached judgment bundle whose servedModels shares a family with a newly added reviewer', async () => {
+  const root = makeTempRoot();
+  const { ws, casesDir } = buildJudgableWorkspace(root);
+  const counterFile = path.join(root, 'gemini-cache.count');
+  const firstOmp = writeMockJudgeOmp(root, {
+    servedFallbackModel: 'google/gemini-3-pro',
+    counterFile,
+  });
+
+  const options = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+  ]);
+
+  const firstMeta = await runHeadlessJudge(options, { ompBin: firstOmp });
+  assert.equal(firstMeta.cachedBundles, 0);
+  assert.equal(firstMeta.freshBundles, 4);
+  assert.deepEqual(firstMeta.servedModels, ['anthropic/claude-opus-5-6', 'google/gemini-3-pro']);
+
+  const cacheDir = path.join(ws, '.cache', 'judgments');
+  const cacheFiles = fs.readdirSync(cacheDir).filter((name) => name.endsWith('.json'));
+  assert.ok(cacheFiles.length >= 2);
+  const sampleCached = readJson(path.join(cacheDir, cacheFiles[0]));
+  assert.deepEqual(sampleCached.servedModels, ['anthropic/claude-opus-5-6', 'google/gemini-3-pro']);
+
+  const geminiConfig = {
+    name: 'gemini-2.5-pro-medium',
+    model: 'google/gemini-2.5-pro',
+    effort: 'medium',
+    tier: null,
+  };
+  const geminiRunDir = 'code-1/C1-gemini-2.5-pro-medium/run-1';
+  put(ws, `${geminiRunDir}/prompts/full.txt`, 'agent: test-gemini\n\nReview.\n');
+  put(ws, `${geminiRunDir}/blocks/full.md`, BLOCK_WITH_FINDING);
+  put(ws, `${geminiRunDir}/meta.json`, {
+    config: geminiConfig,
+    reviewers: {
+      full: {
+        seconds: 9,
+        tokens: 900,
+        costUsd: 0.01,
+        requestedTier: null,
+        messages: [{ model: geminiConfig.model, effort: geminiConfig.effort, servedTier: 'default' }],
+        sideCalls: [],
+        ompVersion: VERIFIED_OMP,
+        readScope: { outside: [], missing: [] },
+      },
+    },
+  });
+
+  const secondCounter = path.join(root, 'anthropic-rejudge.count');
+  const anthropicOmp = writeMockJudgeOmp(root, { counterFile: secondCounter });
+  const secondMeta = await runHeadlessJudge(options, { ompBin: anthropicOmp });
+  assert.equal(
+    secondMeta.cachedBundles,
+    0,
+    'cached bundles served by Gemini must be invalidated once a Gemini reviewer is in the workspace',
+  );
+  assert.equal(secondMeta.freshBundles, 6);
+  assert.deepEqual(secondMeta.servedModels, ['anthropic/claude-opus-5-6']);
+  assert.ok(Number(fs.readFileSync(secondCounter, 'utf8').trim()) >= 1);
+
+  const missingServedFile = path.join(cacheDir, cacheFiles[0]);
+  const stripped = readJson(missingServedFile);
+  delete stripped.servedModels;
+  fs.writeFileSync(missingServedFile, `${JSON.stringify(stripped, null, 2)}\n`);
+  const thirdMeta = await runHeadlessJudge(options, { ompBin: anthropicOmp });
+  assert.ok(thirdMeta.freshBundles >= 1, 'cached entry missing servedModels must be treated as a cache miss');
 });
