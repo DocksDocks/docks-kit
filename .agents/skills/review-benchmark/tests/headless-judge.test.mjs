@@ -1130,6 +1130,42 @@ test('judgeReadScope allows URL tail selectors, unwraps whole-quoted lists, and 
   }
 });
 
+test('judgeReadScope treats single-item top-level delimiters as splits and checks outer-quote-stripped forms alongside raw forms', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/sample manifest.json', '{"sample":true}\n');
+  const absPairs = path.join(root, 'pairs.json');
+  put(root, 'pairs.json', '{"cases":[]}\n');
+
+  const allowedReads = ['"code-1/snapshot/fixtures/sample manifest.json,code-1/snapshot/src/app.mjs"'];
+
+  for (const readPath of allowedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+
+  const rejectedReads = [
+    '",../pairs.json"',
+    ',../pairs.json',
+    ',../pairs.json:raw',
+    ',"../pairs.json"',
+    `,${absPairs}`,
+    '"../pairs.json,code-1/snapshot/src/app.mjs" "code-1/snapshot/src/app.mjs"',
+    '"../pairs.json,code-1/snapshot/src/app.mjs","code-1/snapshot/src/app.mjs"',
+    `"${absPairs},code-1/snapshot/src/app.mjs" "code-1/snapshot/src/app.mjs"`,
+    '"code-1/snapshot/src/app.mjs" "../pairs.json,code-1/snapshot/src/app.mjs"',
+    '"../pairs.json,x"y"',
+    `""${absPairs}";"`,
+    `"${absPairs}";`,
+  ];
+
+  for (const readPath of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+});
+
 test('packJudgeShards enforces both maxItems and maxFindings caps across per-case chunking and bin-packing', () => {
   const makeBundle = (caseId, idx, weight) => ({
     caseId,

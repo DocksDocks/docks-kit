@@ -383,6 +383,7 @@ function splitBraceList(raw, isDelimiter) {
   let depth = 0;
   let escaped = false;
   let start = 0;
+  let hasDelimiter = false;
   for (let index = 0; index < raw.length; index += 1) {
     const ch = raw[index];
     if (escaped) {
@@ -396,16 +397,17 @@ function splitBraceList(raw, isDelimiter) {
     } else if (ch === '}') {
       depth = Math.max(0, depth - 1);
     } else if (depth === 0 && isDelimiter(ch)) {
+      hasDelimiter = true;
       parts.push(raw.slice(start, index).trim());
       start = index + 1;
     }
   }
   parts.push(raw.slice(start).trim());
-  return parts.filter(Boolean);
+  return { hasDelimiter, parts: parts.filter(Boolean) };
 }
 
 function splitToolPathList(raw) {
-  return splitBraceList(raw, (ch) => ch === ';').filter((item) => !item.startsWith('!'));
+  return splitBraceList(raw, (ch) => ch === ';').parts.filter((item) => !item.startsWith('!'));
 }
 
 function hasClosingQuote(raw, startIndex, quoteChar) {
@@ -431,6 +433,7 @@ function splitQuotedBraceList(raw, isDelimiter) {
   let quote = null;
   let escaped = false;
   let start = 0;
+  let hasDelimiter = false;
   for (let index = 0; index < raw.length; index += 1) {
     const ch = raw[index];
     if (escaped) {
@@ -452,12 +455,39 @@ function splitQuotedBraceList(raw, isDelimiter) {
     } else if (ch === '}') {
       depth = Math.max(0, depth - 1);
     } else if (depth === 0 && isDelimiter(ch)) {
+      hasDelimiter = true;
       parts.push(raw.slice(start, index).trim());
       start = index + 1;
     }
   }
   parts.push(raw.slice(start).trim());
-  return parts.filter(Boolean);
+  return { hasDelimiter, parts: parts.filter(Boolean) };
+}
+
+function collectReadListForms(raw) {
+  const forms = [];
+  let current = raw.trim();
+  for (let steps = 0; steps < 8; steps += 1) {
+    if (!current) break;
+    const quote = current[0];
+    const hasOuterQuotes =
+      current.length >= 2 && (quote === '"' || quote === "'") && current[current.length - 1] === quote;
+    if (!hasOuterQuotes) {
+      forms.push(current);
+      break;
+    }
+    const inner = current.slice(1, -1).trim();
+    if (!inner.includes(quote)) {
+      current = inner;
+      continue;
+    }
+    forms.push(current);
+    current = inner;
+  }
+  if (current && !forms.includes(current)) {
+    forms.push(current);
+  }
+  return forms;
 }
 
 function isJudgeUrlTarget(norm) {
@@ -480,56 +510,109 @@ function hasExistingLocalTargetInsideRoot(norm, realRoot) {
 }
 
 function expandReadToolPaths(trimmed, realRoot) {
-  const semiParts = new Set([
-    ...splitQuotedBraceList(trimmed, (ch) => ch === ';'),
-    ...trimmed
-      .split(';')
-      .map((item) => item.trim())
-      .filter(Boolean),
-  ]);
+  const isSemi = (ch) => ch === ';';
   const isComma = (ch) => ch === ',';
   const isSpace = (ch) => /\s/.test(ch);
+  const semiParts = new Set();
+  let hasSemiSplit = false;
+  for (const form of collectReadListForms(trimmed)) {
+    const quotedSemi = splitQuotedBraceList(form, isSemi);
+    const braceSemi = splitBraceList(form, isSemi);
+    const hasPlainSemi = form.includes(';');
+    if (quotedSemi.hasDelimiter) {
+      hasSemiSplit = true;
+      for (const item of quotedSemi.parts) semiParts.add(item);
+    }
+    if (braceSemi.hasDelimiter) {
+      hasSemiSplit = true;
+      for (const item of braceSemi.parts) semiParts.add(item);
+    }
+    if (hasPlainSemi) {
+      hasSemiSplit = true;
+      for (const item of form
+        .split(';')
+        .map((piece) => piece.trim())
+        .filter(Boolean)) {
+        semiParts.add(item);
+      }
+      if (!quotedSemi.hasDelimiter && !braceSemi.hasDelimiter) {
+        semiParts.add(form);
+      }
+    }
+  }
+  const segments = hasSemiSplit ? [...semiParts] : [trimmed];
   const expanded = new Set();
-  for (const segment of semiParts) {
+  for (const segment of segments) {
     const norm = normalizeJudgeTargetInput(segment);
     if (isJudgeUrlTarget(norm) || hasExistingLocalTargetInsideRoot(norm, realRoot)) {
       expanded.add(segment);
       continue;
     }
-    const unwrapped =
-      segment.length >= 2 &&
-      (segment[0] === '"' || segment[0] === "'") &&
-      segment[segment.length - 1] === segment[0] &&
-      !segment.slice(1, -1).includes(segment[0])
-        ? segment.slice(1, -1).trim()
-        : segment;
-    const commaParts = splitBraceList(unwrapped, isComma);
-    if (commaParts.length > 1) {
-      for (const cpart of commaParts) {
-        const cnorm = normalizeJudgeTargetInput(cpart);
-        if (isJudgeUrlTarget(cnorm) || hasExistingLocalTargetInsideRoot(cnorm, realRoot)) {
-          expanded.add(cpart);
-        } else {
-          expanded.add(cpart);
-          for (const piece of splitBraceList(cpart, isSpace)) {
+    let splitSegment = false;
+    for (const form of collectReadListForms(segment)) {
+      const comma = splitBraceList(form, isComma);
+      if (comma.hasDelimiter) {
+        splitSegment = true;
+        let allCommaPartsKnown = true;
+        for (const cpart of comma.parts) {
+          const cnorm = normalizeJudgeTargetInput(cpart);
+          if (isJudgeUrlTarget(cnorm) || hasExistingLocalTargetInsideRoot(cnorm, realRoot)) {
+            expanded.add(cpart);
+          } else {
+            allCommaPartsKnown = false;
+            expanded.add(cpart);
+            const cspaces = splitBraceList(cpart, isSpace);
+            if (cspaces.hasDelimiter) {
+              for (const piece of cspaces.parts) {
+                expanded.add(piece);
+              }
+            }
+            const cquotedSpaces = splitQuotedBraceList(cpart, isSpace);
+            if (cquotedSpaces.hasDelimiter) {
+              for (const piece of cquotedSpaces.parts) {
+                expanded.add(piece);
+              }
+            }
+          }
+        }
+        if (!allCommaPartsKnown) {
+          const quotedSpace = splitQuotedBraceList(form, isSpace);
+          if (quotedSpace.hasDelimiter) {
+            for (const piece of quotedSpace.parts) {
+              for (const pform of collectReadListForms(piece)) {
+                const pcomma = splitBraceList(pform, isComma);
+                if (pcomma.hasDelimiter) {
+                  for (const pc of pcomma.parts) {
+                    expanded.add(pc);
+                  }
+                } else {
+                  expanded.add(piece);
+                }
+              }
+            }
+          }
+        }
+        continue;
+      }
+      const space = splitBraceList(form, isSpace);
+      const quotedSpace = splitQuotedBraceList(form, isSpace);
+      if (space.hasDelimiter || quotedSpace.hasDelimiter) {
+        splitSegment = true;
+        if (space.hasDelimiter) {
+          for (const piece of space.parts) {
+            expanded.add(piece);
+          }
+        }
+        if (quotedSpace.hasDelimiter) {
+          for (const piece of quotedSpace.parts) {
             expanded.add(piece);
           }
         }
       }
-      continue;
     }
-    const spaceParts = splitBraceList(unwrapped, isSpace);
-    const quotedSpaceParts = splitQuotedBraceList(unwrapped, isSpace);
-    if (spaceParts.length > 1 || quotedSpaceParts.length > 1) {
-      for (const piece of spaceParts) {
-        expanded.add(piece);
-      }
-      for (const piece of quotedSpaceParts) {
-        expanded.add(piece);
-      }
-      continue;
+    if (!splitSegment) {
+      expanded.add(segment);
     }
-    expanded.add(segment);
   }
   return expanded.size ? [...expanded] : [trimmed];
 }
