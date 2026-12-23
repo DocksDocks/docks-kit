@@ -8,13 +8,12 @@ is not**. Remove a folder with `gio trash -- <path>` on Linux or
 `docks-kit scratch remove <path>`. To remove a path from the git index, run
 `git rm -- <path>`.
 
-The kit `bash.patterns` holds only deny rules and the `trash *` allow. A deny
-stops a command in every session, and nobody can approve it. Under omp's
-default `tools.approvalMode: yolo`, omp runs every other command without a
-question, in the main session and in subagents. This includes an `rm` that no
-deny matches, `git clean`, `git reset --hard`, a force push that no deny
-matches, and a git command that skips the hooks of the repository. The
-trigger rules below still interrupt some of these.
+The kit `bash.patterns` holds only catastrophic deny rules and the `trash *`
+allow. Context-aware command guards live in the `hygiene.ts` `tool_call`
+handler (`hygiene-guards-core.ts`), which parses shell commands and `eval`
+code before execution and returns `{ block: true, reason }` cleanly without
+matching quoted strings or aborting the LLM stream. Five compact trigger rules
+provide an additional streaming backstop.
 
 A prompt rule that you add to `~/.omp/agent/config.yml` survives sync. It
 asks a person in the main session, and a subagent rejects it.
@@ -27,37 +26,58 @@ trigger rules apply to eval too.
 | Command | omp `bash.patterns` |
 | --- | --- |
 | `rm` of `/`, `~`, `$HOME`, or `${HOME}`, quoted or with a trailing `/` | deny |
-| `rm` of `/*` | deny with an `r` or `f` option; plain `rm /*` runs |
+| `rm` of `/*` | deny with an `r` option; `hygiene.ts` blocks `rm /*` too |
 | `HOME=...`, `export HOME=...`, `env HOME=...` | deny |
 | `sudo` before `rm` | deny |
-| `git push --force` or `-f` to `origin main` or `origin master` | deny |
+| `git push --force` or `-f` to `origin main` or `origin master` | deny (plus `hygiene.ts` blocks every force/mirror/prune/`+` push to `main` or `master` and bare force pushes) |
 | Recursive `rm` (`-r`, `-R`, `--recursive`, and the listed clusters) | deny, also behind a prefix (`env`, `xargs`, `nice`, `find -exec`, `git rm -r`) |
-| `rm` with an `r` or `f` option before an absolute path, `--no-preserve-root` | deny |
-| Any other `rm`: one file, several files, a glob, `-f` | run |
+| `rm` with an `r` option before an absolute path, `--no-preserve-root` | deny |
+| Single-file `rm`: one file, `-f /tmp/...`, literal absolute path | run |
 | `find ... -delete`, `find ... -exec rm` (also `-execdir`, `-ok`, `-okdir`), `xargs rm` | deny |
-| A `$` or a backtick anywhere after `git push` in the same command | deny |
-| `git clean`, `git reset --hard`, another `git push` | run |
+| `git push` on feature branches (including `$branch`, `&&`, `--force-with-lease`) | run (parsed `hygiene.ts` guards block force pushes to `main`/`master` and bare `--force`/`-f`) |
+| `git worktree add` | `hygiene.ts` silently allows `<data>/agent-worktrees/<repo>/<name>` and blocks invalid locations |
+| `git clean`, `git reset --hard`, `git stash drop\|clear`, `git rm -r`, hook skips (`--no-verify`, `commit`/`am -n`, `core.hooksPath=...`) | blocked by `hygiene.ts` `tool_call` and `git-safety.md` trigger rule; `git rm -r` is also statically denied by `bash.patterns` (`* rm *-r *`) |
+| Bulk `git checkout -- .`, `git restore .`, `git config --unset core.hooksPath` | blocked by the parsed `hygiene.ts` `tool_call` guard |
 | `git rm -- <path>`, `git worktree remove -- <path>`, `gio trash` | run |
 | `docks-kit scratch remove <path>` | run; the command removes only a path inside the scratch root, the system temporary directory, `/tmp`, or `/var/tmp` (on Windows, only the first two) |
 | `trash <path>` (macOS) | allow |
 
-A `$` or a backtick hides the ref until the shell expands it, so a matcher
-cannot tell `$b` from `+main` or `--force`. When omp refuses a push with
-`Blocked by bash pattern`, write the ref literally: `git push -u origin HEAD`
-for the current branch, and `git push origin --delete <branch-a> <branch-b>`
-for several branches.
+The `hygiene.ts` `tool_call` handler parses shell commands and `eval` code in
+two tiers:
 
-These `git push` forms can force, and omp runs them unless a deny matches: a
-`+` refspec, a long option that starts with `--f` (also abbreviated, as in
-`--for`), `--mirror`, and `-f` or a short-option cluster that holds `f`, such
-as `-vf`. The `git-safety.md` trigger rule forbids each of them.
+- **Hard blocks** stay blocked in every session even after `ask`: catastrophic
+  `rm`/`unlink`/`shred` (root, home, nested system-directory globs, recursive,
+  `--no-preserve-root`, `sudo rm`, `find -delete`/`-exec rm`, `xargs rm`,
+  `HOME=`), force/mirror/prune/`+`/delete pushes to `main` or `master`, bare
+  `--force`/`-f` without lease, hook skips (`--no-verify`, `git commit -n`,
+  `git am -n`, `core.hooksPath` mutations including `git config --unset core.hooksPath`),
+  invalid `git worktree add` paths, global Docker/Podman prunes, bulk recursive
+  `eval` deletion, and nesting-limit overflows.
+- **Ask-gated blocks** stay permanently blocked in subagents, and in the main
+  session stay blocked until an `ask` tool call succeeds immediately before
+  retrying that exact command once with an affirmative, command-specific answer
+  (not errored, timed out, or cancelled; the one-shot pass clears on use, on
+  any intervening tool call, on `session_stop`, or when another ask-gated
+  command blocks): production remote cleanups, remote production Docker/Podman
+  operations, `git reset --hard`, `git clean`, `git checkout -- .`,
+  `git restore .`, `git stash drop`/`clear`, `git rm -r`, and
+  `git branch -D main`/`master`. In the `bash` tool, `git rm -r` is statically
+  denied by `bash.patterns` (`* rm *-r *`), so the `hygiene.ts` post-`ask` pass
+  cannot override static `bash.patterns` denies.
+
+Routine feature-branch pushes, `git branch -D <feature>`, local Docker/Podman
+cleanups, `sqlite3`, `gh run/cache delete`, and non-production remote targets
+run without blocking.
 
 ## Commands that skip the repository's hooks
 
 A git command can skip the hooks of the repository, for example with
-`--no-verify`, `git commit -n`, `git am -n`, or a `core.hooksPath` change.
-No `bash.patterns` rule blocks them. The `git-safety.md` trigger rule forbids
-each hook skip.
+`--no-verify`, `git commit -n`, `git am -n`, or a `core.hooksPath` change
+(including `git config --unset core.hooksPath`). The parsed `hygiene.ts`
+`tool_call` guard blocks every hook-skip form while allowing read-only queries
+such as `git config --get core.hooksPath` and `git config --type path core.hooksPath`.
+The `git-safety.md` trigger rule provides an additional streaming backstop for
+`--no-verify`, `commit`/`am -n`, and `core.hooksPath` assignments.
 
 ## How an agent removes files
 
@@ -101,16 +121,16 @@ each hook skip.
 ## omp trigger rules
 
 omp loads `~/.omp/agent/AGENTS.md` only into main sessions, never into task
-subagents. So the kit puts the command rules into six trigger rules (Time
-Traveling Stream Rules, TTSR) in `SoT/.omp/plugin/rules/`. The kit plugin
-`docks-kit-omp` ships them, and each rule applies to the bash and eval tools.
+subagents. So the kit ships five compact trigger rules (Time Traveling Stream
+Rules, TTSR) in `SoT/.omp/plugin/rules/` alongside the parsed `tool_call`
+guards in `hygiene.ts`. The kit plugin `docks-kit-omp` ships them, and each
+rule applies to the bash and eval tools.
 
 | Rule | What it teaches |
 | --- | --- |
 | `file-removal.md` | Remove only what the task created, and no recursive, directory-mode, home, root, or device removal |
-| `git-safety.md` | No hook skip, no force push, a literal push ref, and an ask before a bulk discard |
+| `git-safety.md` | No hook skip, no force-push to `main` or `master`, and an ask before a bulk discard |
 | `temp-and-background.md` | Servers and watchers as named services, single-run test suites, no global install or scheduled job |
-| `worktree-location.md` | A worktree only at `<data>/agent-worktrees/<repository>/<name>`; it fires on each `git worktree add` |
 | `literal-paths.md` | A literal absolute path, no `~` or `$HOME`, and no `HOME` assignment |
 | `remote-cleanup.md` | A remote cleanup only on a non-production target, and an ask before a production cleanup |
 
@@ -180,58 +200,19 @@ new condition shape needs a new input family in the backstop.
   wins over a later deny.
 - Allow rules apply only to a simple command.
 
-## Gaps
+## Architecture and limits
 
-- **omp, literal `*`**: omp cannot match a literal `*`, so it cannot tell a
-  glob from a file name. The deny list therefore runs `rm ~/*`, `rm $HOME/*`,
-  and `rm /*` without an `r` or `f` option, because a deny rule for them would
-  also deny `rm ~/notes.txt`. The `file-removal.md` trigger rule interrupts
-  these forms and a bare `rm *`, in bash and in eval.
-- **omp, whole-line matching**: omp tests deny rules against the whole command
-  line too, so a pattern can span commands. For example, `rm x && cd ~`,
-  `rm -i a && ls -R /tmp`, and `sudo apt update && rm x` are denied. Run `rm`
-  as its own command. In the same way, a `$` or a backtick after `git push`
-  denies the whole command, such as `git push origin HEAD && echo $?`. omp
-  joins the lines of a command first, so `echo $?` on a later line is denied
-  too. Run `git push` as its own command.
-- **omp, text arguments**: the critical-shape deny also matches text such as
-  `git commit -m "rm -f /tmp/x"`. The `git push` deny matches text that names
-  `git push` before a `$`, such as `git commit -m "git push $b fails"`. Write
-  such a message with `git commit -F`.
-- **omp, prefixed `rm`**: a `* rm ` rule also matches text, so a line such as
-  `echo do not rm -rf b` is denied.
-- **omp, bulk-removal text**: the `* find *-delete*`, `*-exec rm *`, and
-  `*xargs rm` rules also match text, so a line such as
-  `echo use find with -delete` is denied. Write such text to a file instead.
-- **omp, recursive `rm` clusters**: the cluster rules match only the listed
-  clusters: `r` or `R` alone or with `f` and `v`, plus `-ri`, `-ir`, `-Ri`,
-  and `-iR`. They miss another cluster, such as `-rI`, though another deny
-  rule can still match the whole command. The `file-removal.md` trigger rule
-  interrupts every cluster that holds `r`, `R`, or `d`, in bash and in eval.
-- **`git push` beyond the listed words**: a configured `+` refspec in
-  `remote.<name>.push` makes a plain `git push` force. No rule sees git
-  configuration. `git push --delete` and `git push --prune` remove remote
-  branches without force. No kit rule asks for them.
-- **omp, force push to `main` in another spelling**: the force-push deny
-  rules match only `git push --force` or `git push -f`, then
-  `origin main` or `origin master`. Every other force push to `main` runs
-  without a question, such as `git push origin main --force`,
-  `git push -vf origin main`, `git push --force-with-lease origin main`,
-  `git push origin +main`, `git push -f origin HEAD:main`, or
-  `git push --mirror origin`.
-- **omp, force push after a prefix**: the force-push deny rules start with
-  `git push`, not `*`. So a force push to `origin main` after a shell keyword,
-  a wrapper, or a path runs without a check, such as
-  `for r in a; do git push --force origin main; done`,
-  `env git push --force origin main`, or `/usr/bin/git push --force origin main`.
-- **`git -C`**: no rule matches a git subcommand that does not follow `git`
-  directly, such as `git -C . push --force origin main` or
-  `git -C . push origin $b`.
-- **Programs that remove files**: no deny rule covers a program that removes
-  files itself, such as a Python or Node script, or a shell started by omp
-  `eval`. In eval, the `file-removal.md` trigger rule interrupts deletion in
-  code (`os.remove`, `shutil.rmtree`, `fs.rm`, and the like) and the dangerous
-  `rm` forms of `sh(...)`.
+The policy runs in three layers:
+
+1. **Parsed `hygiene.ts` `tool_call` guards (`hygiene-guards-core.ts`)**: parse shell commands and `eval` code before execution and return `{ block: true, reason }` without matching quoted text or aborting the LLM stream. This layer covers shell wrappers (`bash -c`, `eval`, `env -S`, `sudo`, `stdbuf`, `ionice`, `flock`, `timeout`, `taskset`, `chrt`, `find -exec`, heredocs, here-strings, piped literal commands), absolute globs targeting root/home/system directories, all `git push` force/delete/prune/mirror/variable forms, `git -C`, hook skips, bulk discards, strict `<data>/agent-worktrees/<repo>/<name>` validation, Docker/Podman prunes, remote production cleanups, and `eval` shell/recursive-delete calls. Deeply nested commands past the parser recursion cap fail closed.
+2. **Catastrophic `bash.patterns` denies and five compact TTSR rules**: `bash.patterns` provides a static deny backstop for catastrophic `rm`, `sudo rm`, bulk `find`/`xargs` deletions, `HOME=` reassignment, and `git push --force` to `main`/`master`. Five linear-time TTSR rules (`file-removal.md`, `git-safety.md`, `temp-and-background.md`, `literal-paths.md`, `remote-cleanup.md`) add a streaming backstop for both `bash` and `eval`.
+3. **Prose guidance**: `AGENTS.md`, `workspace-hygiene/SKILL.md`, and plan contracts state the same boundary for main sessions and subagents.
+
+Known limits of the static `bash.patterns` layer and git configuration:
+
+- **omp `bash.patterns` whole-line matching**: omp tests `bash.patterns` deny rules against both segments and the whole line, so a static pattern can still match text arguments or adjacent commands (for example, `rm x && cd ~`, `echo do not rm -rf b`, or `echo use find with -delete`). Write messages naming those patterns to a file or run `rm` on its own line.
+- **Configured git push refspecs**: a `+` refspec configured inside `remote.<name>.push` in `.git/config` forces a plain `git push`; no static command guard inspects repository git configuration.
+- **Arbitrary scripts**: a standalone program or script file whose contents are not inline in `bash` or `eval` can remove files directly outside the inline command parser.
 
 ### How `gio trash` empties the trash
 
@@ -242,12 +223,14 @@ only trashes `build`. omp runs every `gio trash` without a prompt.
 
 ## Sync behavior
 
-- The config merge keeps your `bash.patterns` rules. A user deny or prompt
-  comes before every kit allow, so no allow can loosen a deny or a prompt.
-  The merge order: `ompYaml.ts mergeBashPatterns`.
+- The config merge keeps your user-authored `bash.patterns` rules. A user deny
+  or prompt comes before every kit allow, so no allow can loosen a deny or a
+  prompt. The merge order lives in `ompYaml.ts` (`mergeBashPatterns`).
+- Retired kit-shipped patterns listed in `OMP_RETIRED_BASH_PATTERNS`
+  (`cli/src/omp/ompRemovals.ts`) are dropped on upgrade so previously shipped
+  rules that moved to `hygiene.ts` do not linger in deployed `config.yml`.
+  Every user-authored rule stays intact.
 - A repeat sync changes nothing.
-- Sync removes no rule from the deployed `bash.patterns`: a rule that the kit
-  stopped shipping stays until you delete it.
 
 ## Check the deployed rules
 

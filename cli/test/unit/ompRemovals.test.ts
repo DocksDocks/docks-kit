@@ -30,9 +30,11 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, FileSystem, Layer, Result } from "effect";
 import { EngineContext } from "../../src/engine/engineCtx";
 import {
+  OMP_RETIRED_BASH_PATTERNS,
   OMP_RETIRED_VALUES,
   RETIREMENT_MINORS,
   pruneOmpConfig,
+  type OmpRetiredBashPattern,
   type OmpRetiredValue,
 } from "../../src/omp/ompRemovals";
 import { ompSync, ompWriteFolders } from "../../src/omp/ompSync";
@@ -761,11 +763,21 @@ function endedRetirements(
     );
 }
 
+function endedBashRetirements(
+  entries: ReadonlyArray<OmpRetiredBashPattern>,
+  kitVersion: string,
+): Array<string> {
+  return entries
+    .filter((entry) => minorOrdinal(kitVersion) - minorOrdinal(entry.retiredIn) > RETIREMENT_MINORS)
+    .map((entry) => `${entry.approval} ${entry.match} (retired in ${entry.retiredIn})`);
+}
+
 describe("retirement end rule", () => {
   it(`keeps each retirement for ${RETIREMENT_MINORS} minor releases after its own release`, () => {
     expect(
       endedRetirements(OMP_RETIRED_VALUES, KIT_VERSION),
       `delete this entry from OMP_RETIRED_VALUES in cli/src/omp/ompRemovals.ts, and its key from cli/test/fixtures/omp-config-shipped-keys.json unless SoT/.omp/config.yml ships it: docks-kit ${KIT_VERSION} is more than ${RETIREMENT_MINORS} minor releases past its release`,
     ).toEqual([]);
+    expect(endedBashRetirements(OMP_RETIRED_BASH_PATTERNS, KIT_VERSION)).toEqual([]);
   });
 });

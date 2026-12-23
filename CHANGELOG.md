@@ -4,6 +4,9 @@
 
 ### Changed
 
+- Context-aware command guards now run in the `hygiene.ts` `tool_call` handler (`hygiene-guards-core.ts`), parsing shell commands and `eval` code before execution instead of relying on coarse `bash.patterns` globs or large streaming regexes. Routine feature-branch pushes, local Docker and Podman cleanup, single-file `rm -f /tmp/...`, valid `<data>/agent-worktrees/<repo>/<name>` worktrees, `gh run/cache delete`, and non-production remote targets run without false blocks, while catastrophic filesystem, git, container, and remote production operations stay blocked (#745).
+- `docks-kit sync` now retires the eight previously shipped false-positive `bash.patterns` deny globs (`rm *-*[fF]* /*` and `*git push *$*`/`*git push *\`*`) via `OMP_RETIRED_BASH_PATTERNS` while keeping all user-authored rules intact (#745).
+- OMP TTSR rules in `SoT/.omp/plugin/rules/` are rewritten with compact linear regexes (84.2% smaller total size, from 115,533 to 18,239 bytes) and omit `worktree-location.md`, which `hygiene.ts` enforces directly (#745).
 - The omp floor and verified pin move from 19.8.9 to 19.8.11. `docks-kit toolchain check` now reports an omp 19.8.9
   install as `below-floor`. To upgrade, run `omp update`, or use the manager that owns the install.
 

@@ -58,7 +58,6 @@ export const TRIGGER_RULE_NAMES = [
   "file-removal",
   "git-safety",
   "temp-and-background",
-  "worktree-location",
   "literal-paths",
   "remote-cleanup",
 ] as const;

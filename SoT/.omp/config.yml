@@ -134,20 +134,21 @@ bash:
   # matches any text, spaces and slashes included; no escape spells a literal
   # `*`.
   # The kit ships no prompt rule, because a subagent rejects every prompt.
-  # A command that no deny rule matches runs under yolo, unless a prompt rule
-  # that the user added matches it: a plain rm, git rm, git worktree remove,
-  # gio trash, docks-kit scratch remove, git clean, git reset --hard, and
-  # every git push that the denies below do not stop.
+  # Layer 1 context-aware command guards live in hygiene.ts tool_call
+  # (hygiene-guards-core.ts), which blocks dangerous git push forms, bulk
+  # discards, hook skips, invalid worktree paths, dangerous rm globs, global
+  # container prunes, and destructive remote production cleanups while
+  # allowing routine local work.
   # omp checks deny, then prompt, then its critical-command patterns, then
-  # allow. A critical command that no deny or prompt rule matches runs under
-  # yolo, so every rm shape that the critical check can flag is a deny.
+  # allow. bash.patterns holds catastrophic deny backstops (home/root rm,
+  # recursive rm, --no-preserve-root, sudo rm, bulk find/xargs rm, HOME
+  # reassignment, force-push to main/master) and the macOS trash allow.
   patterns:
     # Deny: rm of the home directory or the filesystem root, sudo before rm,
-    # rm with an r or f option before an absolute path, recursive rm (bare, by
-    # path, or after any word such as env, xargs, find -exec, or git), bulk
-    # removal through find -delete, find -exec rm, and xargs rm, HOME
-    # reassignment, a force push to main or master, and a $ or a backtick
-    # after git push.
+    # recursive rm before an absolute path, recursive rm (bare, by path, or
+    # after any word such as env, xargs, find -exec, or git), bulk removal
+    # through find -delete, find -exec rm, and xargs rm, HOME reassignment,
+    # and a force push to main or master.
     - { match: "rm /", approval: deny }
     - { match: "rm / *", approval: deny }
     - { match: "rm * /", approval: deny }
@@ -252,18 +253,12 @@ bash:
     - { match: "*/sudo */rm *", approval: deny }
     - { match: "rm *-*r* /*", approval: deny }
     - { match: "rm *-*R* /*", approval: deny }
-    - { match: "rm *-*f* /*", approval: deny }
-    - { match: "rm *-*F* /*", approval: deny }
     - { match: "rm *--no-preserve-root*", approval: deny }
     - { match: "* rm *-*r* /*", approval: deny }
     - { match: "* rm *-*R* /*", approval: deny }
-    - { match: "* rm *-*f* /*", approval: deny }
-    - { match: "* rm *-*F* /*", approval: deny }
     - { match: "* rm *--no-preserve-root*", approval: deny }
     - { match: "*/rm *-*r* /*", approval: deny }
     - { match: "*/rm *-*R* /*", approval: deny }
-    - { match: "*/rm *-*f* /*", approval: deny }
-    - { match: "*/rm *-*F* /*", approval: deny }
     - { match: "*/rm *--no-preserve-root*", approval: deny }
     - { match: "rm *-r *", approval: deny }
     - { match: "rm *-r", approval: deny }
@@ -457,14 +452,5 @@ bash:
     - { match: "git push -f origin main *", approval: deny }
     - { match: "git push -f origin master", approval: deny }
     - { match: "git push -f origin master *", approval: deny }
-    # A $ or a backtick anywhere after git push: the matcher reads the text
-    # before the shell expands it, so it cannot tell a branch name from +main
-    # or --force. An unquoted value inside a word also splits into more words.
-    # A deny, not a prompt: the agent reads the refusal and writes the ref
-    # literally (git push -u origin HEAD). No person is asked.
-    # The leading * also reaches a git push after a shell keyword such as do,
-    # after a wrapper such as env, and after a path such as /usr/bin/git.
-    - { match: "*git push *$*", approval: deny }
-    - { match: "*git push *`*", approval: deny }
     # Allow: the macOS trash command.
     - { match: "trash *", approval: allow }

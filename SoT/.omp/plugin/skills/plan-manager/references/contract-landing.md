@@ -40,9 +40,9 @@ A yolo run uses Linked branch timing (Yolo runs) instead.
 1. Run `git status --porcelain`. Continue only when it prints nothing. Never
    stash, move, or commit ambient work to make it clean.
 2. If the checkout is dirty, run the checkout check of Worktree hooks. When it
-   passes, ask through `ask` whether to use a separate clean worktree. On
-   approval, run the Worktree steps, and skip items 3 to 5. Otherwise block
-   the plan, and report the dirty paths as Worktree hooks says.
+   passes, run the Worktree steps to work in a separate clean worktree, and
+   skip items 3 to 5. Otherwise block the plan, and report the dirty paths as
+   Worktree hooks says.
 3. Find the plan's branch from both sources below. Reuse it.
 4. Only when neither source names a branch, run
    `gh issue develop <n> --repo <owner/repo> --base <default> --checkout`.
@@ -597,14 +597,10 @@ check that needed it ends. Never stop or remove a resource that the plan did not
 create.
 
 Run each compose command from the directory that started the stack, with the
-same `-p` and `-f` options, also on `docker compose ps`. Before
-`docker compose down`, record the volume names, anonymous volumes included:
-
-```sh
-docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' $(docker compose ps -a -q)
-```
-
-Never add `--volumes`. List the recorded volumes under Kept resources.
+same `-p` and `-f` options, also on `docker compose ps`. For a compose stack
+and volumes that the plan itself created, `docker compose down --volumes` is
+allowed. Never remove a volume that the plan did not create; list any kept
+volumes under Kept resources.
 
 #### After archive
 

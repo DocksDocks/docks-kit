@@ -159,14 +159,18 @@ describe("omp YAML merge", () => {
   it("gives the omp files of release 0.40.0 the shipped model roles and the GPT-6.3 Astra ladder", () => {
     const sotDir = join(REPO_DIR, "SoT", ".omp");
     const sotConfig = read(sotDir, "config.yml");
-    const config = mergeConfig(sotConfig, read(RELEASE_HOME, "config.yml"));
+    const releaseConfigText = read(RELEASE_HOME, "config.yml");
+    const config = mergeConfig(sotConfig, releaseConfigText);
     const sot: unknown = parse(sotConfig);
     if (!Predicate.isObject(sot)) throw new Error("Expected an omp config mapping");
     const display = sot["display"];
     if (display !== undefined && display !== null && typeof display !== "object") {
       throw new Error("Expected an omp display mapping");
     }
-    expect(parse(config)).toEqual({ ...sot, display: { ...display, showTokenUsage: true } });
+    expect(parse(config)).toEqual({
+      ...sot,
+      display: { ...display, showTokenUsage: true },
+    });
     expect(parse(config)).toMatchObject({
       modelRoles: {
         astra: "openai-codex/gpt-6.3-astra:xhigh",
@@ -301,5 +305,96 @@ describe("omp YAML merge", () => {
         },
       });
     }
+  });
+
+  it("drops retired kit bash deny patterns while keeping user-authored rules intact", () => {
+    const sot = read(join(REPO_DIR, "SoT", ".omp"), "config.yml");
+    const deployed = [
+      "bash:",
+      "  patterns:",
+      '    - { match: "rm *-*f* /*", approval: deny }',
+      '    - { match: "*git push *$*", approval: deny }',
+      '    - { match: "*git push *`*", approval: deny }',
+      '    - { match: "user-guard *", approval: deny }',
+      '    - { match: "user-check *", approval: prompt }',
+      "",
+    ].join("\n");
+
+    const merged: unknown = parse(mergeConfig(sot, deployed));
+    if (!Predicate.isObject(merged) || !Predicate.isObject(merged["bash"])) {
+      throw new Error("Expected bash config");
+    }
+    const rawPatterns = merged["bash"]["patterns"];
+    if (!Array.isArray(rawPatterns)) throw new Error("Expected bash.patterns array");
+    const patterns = rawPatterns.map((entry: unknown) => {
+      if (
+        !Predicate.isObject(entry) ||
+        typeof entry["match"] !== "string" ||
+        typeof entry["approval"] !== "string"
+      ) {
+        throw new Error("Malformed bash pattern entry");
+      }
+      return { match: entry["match"], approval: entry["approval"] };
+    });
+    expect(patterns.some((rule) => rule.match === "rm *-*f* /*")).toBe(false);
+    expect(patterns.some((rule) => rule.match === "*git push *$*")).toBe(false);
+    expect(patterns.some((rule) => rule.match === "*git push *`*")).toBe(false);
+    expect(patterns).toContainEqual({ match: "user-guard *", approval: "deny" });
+    expect(patterns).toContainEqual({ match: "user-check *", approval: "prompt" });
+  });
+
+  it("keeps deployed bash patterns with extra whitespace or extra mapping keys instead of treating them as retired", () => {
+    const sot = read(join(REPO_DIR, "SoT", ".omp"), "config.yml");
+    const deployed = [
+      "bash:",
+      "  patterns:",
+      '    - { match: "*git  push *$*", approval: deny }',
+      '    - { match: "rm *-*f* /*", approval: deny, env: { FOO: "1" } }',
+      '    - { match: "*git push *$*", approval: prompt }',
+      '    - { match: "rm *-*f* /*", approval: deny }',
+      "",
+    ].join("\n");
+
+    const merged: unknown = parse(mergeConfig(sot, deployed));
+    if (!Predicate.isObject(merged) || !Predicate.isObject(merged["bash"])) {
+      throw new Error("Expected bash config");
+    }
+    const rawPatterns = merged["bash"]["patterns"];
+    if (!Array.isArray(rawPatterns)) throw new Error("Expected bash.patterns array");
+    expect(
+      rawPatterns.some(
+        (entry: unknown) =>
+          Predicate.isObject(entry) &&
+          entry["match"] === "*git  push *$*" &&
+          entry["approval"] === "deny",
+      ),
+    ).toBe(true);
+    expect(
+      rawPatterns.some(
+        (entry: unknown) =>
+          Predicate.isObject(entry) &&
+          entry["match"] === "rm *-*f* /*" &&
+          entry["approval"] === "deny" &&
+          Predicate.isObject(entry["env"]) &&
+          entry["env"]["FOO"] === "1",
+      ),
+    ).toBe(true);
+    expect(
+      rawPatterns.some(
+        (entry: unknown) =>
+          Predicate.isObject(entry) &&
+          entry["match"] === "*git push *$*" &&
+          entry["approval"] === "prompt",
+      ),
+    ).toBe(true);
+    expect(
+      rawPatterns.some(
+        (entry: unknown) =>
+          Predicate.isObject(entry) &&
+          Object.keys(entry).length === 2 &&
+          entry["match"] === "rm *-*f* /*" &&
+          entry["approval"] === "deny",
+      ),
+    ).toBe(false);
   });
 });

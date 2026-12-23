@@ -39,6 +39,7 @@ import {
   toError,
 } from "./docks-kit-cli-core.ts";
 import {
+  createDockerCheckCache,
   createdStashes,
   creationReminder,
   detectResources,
@@ -53,11 +54,20 @@ import {
   stopReminder,
 } from "./hygiene-core.ts";
 import {
+  type AskPromptEntry,
+  extractAskPromptEntries,
+  guardBashSegments,
+  guardEvalCode,
+  isAskApprovalValid,
+} from "./hygiene-guards-core.ts";
+import {
   commandBaseName,
   lastAbsoluteLine,
   matchesTrigger,
-  QUOTED_OR_ESCAPED,
-  splitShellSegments,
+  ROOT_SCOPE,
+  type ScopedSegment,
+  scopedSegments,
+  ShellNestingLimitError,
 } from "./hygiene-shell-core.ts";
 import { claimSweep, mtimeMs, STAMP_FILE, sweepDue } from "./hygiene-sweep-core.ts";
 
@@ -74,6 +84,8 @@ function installVersion(): string | undefined {
 const MAX_REMINDED = 1_024;
 const MAX_PENDING_LEDGER = 1_024;
 const MAX_STASH_SNAPSHOTS = 256;
+const MAX_PARSED_SEGMENTS = 256;
+const MAX_ASK_PROMPTS = 64;
 
 function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
   map.delete(key);
@@ -142,6 +154,7 @@ function recordResource(resource: HygieneResource): void {
  * tool_result, so that handler removes the snapshot of such a call.
  */
 const stashSnapshots = new Map<string, ReadonlyMap<string, ReadonlySet<string>>>();
+const parsedSegmentsCache = new Map<string, ReadonlyArray<ScopedSegment>>();
 
 function textResult(
   text: string,
@@ -165,9 +178,8 @@ function bashCall(
   return { command, cwd: ctx.cwd };
 }
 
-function mayStash(command: string): boolean {
-  if (!QUOTED_OR_ESCAPED.test(command)) return command.includes("stash");
-  return splitShellSegments(command).some(
+function mayStashSegments(segments: ReadonlyArray<ScopedSegment>): boolean {
+  return segments.some(
     (segment) =>
       segment.words.some((word) => commandBaseName(word).toLowerCase() === "git") &&
       segment.words.includes("stash"),
@@ -189,11 +201,15 @@ function mayStash(command: string): boolean {
  * list git cannot read in that time gets no snapshot, so the call then
  * records no stash there.
  */
-async function stashesBefore(event: ToolCallEvent, ctx: ExtensionContext): Promise<void> {
+async function stashesBefore(
+  event: ToolCallEvent,
+  ctx: ExtensionContext,
+  segments: ReadonlyArray<ScopedSegment>,
+): Promise<void> {
   if (event.toolName !== "bash" || event.toolCallId === undefined) return;
   const command = event.input?.["command"];
-  if (typeof command !== "string" || !mayStash(command)) return;
-  const { stashes } = detectResources(command, ctx.cwd, "", homedir());
+  if (typeof command !== "string" || !mayStashSegments(segments)) return;
+  const { stashes } = detectResources(command, ctx.cwd, "", homedir(), process.platform, segments);
   if (stashes.length === 0) return;
   const snapshot = new Map<string, ReadonlySet<string>>();
   await Promise.all(
@@ -215,7 +231,11 @@ async function resourceLines(
 ): Promise<Array<string>> {
   const id = event.toolCallId;
   const snapshot = id === undefined ? undefined : stashSnapshots.get(id);
-  if (id !== undefined) stashSnapshots.delete(id);
+  const cachedSegments = id === undefined ? undefined : parsedSegmentsCache.get(id);
+  if (id !== undefined) {
+    stashSnapshots.delete(id);
+    parsedSegmentsCache.delete(id);
+  }
   const failed = Object.is(event.isError, true);
   // A failed call can still have added a stash entry, as in
   // `git stash push -q && false`, so the stash lists are compared also then.
@@ -236,6 +256,8 @@ async function resourceLines(
             })
             .join("\n"),
     homedir(),
+    process.platform,
+    cachedSegments,
   );
   const resources: Array<HygieneResource> = failed ? [] : detected.resources;
   resources.push(...(await createdStashes(detected.stashes, snapshot)));
@@ -259,6 +281,35 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
    */
   let sweepError: string | undefined;
   let cliNotice: Promise<string | undefined> | undefined;
+  let pendingAsk:
+    | { readonly toolName: string; readonly command: string; readonly key: string }
+    | undefined;
+  let approvedAskCommand: string | undefined;
+  const askPrompts = new Map<string, ReadonlyArray<AskPromptEntry>>();
+
+  const applyGuardBlock = (
+    blocked:
+      | { readonly block: true; readonly reason: string; readonly tier: "hard" | "ask" }
+      | undefined,
+    toolName: string,
+    rawText: string,
+    isSubagent: boolean,
+  ): { block: true; reason: string } | undefined => {
+    if (blocked === undefined) return undefined;
+    if (isSubagent || blocked.tier === "hard") {
+      return { block: true, reason: blocked.reason };
+    }
+    const trimmed = rawText.trim();
+    const key = `${toolName}\u0000${trimmed}`;
+    if (approvedAskCommand === key) {
+      approvedAskCommand = undefined;
+      pendingAsk = undefined;
+      return undefined;
+    }
+    approvedAskCommand = undefined;
+    pendingAsk = { toolName, command: trimmed, key };
+    return { block: true, reason: blocked.reason };
+  };
 
   pi.registerTool({
     name: "scratch_new",
@@ -324,17 +375,94 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
   });
 
   pi.on("tool_call", async (event, ctx) => {
-    // omp blocks the call when a tool_call handler throws, so a failed stash
-    // read must end here. The call then records no stash.
     try {
-      await stashesBefore(event, ctx);
-    } catch {
-      // Nothing to do: createdStashes finds no snapshot.
+      const isSubagent = ctx.agent?.kind === "sub";
+      if (!isSubagent && event.toolName === "ask") {
+        approvedAskCommand = undefined;
+        if (event.toolCallId !== undefined) {
+          setBounded(
+            askPrompts,
+            event.toolCallId,
+            extractAskPromptEntries(event.input),
+            MAX_ASK_PROMPTS,
+          );
+        }
+        return undefined;
+      }
+      if (!isSubagent && approvedAskCommand !== undefined) {
+        const currentKey =
+          event.toolName === "bash" && typeof event.input?.["command"] === "string"
+            ? `bash\u0000${event.input["command"].trim()}`
+            : event.toolName === "eval" && typeof event.input?.["code"] === "string"
+              ? `eval\u0000${event.input["code"].trim()}`
+              : undefined;
+        if (currentKey !== approvedAskCommand) {
+          approvedAskCommand = undefined;
+        }
+      }
+      if (event.toolName === "bash") {
+        const command = event.input?.["command"];
+        if (typeof command === "string") {
+          const segments = scopedSegments(command, ROOT_SCOPE);
+          const blocked = applyGuardBlock(
+            guardBashSegments(segments, ctx.cwd, homedir(), process.env, isSubagent),
+            "bash",
+            command,
+            isSubagent,
+          );
+          if (blocked !== undefined) return blocked;
+          if (event.toolCallId !== undefined) {
+            setBounded(parsedSegmentsCache, event.toolCallId, segments, MAX_PARSED_SEGMENTS);
+          }
+          // omp blocks the call when a tool_call handler throws, so a failed stash
+          // read must end here. The call then records no stash.
+          try {
+            await stashesBefore(event, ctx, segments);
+          } catch {
+            // Nothing to do: createdStashes finds no snapshot.
+          }
+        }
+        return undefined;
+      }
+      if (event.toolName === "eval") {
+        const code = event.input?.["code"];
+        if (typeof code === "string") {
+          const blocked = applyGuardBlock(
+            guardEvalCode(code, ctx.cwd, homedir(), process.env, isSubagent),
+            "eval",
+            code,
+            isSubagent,
+          );
+          if (blocked !== undefined) return blocked;
+        }
+        return undefined;
+      }
+      return undefined;
+    } catch (error) {
+      if (error instanceof ShellNestingLimitError || error instanceof RangeError) {
+        return { block: true, reason: "Command nesting exceeds guard parser limit." };
+      }
+      return { block: true, reason: "Command guard failed to parse tool call." };
     }
-    return undefined;
   });
 
   pi.on("tool_result", async (event, ctx) => {
+    const recordedAskPrompt =
+      event.toolCallId === undefined ? undefined : askPrompts.get(event.toolCallId);
+    if (event.toolCallId !== undefined) {
+      askPrompts.delete(event.toolCallId);
+    }
+    if (ctx.agent?.kind !== "sub" && event.toolName === "ask") {
+      if (
+        pendingAsk !== undefined &&
+        isAskApprovalValid(pendingAsk.command, recordedAskPrompt, event)
+      ) {
+        approvedAskCommand = pendingAsk.key;
+        pendingAsk = undefined;
+      } else {
+        approvedAskCommand = undefined;
+      }
+    }
     let lines: Array<string>;
     try {
       lines = await resourceLines(event, ctx);
@@ -349,22 +477,30 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
   });
 
   pi.on("tool_execution_end", async (event) => {
-    if (event.toolCallId !== undefined) stashSnapshots.delete(event.toolCallId);
+    if (event.toolCallId !== undefined) {
+      stashSnapshots.delete(event.toolCallId);
+      parsedSegmentsCache.delete(event.toolCallId);
+      askPrompts.delete(event.toolCallId);
+    }
     return undefined;
   });
 
   pi.on("session_stop", async (event) => {
+    pendingAsk = undefined;
+    approvedAskCommand = undefined;
+    askPrompts.clear();
     try {
       if (Object.is(event.stop_hook_active, true)) return undefined;
       if (pendingLedger.size === 0) return undefined;
       // Each check holds the resource as it was when this stop started.
       const pending = [...pendingLedger.entries()];
       const stashCache: StashListCache = new Map();
+      const dockerCache = createDockerCheckCache(pending.map(([, resource]) => resource));
       const states = await Promise.all(
         pending.map(async ([key, resource]) => ({
           key,
           resource,
-          exists: await stillExists(resource, stashCache),
+          exists: await stillExists(resource, stashCache, dockerCache),
         })),
       );
       const verified: Array<HygieneResource> = [];

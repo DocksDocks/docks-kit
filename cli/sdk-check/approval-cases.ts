@@ -90,11 +90,9 @@ const DENIED: ReadonlyArray<Row> = [
   // Shapes omp's critical check flags: without a deny, yolo would run them.
   ["rm -rf /*", "deny rm *-*r* /*", "deny"],
   ["rm -rf /home/user/projects/cache", "deny rm *-*r* /*", "deny"],
-  ["rm -f /tmp/x.json", "deny rm *-*f* /*", "deny"],
-  ["rm -f /tmp/*", "deny rm *-*f* /*", "deny"],
   ["rm --no-preserve-root -r build", "deny rm *--no-preserve-root*", "deny"],
   ["find . -exec rm -rf /tmp/x {} +", "deny * rm *-*r* /*", "deny"],
-  ["xargs rm -f /tmp/a", "deny * rm *-*f* /*", "deny"],
+  ["xargs rm -f /tmp/a", "deny *xargs rm *", "deny"],
   ['bash -c "rm -rf /tmp/x"', "deny * rm *-*r* /*", "deny"],
   ["git rm -rf /home/user/projects/x/dir", "deny * rm *-*r* /*", "deny"],
   // sudo as a word anywhere before rm, plain or by path.
@@ -122,25 +120,6 @@ const DENIED: ReadonlyArray<Row> = [
   ["xargs /bin/rm", "deny *xargs */rm", "deny"],
   // Force push to main or master.
   ["git push --force origin main", "deny git push --force origin main", "deny"],
-  // A $ or a backtick anywhere after git push. The matcher reads the text
-  // before the shell expands it, so it cannot tell a branch name from +main or
-  // --force, and an unquoted value inside a word splits into more words. The
-  // deny also reaches a git push after a shell keyword or a wrapper.
-  ["git push origin $BRANCH", "deny *git push *$*", "deny"],
-  ["git push $REMOTE main", "deny *git push *$*", "deny"],
-  ['B=$(git branch --show-current) && git push -q -u origin "$B"', "deny *git push *$*", "deny"],
-  ["git push origin `git branch --show-current`", "deny *git push *`*", "deny"],
-  ["git push `git remote` main", "deny *git push *`*", "deny"],
-  ["git push origin HEAD:`git branch --show-current`", "deny *git push *`*", "deny"],
-  ["env git push origin `git branch --show-current`", "deny *git push *`*", "deny"],
-  ["git push origin HEAD:$B", "deny *git push *$*", "deny"],
-  ['git push origin "feat/$X"', "deny *git push *$*", "deny"],
-  ["for b in feat/a feat/b; do git push origin --delete $b; done", "deny *git push *$*", "deny"],
-  ["env GIT_TRACE=1 git push origin $BRANCH", "deny *git push *$*", "deny"],
-  // Accepted false positives: a later $ in the same command, and text that
-  // names git push before a $.
-  ["git push origin HEAD && echo $?", "deny *git push *$*", "deny"],
-  ['git commit -m "note: git push origin $B is denied"', "deny *git push *$*", "deny"],
 ];
 
 /** Commands that run under the kit rules. */
@@ -240,7 +219,12 @@ const ALLOWED: ReadonlyArray<Row> = [
   // not an option cluster.
   ["rm file.txt", "exec", "allow"],
   ["rm /home/user/projects/x/file.txt", "exec", "allow"],
+  ["rm -f /tmp/x.json", "exec", "allow"],
   ["rm -- /tmp/x.json", "exec", "allow"],
+  ["git push origin $BRANCH", "exec", "allow"],
+  ['B=$(git branch --show-current) && git push -q -u origin "$B"', "exec", "allow"],
+  ["git push origin HEAD && echo $?", "exec", "allow"],
+  ['git commit -m "note: git push origin $B is allowed"', "exec", "allow"],
   ["rm -f file.txt", "exec", "allow"],
   ["rm a.txt b.txt", "exec", "allow"],
   ["rm *", "exec", "allow"],

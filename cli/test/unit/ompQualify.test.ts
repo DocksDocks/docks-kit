@@ -331,7 +331,7 @@ describe.skipIf(WINDOWS)(
         "discovery",
       ]);
       expectSummary(run, "MISMATCH discovery", 1);
-      expect(check(run, "discovery")["counts"]).toMatchObject({ differences: 12 });
+      expect(check(run, "discovery")["counts"]).toMatchObject({ differences: 10 });
     });
 
     it("reports a rule that both lists of a report name as invalid", () => {
@@ -341,7 +341,7 @@ describe.skipIf(WINDOWS)(
         ["--checks", "discovery"],
       );
       expectSummary(run, "INVALID discovery", 1);
-      expect(check(run, "discovery")["counts"]).toMatchObject({ invalid: 12 });
+      expect(check(run, "discovery")["counts"]).toMatchObject({ invalid: 10 });
     });
 
     it("on SIGINT during rules cases, starts no new case, stops each case, removes its home, and exits 130", async () => {
