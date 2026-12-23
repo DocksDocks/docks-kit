@@ -165,7 +165,7 @@ export function useDebouncedValue<T>(value: T, delay: number): T {
 ```
 
 <constraint>
-Cleanup is mandatory for every subscription effect. Always return `() => unsubscribe()` (or `() => clearTimeout(id)`, `() => mql.removeEventListener(...)`, etc.). Strict Mode double-invokes effects in development; a missing cleanup surfaces as a leak in dev and is a real leak in production.
+Cleanup is mandatory for every subscription effect. Always return `() => unsubscribe()` (or `() => clearTimeout(id)`, `() => mql.removeEventListener(...)`, etc.). In development, React Strict Mode runs setup, cleanup, and setup again while the component stays mounted (a missing cleanup shows up as a leak in development and is a real leak in production). Cleanup must only undo what its own setup started. If cleanup writes shared state that outlives that effect run (a ref, cache, or lifecycle flag), reset it in setup; never mark a component permanently closed or unmounted in cleanup without clearing that mark in setup. Keep per-run cancellation flags local to each setup so earlier cancelled runs stay cancelled.
 </constraint>
 
 ## Gotchas
