@@ -20,6 +20,7 @@
  * it without a package install. No subprocess uses a command interpreter.
  */
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -71,6 +72,18 @@ function installVersion(): string | undefined {
 // ---------------------------------------------------------------- ledger ----
 
 const MAX_REMINDED = 1_024;
+const MAX_PENDING_LEDGER = 1_024;
+const MAX_STASH_SNAPSHOTS = 256;
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 /**
  * Module state shared across sessions of one omp process. A pending entry
@@ -90,13 +103,35 @@ function markReminded(key: string): void {
   }
 }
 
+function isStalePathResource(resource: HygieneResource): boolean {
+  switch (resource.kind) {
+    case "worktree":
+    case "scratch":
+    case "tempDir":
+    case "tempFile":
+      return !existsSync(resource.path);
+    default:
+      return false;
+  }
+}
+
+function reclaimStalePending(): void {
+  for (const [key, resource] of pendingLedger) {
+    if (isStalePathResource(resource)) pendingLedger.delete(key);
+  }
+}
+
 /**
  * Resource detection creates a fresh object for each creation. A pending stop
  * checks that object's identity before it applies its result. Reminded keys stay skipped.
  */
 function recordResource(resource: HygieneResource): void {
   const key = resourceKey(resource);
-  if (!reminded.has(key)) pendingLedger.set(key, resource);
+  if (reminded.has(key)) return;
+  if (!pendingLedger.has(key) && pendingLedger.size >= MAX_PENDING_LEDGER) {
+    reclaimStalePending();
+  }
+  setBounded(pendingLedger, key, resource, MAX_PENDING_LEDGER);
 }
 
 /**
@@ -171,7 +206,7 @@ async function stashesBefore(event: ToolCallEvent, ctx: ExtensionContext): Promi
       if (entries !== undefined) snapshot.set(directory, new Set(entries.map((entry) => entry.id)));
     }),
   );
-  stashSnapshots.set(event.toolCallId, snapshot);
+  setBounded(stashSnapshots, event.toolCallId, snapshot, MAX_STASH_SNAPSHOTS);
 }
 
 /**
@@ -406,7 +441,7 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
       clearTimeout(timer);
     }
     if (content === CHECK_RUNNING) return undefined;
-    cliNotice = undefined;
+    if (cliNotice === pending) cliNotice = undefined;
     return content === undefined
       ? undefined
       : { message: { customType: "docks-kit-cli-version", content, display: true } };
