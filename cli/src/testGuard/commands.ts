@@ -3,6 +3,7 @@ import { resolve, win32 } from "node:path";
 import { Effect, Schema } from "effect";
 
 import { printable } from "../runtime/errorText";
+import { rawPlatform } from "../runtime/os";
 import { TestFiles, type TestEntryType } from "./files";
 import { isScriptPath, isTestFileName, scanTestSource } from "./scan";
 
@@ -21,10 +22,9 @@ export const displayPath = (path: string, platform: NodeJS.Platform): string =>
 
 const EDITOR_READABLE = { keepFormatCharacters: true } as const;
 
-const show = (path: string): string =>
-  printable(displayPath(path, process.platform), EDITOR_READABLE);
+const show = (path: string): string => printable(displayPath(path, rawPlatform()), EDITOR_READABLE);
 
-const isWindows = (): boolean => process.platform === "win32";
+const isWindows = (): boolean => rawPlatform() === "win32";
 
 const isSeparator = (character: string | undefined): boolean =>
   character === "/" || (isWindows() && character === "\\");

@@ -593,7 +593,8 @@ export const routingGaps = Effect.fn("agentDocs.routingGaps")(function* (
 
 const latin1 = (text: string): string => Buffer.from(text, "utf8").toString("latin1");
 const URL_TEXT = /https?:\/\/[^ )>]*/gu;
-const QUOTED = new RegExp(`"[^"]*"|${latin1("“")}[^${latin1("”")}]*${latin1("”")}`, "gu");
+const CURLY_CLOSE = latin1("”");
+const QUOTED = new RegExp(`"[^"]*"|${latin1("“")}(?:(?!${CURLY_CLOSE}).)*${CURLY_CLOSE}`, "gu");
 const STEP_NUMBER = /(phase|step|tier)[ -]?[0-9]+/gu;
 const LINE_ANCHOR_GLOBAL = /[A-Za-z0-9_./-]+\.[A-Za-z]+:[0-9]+/gu;
 const TIME_RELATIVE = /(^|[^a-z])(currently|as of|now has|recently)([^a-z]|$)/u;

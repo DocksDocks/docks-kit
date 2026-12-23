@@ -155,7 +155,7 @@ function usageText() {
 // ---------- parent ----------
 
 /**
- * The home folder of `docks-kit scratch new` (engineHome of cli/src/engine-native/home.ts) as a real path, so a
+ * The home folder of `docks-kit scratch new` (engineHome of cli/src/runtime/home.ts) as a real path, so a
  * trailing `/` or a symbolic link goes; capture checks it, gives it to both scratch commands as HOME, and gives it to
  * redact.mjs as `--home`.
  */
@@ -170,7 +170,7 @@ function homeFolder() {
 
 /**
  * The scratch base of the real home folder `home`, the folder in which `docks-kit scratch new` makes its folder
- * (scratchRoot of cli/src/engine-native/scratch.ts), and the first folder on its path that `docks-kit scratch remove`
+ * (scratchRoot of cli/src/scratch/scratch.ts), and the first folder on its path that `docks-kit scratch remove`
  * would not trust, or that cannot be verified, as untrustedPart of capture-flow.mjs gives it (`bad`), or undefined: the
  * walk reads the parts from `/` down to the base and ends at the first missing part. A sticky part with a group or
  * other write needs its next part to exist and to belong to root or to you, so only the base itself may be such a

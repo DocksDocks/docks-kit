@@ -19,7 +19,7 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, FileSystem, Layer, Predicate } from "effect";
 import { systemError } from "effect/PlatformError";
 
-import type { Ctx } from "../../src/engine/index";
+import type { Ctx } from "../../src/engine/native";
 import { DEPENDENCIES } from "../../src/toolchain/deps";
 import { p } from "../../src/runtime/pathJoin";
 import { makeLogger } from "../../src/runtime/logger";

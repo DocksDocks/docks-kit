@@ -32,6 +32,7 @@ export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (confi
       { errorMessage, printable },
       { p },
       { engineHome },
+      { rawPlatform },
       {
         displayTier,
         FAST_ON_TIER,
@@ -46,6 +47,7 @@ export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (confi
         import("../runtime/errorText"),
         import("../runtime/pathJoin"),
         import("../runtime/home"),
+        import("../runtime/os"),
         import("../omp/ompFastMode"),
         import("../omp/ompPaths"),
         import("../engine/syncLocks"),
@@ -57,7 +59,7 @@ export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (confi
     } as const;
     const onTier = config.ultrafast ? ULTRAFAST_ON_TIER : FAST_ON_TIER;
     const home = engineHome(process.env);
-    const agentDir = (yield* ompPaths({ home, env: process.env, platform: process.platform }))
+    const agentDir = (yield* ompPaths({ home, env: process.env, platform: rawPlatform() }))
       .agentDir;
 
     const fail = (message: string, code: number) => bail(printable(message), code);

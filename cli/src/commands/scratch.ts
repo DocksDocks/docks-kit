@@ -19,6 +19,7 @@ export const scratchCommand = Command.make("scratch", { action, operands }, (con
       { errorMessage },
       { nodeError },
       { engineHome },
+      { rawPlatform },
       { allowedRemovalRoots, createScratchDir, removeTemporaryPaths, scratchRoot },
     ] = yield* Effect.promise(() =>
       Promise.all([
@@ -26,6 +27,7 @@ export const scratchCommand = Command.make("scratch", { action, operands }, (con
         import("../runtime/errorText"),
         import("../runtime/fileText"),
         import("../runtime/home"),
+        import("../runtime/os"),
         import("../scratch/scratch"),
       ]),
     );
@@ -51,7 +53,7 @@ export const scratchCommand = Command.make("scratch", { action, operands }, (con
           home,
           scratch: scratchRoot(home),
           tmp: tmpdir(),
-          platform: process.platform,
+          platform: rawPlatform(),
         }).pipe(Effect.catchTag("PlatformError", (error) => Effect.die(nodeError(error))));
         const completed = Array.from<RemovalOutcome | undefined>({
           length: config.operands.length,
