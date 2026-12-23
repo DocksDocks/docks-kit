@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -131,11 +131,15 @@ function producerIds(): string[] {
 async function runDecisions(
   command: unknown,
   cases: ReadonlyArray<NodeJS.ProcessEnv>,
+  timeoutMs = SPAWN_TIMEOUT_MS,
 ): Promise<ReadonlyArray<number | null>> {
   if (typeof command !== "string") throw new Error("Missing workflow decision");
   if (cases.length === 0) return [];
   const statuses = Array.from<number | null>({ length: cases.length });
   let next = 0;
+  let failed = false;
+  let firstError: unknown;
+  const active = new Set<ChildProcess>();
   const concurrency = Math.max(1, Math.min(8, availableParallelism(), cases.length));
   const runOne = (overrides: NodeJS.ProcessEnv): Promise<number | null> =>
     new Promise((resolve, reject) => {
@@ -147,23 +151,39 @@ async function runDecisions(
       const child = spawn(process.execPath, ["-e", command], {
         env,
         stdio: "ignore",
-        timeout: SPAWN_TIMEOUT_MS,
+        timeout: timeoutMs,
         killSignal: "SIGKILL",
       });
-      child.on("error", reject);
-      child.on("close", (code, signal) => {
-        if (signal !== null) reject(new Error(`Workflow decision ended by signal ${signal}`));
-        else resolve(code);
-      });
+      active.add(child);
+      const done = (finish: () => void) => {
+        active.delete(child);
+        finish();
+      };
+      child.on("error", (error) => done(() => reject(error)));
+      child.on("close", (code, signal) =>
+        done(() => {
+          if (signal !== null) reject(new Error(`Workflow decision ended by signal ${signal}`));
+          else resolve(code);
+        }),
+      );
     });
   await Promise.all(
     Array.from({ length: concurrency }, async () => {
-      while (next < cases.length) {
+      while (!failed && next < cases.length) {
         const index = next++;
-        statuses[index] = await runOne(cases[index]);
+        try {
+          statuses[index] = await runOne(cases[index]);
+        } catch (error) {
+          if (!failed) {
+            failed = true;
+            firstError = error;
+            for (const child of active) child.kill("SIGKILL");
+          }
+        }
       }
     }),
   );
+  if (failed) throw firstError;
   return statuses;
 }
 
@@ -450,9 +470,23 @@ describe("on-demand CI", () => {
         if (previousEnvValue === undefined) delete process.env.__CI_POLICY_UNSET_TEST;
         else process.env.__CI_POLICY_UNSET_TEST = previousEnvValue;
       }
-      await expect(runDecisions('process.kill(process.pid, "SIGKILL");', [{}])).rejects.toThrow(
-        /SIGKILL/,
-      );
+      const dir = tempDir("ci-decision-cancel-");
+      const logFile = join(dir, "started.log");
+      const countStarted = () =>
+        existsSync(logFile)
+          ? readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).length
+          : 0;
+      await expect(
+        runDecisions(
+          'require("node:fs").appendFileSync(process.env.LOG_FILE, "x\\n"); setTimeout(() => {}, 5000);',
+          Array.from({ length: 16 }, () => ({ LOG_FILE: logFile })),
+          250,
+        ),
+      ).rejects.toThrow(/SIGKILL/);
+      const startedAtReject = countStarted();
+      expect(startedAtReject).toBeLessThanOrEqual(8);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(countStarted()).toBe(startedAtReject);
     },
     SPAWN_TIMEOUT_MS,
   );
