@@ -947,6 +947,87 @@ test('judgeReadScope splits read semicolon lists and rejects single-slash URLs',
   assert.deepEqual(allowedMixed.outside, []);
 });
 
+test('judgeReadScope normalizes quoted targets, validates www. URLs, and handles comma, space, quoted-brace, bang, and brace-semicolon read lists', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/manifest.json', '{"fixture":true}\n');
+  put(viewDir, 'code-1/snapshot/p.json', '{"a":1,"b":2}\n');
+  put(viewDir, 'code-1/snapshot/has space,comma.txt', 'ok\n');
+  const absManifest = path.join(root, 'manifest.json');
+  put(root, 'manifest.json', '{"secret":true}\n');
+
+  const quotedRejected = [
+    ['https://127.0.0.1:9/x;"../manifest.json"', 'read: "../manifest.json"'],
+    [`https://127.0.0.1:9/x;"${absManifest}"`, `read: "${absManifest}"`],
+    [
+      'https://bun.com/docs;"https://github.com/DocksDocks/docks-kit"',
+      'read: forbidden url "https://github.com/DocksDocks/docks-kit"',
+    ],
+    ['code-1/snapshot/src/app.mjs;"../manifest.json"', 'read: "../manifest.json"'],
+    ["'../manifest.json'", "read: '../manifest.json'"],
+    ['@"../manifest.json"', 'read: @"../manifest.json"'],
+  ];
+
+  for (const [readPath, expectedOutside] of quotedRejected) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [expectedOutside], `expected rejection for ${readPath}`);
+  }
+
+  const wwwRejected = [
+    ['www.github.com/DocksDocks/docks-kit', 'read: forbidden url www.github.com/DocksDocks/docks-kit'],
+    ['www.github.com/DocksDocks/docks', 'read: forbidden url www.github.com/DocksDocks/docks'],
+    [
+      'https://bun.com/docs;www.github.com/DocksDocks/docks-kit',
+      'read: forbidden url www.github.com/DocksDocks/docks-kit',
+    ],
+    [
+      'https://bun.com/docs;"www.github.com/DocksDocks/docks-kit"',
+      'read: forbidden url "www.github.com/DocksDocks/docks-kit"',
+    ],
+  ];
+
+  for (const [readPath, expectedOutside] of wwwRejected) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [expectedOutside], `expected rejection for ${readPath}`);
+  }
+
+  for (const allowedWww of ['www.example.com/docs', 'www.docs.github.com/en/issues']) {
+    const result = judgeReadScope([{ name: 'read', path: allowedWww }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${allowedWww}`);
+  }
+
+  const listRejected = [
+    'code-1/snapshot/src/app.mjs,../manifest.json',
+    'code-1/snapshot/src/app.mjs ../manifest.json',
+    'code-1/snapshot/src/app.mjs,"../manifest.json"',
+    'code-1/snapshot/src/app.mjs "../manifest.json"',
+    'code-1/snapshot/p.json?q="{";../manifest.json',
+    'code-1/snapshot/p.json?q=";../manifest.json',
+    'artifact://1?q="{";../manifest.json',
+    'https://bun.com/docs;!../manifest.json',
+    'https://bun.com/docs;{a;../manifest.json}',
+  ];
+
+  for (const readPath of listRejected) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+
+  const listAllowed = [
+    'code-1/snapshot/src/app.mjs:1-5,10-15',
+    'code-1/snapshot/p.json?q=.a, .b',
+    'code-1/snapshot/has space,comma.txt',
+    'code-1/snapshot/src/app.mjs,code-1/snapshot/fixtures/manifest.json',
+    'code-1/snapshot/src/app.mjs code-1/snapshot/fixtures/manifest.json',
+  ];
+
+  for (const readPath of listAllowed) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+});
+
 test('packJudgeShards enforces both maxItems and maxFindings caps across per-case chunking and bin-packing', () => {
   const makeBundle = (caseId, idx, weight) => ({
     caseId,

@@ -342,6 +342,19 @@ function isForbiddenJudgeViewPath(resolvedPath, realRoot) {
   return FORBIDDEN_JUDGE_FILES.has(path.basename(resolvedPath));
 }
 
+function normalizeJudgeTargetInput(raw) {
+  let value = raw.trim();
+  if (value.startsWith('@')) value = value.slice(1).trim();
+  while (
+    value.length >= 2 &&
+    ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))
+  ) {
+    value = value.slice(1, -1).trim();
+  }
+  if (value.startsWith('@')) value = value.slice(1).trim();
+  return value;
+}
+
 function stripJudgeReadSelectors(rawPath, toolName) {
   let candidate = rawPath.trim();
   if (candidate.startsWith('@')) candidate = candidate.slice(1);
@@ -358,7 +371,7 @@ function stripJudgeReadSelectors(rawPath, toolName) {
   return [...forms];
 }
 
-function splitToolPathList(raw, { dropExclusions = true } = {}) {
+function splitToolPathList(raw) {
   const parts = [];
   let depth = 0;
   let escaped = false;
@@ -381,10 +394,109 @@ function splitToolPathList(raw, { dropExclusions = true } = {}) {
     }
   }
   parts.push(raw.slice(start).trim());
-  return parts.filter((item) => item && (!dropExclusions || !item.startsWith('!')));
+  return parts.filter((item) => item && !item.startsWith('!'));
 }
 
-function expandToolPaths(call) {
+function hasClosingQuote(raw, startIndex, quoteChar) {
+  let escaped = false;
+  for (let index = startIndex; index < raw.length; index += 1) {
+    const ch = raw[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+    } else if (ch === quoteChar) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function splitQuotedBraceList(raw, isDelimiter) {
+  const parts = [];
+  let depth = 0;
+  let quote = null;
+  let escaped = false;
+  let start = 0;
+  for (let index = 0; index < raw.length; index += 1) {
+    const ch = raw[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if ((ch === '"' || ch === "'") && hasClosingQuote(raw, index + 1, ch)) {
+      quote = ch;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth = Math.max(0, depth - 1);
+    } else if (depth === 0 && isDelimiter(ch)) {
+      parts.push(raw.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+  parts.push(raw.slice(start).trim());
+  return parts.filter(Boolean);
+}
+
+function hasExistingLocalTargetInsideRoot(norm, realRoot) {
+  if (!realRoot) return false;
+  for (const candidate of stripJudgeReadSelectors(norm, READ_TOOL)) {
+    const checkVal = normalizeJudgeTargetInput(candidate);
+    if (!checkVal) continue;
+    const resolved = path.isAbsolute(checkVal) ? path.resolve(checkVal) : path.resolve(realRoot, checkVal);
+    if (isInsideRoot(resolved, realRoot) && fs.existsSync(resolved)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function expandReadToolPaths(trimmed, realRoot) {
+  const semiParts = new Set([
+    ...splitQuotedBraceList(trimmed, (ch) => ch === ';'),
+    ...trimmed
+      .split(';')
+      .map((item) => item.trim())
+      .filter(Boolean),
+  ]);
+  const isCommaOrSpace = (ch) => ch === ',' || /\s/.test(ch);
+  const expanded = new Set();
+  for (const segment of semiParts) {
+    const norm = normalizeJudgeTargetInput(segment);
+    if (
+      !/^(?:https?:\/\/|www\.|artifact:\/\/|local:\/\/)/i.test(norm) &&
+      !hasExistingLocalTargetInsideRoot(norm, realRoot)
+    ) {
+      const subParts = splitQuotedBraceList(segment, isCommaOrSpace);
+      if (subParts.length > 1) {
+        for (const part of subParts) expanded.add(part);
+        continue;
+      }
+      if (norm !== segment) {
+        const normParts = splitQuotedBraceList(norm, isCommaOrSpace);
+        if (normParts.length > 1) {
+          for (const part of normParts) expanded.add(part);
+          continue;
+        }
+      }
+    }
+    expanded.add(segment);
+  }
+  return expanded.size ? [...expanded] : [trimmed];
+}
+
+function expandToolPaths(call, realRoot = null) {
   if (typeof call.path !== 'string' || !call.path.trim()) return [];
   const trimmed = call.path.trim();
   if (PATH_LIST_TOOLS.has(call.name)) {
@@ -392,8 +504,7 @@ function expandToolPaths(call) {
     return items.length ? items : [trimmed];
   }
   if (call.name === READ_TOOL) {
-    const items = splitToolPathList(trimmed, { dropExclusions: false });
-    return items.length ? items : [trimmed];
+    return expandReadToolPaths(trimmed, realRoot);
   }
   return [trimmed];
 }
@@ -454,13 +565,16 @@ function isInsideUrlCache(resolved, urlCache) {
 }
 
 function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null) {
-  const trimmed = rawTarget.trim();
-  const unprefixed = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+  const unprefixed = normalizeJudgeTargetInput(rawTarget);
   if (unprefixed === '~' || unprefixed.startsWith('~/')) {
     return `${name}: home path ${rawTarget}`;
   }
   if (/^https?:\/(?!\/)/i.test(unprefixed)) {
     return `${name}: ${rawTarget}`;
+  }
+  if (/^www\./i.test(unprefixed)) {
+    if (unprefixed.includes(';')) return `${name}: ${rawTarget}`;
+    return webPageAllowed(`https://${unprefixed}`) ? null : `${name}: forbidden url ${rawTarget}`;
   }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(unprefixed)) {
     if (/^(?:artifact|local):\/\//i.test(unprefixed)) return null;
@@ -471,9 +585,9 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null) {
     return `${name}: ${rawTarget}`;
   }
 
-  const candidates = stripJudgeReadSelectors(trimmed, name);
+  const candidates = stripJudgeReadSelectors(unprefixed, name);
   for (const candidate of candidates) {
-    const checkVal = candidate.startsWith('@') ? candidate.slice(1) : candidate;
+    const checkVal = normalizeJudgeTargetInput(candidate);
     if (checkVal === '~' || checkVal.startsWith('~/')) {
       return `${name}: home path ${rawTarget}`;
     }
@@ -535,7 +649,7 @@ export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } =
         outside.push(`${name} ${patternKey}: ${trimmed}`);
       }
     }
-    const rawPaths = expandToolPaths(call);
+    const rawPaths = expandToolPaths(call, realRoot);
     for (const rawTarget of rawPaths) {
       const violation = checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache);
       if (violation) outside.push(violation);
