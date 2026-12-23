@@ -2210,7 +2210,7 @@ test('runHeadlessJudge scopes toolResult missingPaths per call occurrence when t
 
 test('judgeReadScope normalizes supplied symlinked judge root aliases in skipped missing target evidence while rejecting unrelated symlinks, traversals, and prefix traps', () => {
   const root = makeTempRoot();
-  const realView = path.join(root, 'real-view');
+  const realView = path.join(root, 'views', 'real');
   const linkView = path.join(root, 'link-view');
   const otherLink = path.join(root, 'other-link');
   put(realView, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
@@ -2218,129 +2218,77 @@ test('judgeReadScope normalizes supplied symlinked judge root aliases in skipped
   fs.symlinkSync(realView, linkView);
   fs.symlinkSync(realView, otherLink);
 
-  const grepRes = judgeReadScope(
-    [
-      {
+  const toolScenarios = [
+    {
+      name: 'grep',
+      cleanPrefix: 'code-1/snapshot/src/app.mjs',
+      targetSuffix: 'code-1/snapshot/.agents/skills/review-benchmark/results.md',
+      baseCall: {
         name: 'grep',
         path: 'code-1/snapshot/src/app.mjs;code-1/snapshot/.agents/skills/review-benchmark/results.md',
         pattern: 'x',
         error: false,
         resultFiles: [path.join(realView, 'code-1/snapshot/src/app.mjs')],
-        missingPaths: [path.join(linkView, 'code-1/snapshot/.agents/skills/review-benchmark/results.md')],
       },
-    ],
-    linkView,
-  );
-  assert.deepEqual(grepRes, {
-    outside: [],
-    missing: ['grep: code-1/snapshot/.agents/skills/review-benchmark/results.md'],
-  });
-
-  const globRes = judgeReadScope(
-    [
-      {
+      evidenceKey: 'missingPaths',
+    },
+    {
+      name: 'glob',
+      cleanPrefix: 'code-1/plan.md',
+      targetSuffix: 'code-1/snapshot/.agents/skills/review-benchmark/cases/*',
+      baseCall: {
         name: 'glob',
         path: 'code-1/plan.md;code-1/snapshot/.agents/skills/review-benchmark/cases/*',
         pattern: '*.md',
         error: false,
         resultFiles: [path.join(realView, 'code-1/plan.md')],
-        missingPaths: [path.join(linkView, 'code-1/snapshot/.agents/skills/review-benchmark/cases/*')],
       },
-    ],
-    linkView,
-  );
-  assert.deepEqual(globRes, {
-    outside: [],
-    missing: ['glob: code-1/snapshot/.agents/skills/review-benchmark/cases/*'],
-  });
-
-  const readRes = judgeReadScope(
-    [
-      {
+      evidenceKey: 'missingPaths',
+    },
+    {
+      name: 'read',
+      cleanPrefix: 'code-1/plan.md',
+      targetSuffix: 'code-1/case.json',
+      baseCall: {
         name: 'read',
         path: 'code-1/plan.md;code-1/case.json',
         error: false,
-        unread: [path.join(linkView, 'code-1/case.json')],
       },
-    ],
-    linkView,
-  );
-  assert.deepEqual(readRes, {
-    outside: [],
-    missing: ['read: code-1/case.json'],
-  });
-
-  const rejectedEvidenceCases = [
-    {
-      name: 'grep',
-      path: 'code-1/snapshot/src/app.mjs;code-1/snapshot/.agents/skills/review-benchmark/results.md',
-      pattern: 'x',
-      error: false,
-      resultFiles: [path.join(realView, 'code-1/snapshot/src/app.mjs')],
-      missingPaths: [path.join(otherLink, 'code-1/snapshot/.agents/skills/review-benchmark/results.md')],
-    },
-    {
-      name: 'glob',
-      path: 'code-1/plan.md;code-1/snapshot/.agents/skills/review-benchmark/cases/*',
-      pattern: '*.md',
-      error: false,
-      resultFiles: [path.join(realView, 'code-1/plan.md')],
-      missingPaths: [path.join(otherLink, 'code-1/snapshot/.agents/skills/review-benchmark/cases/*')],
-    },
-    {
-      name: 'read',
-      path: 'code-1/plan.md;code-1/case.json',
-      error: false,
-      unread: [path.join(otherLink, 'code-1/case.json')],
-    },
-    {
-      name: 'grep',
-      path: 'code-1/snapshot/src/app.mjs;code-1/snapshot/.agents/skills/review-benchmark/results.md',
-      pattern: 'x',
-      error: false,
-      resultFiles: [path.join(realView, 'code-1/snapshot/src/app.mjs')],
-      missingPaths: [path.join(linkView, '../outside/case.json')],
-    },
-    {
-      name: 'glob',
-      path: 'code-1/plan.md;code-1/snapshot/.agents/skills/review-benchmark/cases/*',
-      pattern: '*.md',
-      error: false,
-      resultFiles: [path.join(realView, 'code-1/plan.md')],
-      missingPaths: [path.join(linkView, '../outside/case.json')],
-    },
-    {
-      name: 'read',
-      path: 'code-1/plan.md;code-1/case.json',
-      error: false,
-      unread: [path.join(linkView, '../outside/case.json')],
-    },
-    {
-      name: 'grep',
-      path: 'code-1/snapshot/src/app.mjs;code-1/snapshot/.agents/skills/review-benchmark/results.md',
-      pattern: 'x',
-      error: false,
-      resultFiles: [path.join(realView, 'code-1/snapshot/src/app.mjs')],
-      missingPaths: [`${linkView}-other/code-1/case.json`],
-    },
-    {
-      name: 'glob',
-      path: 'code-1/plan.md;code-1/snapshot/.agents/skills/review-benchmark/cases/*',
-      pattern: '*.md',
-      error: false,
-      resultFiles: [path.join(realView, 'code-1/plan.md')],
-      missingPaths: [`${linkView}-other/code-1/case.json`],
-    },
-    {
-      name: 'read',
-      path: 'code-1/plan.md;code-1/case.json',
-      error: false,
-      unread: [`${linkView}-other/code-1/case.json`],
+      evidenceKey: 'unread',
     },
   ];
-  for (const call of rejectedEvidenceCases) {
-    const res = judgeReadScope([call], linkView);
-    assert.ok(res.outside.length > 0, `expected rejection for ${call.name}`);
-    assert.equal('missing' in res, false, `expected no missing entry for ${call.name}`);
+
+  for (const scenario of toolScenarios) {
+    const cleanEvidence = `${linkView}/${scenario.targetSuffix}`;
+    const cleanRes = judgeReadScope([{ ...scenario.baseCall, [scenario.evidenceKey]: [cleanEvidence] }], linkView);
+    assert.deepEqual(cleanRes, {
+      outside: [],
+      missing: [`${scenario.name}: ${scenario.targetSuffix}`],
+    });
+
+    const rejectedEvidencePaths = [
+      `${linkView}/../${path.basename(linkView)}/${scenario.targetSuffix}`,
+      `${linkView}/../outside/${scenario.targetSuffix}`,
+      `${linkView}-other/${scenario.targetSuffix}`,
+      `${otherLink}/${scenario.targetSuffix}`,
+    ];
+    for (const evidencePath of rejectedEvidencePaths) {
+      const res = judgeReadScope([{ ...scenario.baseCall, [scenario.evidenceKey]: [evidencePath] }], linkView);
+      assert.ok(res.outside.length > 0, `expected rejection for ${scenario.name} with ${evidencePath}`);
+      assert.equal('missing' in res, false, `expected no missing entry for ${scenario.name} with ${evidencePath}`);
+    }
+
+    const targetTraversalRes = judgeReadScope(
+      [
+        {
+          ...scenario.baseCall,
+          path: `${scenario.cleanPrefix};code-1/../${scenario.targetSuffix}`,
+          [scenario.evidenceKey]: [cleanEvidence],
+        },
+      ],
+      linkView,
+    );
+    assert.ok(targetTraversalRes.outside.length > 0, `expected target traversal rejection for ${scenario.name}`);
+    assert.equal('missing' in targetTraversalRes, false, `expected no missing entry for ${scenario.name}`);
   }
 });

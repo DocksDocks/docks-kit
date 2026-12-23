@@ -919,6 +919,7 @@ function collectSkippedMissingTargets(call, name, realRoot, suppliedRoot = realR
     if (
       !norm ||
       /[,\s"']/.test(norm) ||
+      /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(norm) ||
       isDisallowedWindowsPath(norm) ||
       /^(?:~(?:\/|$)|[a-z][a-z0-9+.-]*:\/\/|www\.)/i.test(norm)
     ) {
@@ -940,6 +941,7 @@ function isSkippedMissingTarget(rawTarget, normalizedTarget, skipped, realRoot) 
   if (skipped.exact.has(rawTarget.trim()) || skipped.exact.has(normalizedTarget)) return true;
   if (
     !normalizedTarget ||
+    /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(normalizedTarget) ||
     isDisallowedWindowsPath(normalizedTarget) ||
     /^(?:~(?:\/|$)|[a-z][a-z0-9+.-]*:\/\/|www\.)/i.test(normalizedTarget)
   ) {
