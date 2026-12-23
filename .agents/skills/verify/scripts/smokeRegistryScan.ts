@@ -17,7 +17,7 @@ import {
   TalkTrustError,
 } from "../../../../cli/talk/transport/trustPosix.ts";
 import type { Attribution } from "./smokeScan.ts";
-import { isObject, type Json, type JsonObject } from "./smokeTalkTurns.ts";
+import { isObject, type JsonObject, parseJsonText } from "./smokeTalkTurns.ts";
 
 export const REGISTRY_TIMEOUT_MS = 10_000;
 const POLL_MS = 100;
@@ -41,15 +41,6 @@ interface RegistryFile {
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
-}
-
-function parseJsonText(source: string): Json | undefined {
-  try {
-    const parsed: Json = JSON.parse(source);
-    return parsed;
-  } catch {
-    return undefined;
-  }
 }
 
 function realOrSame(path: string): string {
@@ -201,10 +192,15 @@ const defaultAttributionPolls = Effect.fn("attributionPolls")(function* (
   defaultFolder: string,
   registration: Registration,
   stopAt: number,
+  requireCompletedPoll: boolean,
 ) {
   const realCwd = realOrSame(registration.cwd);
-  for (;;) {
-    if (Date.now() >= stopAt) return undefined;
+  for (let completedPolls = 0; ; completedPolls += 1) {
+    if (Date.now() >= stopAt) {
+      if (requireCompletedPoll && completedPolls === 0)
+        return yield* Effect.die(new Error("no completed registry poll"));
+      return undefined;
+    }
     const hit = yield* attributionPollStep(privateFolder, defaultFolder, registration, realCwd);
     if (hit !== undefined) return hit;
     yield* Effect.sleep(POLL_MS);
@@ -230,19 +226,32 @@ const finalScanProblem = Effect.fn("finalScanProblem")(function* (
     .join("; ");
 });
 
+export interface ScanChildOptions {
+  readonly registryTimeoutMs?: number;
+  readonly requireCompletedPoll?: boolean;
+}
+
 function scanProgram(
   request: JsonObject,
+  options: ScanChildOptions,
 ): Effect.Effect<JsonObject, never, TalkPosixSystem> | undefined {
+  const timeoutMs = options.registryTimeoutMs ?? REGISTRY_TIMEOUT_MS;
   const defaultFolder = text(request["defaultFolder"]);
   const stopAt = request["stopAt"];
   if (defaultFolder === undefined || typeof stopAt !== "number" || !Number.isFinite(stopAt))
     return undefined;
-  if (stopAt > Date.now() + REGISTRY_TIMEOUT_MS) return undefined;
+  if (stopAt > Date.now() + timeoutMs) return undefined;
   if (request["kind"] === "attribution") {
     const privateFolder = text(request["privateFolder"]);
     const registration = registrationOf(request["registration"]);
     if (privateFolder === undefined || registration === undefined) return undefined;
-    return defaultAttributionPolls(privateFolder, defaultFolder, registration, stopAt).pipe(
+    return defaultAttributionPolls(
+      privateFolder,
+      defaultFolder,
+      registration,
+      stopAt,
+      options.requireCompletedPoll === true,
+    ).pipe(
       Effect.map((attribution): JsonObject =>
         attribution === undefined
           ? { kind: "attribution", status: "none" }
@@ -269,10 +278,13 @@ function scanProgram(
   );
 }
 
-export async function runScanChild(source: string): Promise<number> {
+export async function runScanChild(
+  source: string,
+  options: ScanChildOptions = {},
+): Promise<number> {
   const request = parseJsonText(source);
   if (!isObject(request)) return 2;
-  const program = scanProgram(request);
+  const program = scanProgram(request, options);
   if (program === undefined) return 2;
   const result = await Effect.runPromise(
     program.pipe(Effect.provide(TalkPosixSystem.layer), Effect.result),

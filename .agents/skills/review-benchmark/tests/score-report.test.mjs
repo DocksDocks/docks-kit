@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'vitest';
-import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
 import { focusesForPath } from '../scripts/prepare.mjs';
 import * as score from '../scripts/score.mjs';
 import {
@@ -50,10 +48,10 @@ import {
   readJson,
   readText,
   roundWorkspace,
+  scoreCli,
   scoringFixture,
   sessionRecord,
   scratch,
-  SCRIPTS_DIR,
   SPEC_BLOCK,
   tableAfter,
   taskMessage,
@@ -300,8 +298,6 @@ test('the findings and pairs commands pair the path of a continuation command sp
     split: 'dev',
     known: [known('K1', 'src/b.ts:4'), known('K2', 'src/c.ts:4')],
   });
-  const scoreCli = (...args) =>
-    spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), ...args], { encoding: 'utf8' });
   const findings = scoreCli('findings', ws);
   assert.equal(findings.status, 0, findings.stderr);
   assert.deepEqual(
@@ -416,7 +412,7 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
       '',
     ].join('\n'),
   );
-  const findings = spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'findings', ws], { encoding: 'utf8' });
+  const findings = scoreCli('findings', ws);
   assert.equal(findings.status, 0, findings.stderr);
   const written = readJson(path.join(ws, 'findings.json')).findings;
   assert.deepEqual(
@@ -1434,7 +1430,7 @@ test('report stops on runs of an omp other than the verified pin', () => {
     const original = readJson(meta);
     put(ws, path.relative(ws, meta), { ...original, reviewers: { full: { ...original.reviewers.full, ompVersion: '99.0.0' } } });
   }
-  const cli = spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'report', ws], { encoding: 'utf8' });
+  const cli = scoreCli('report', ws);
   assert.equal(cli.status, 1, cli.stdout);
   assert.equal(cli.stderr, `report: the runs of ${ws} used omp 99.0.0, but ${PIN_ADVICE}\n`);
   assert.equal(fs.existsSync(path.join(ws, 'report.md')), false);
@@ -1493,8 +1489,6 @@ test('report replays two runs with url-search cache reads', () => {
   put(sessions, `parent-1/${first}.jsonl`, toolTranscript(caseDir, 10, [grep], undefined, { results }));
   const live = ['read', { path: '/work/live/src/sync.mjs' }];
   put(sessions, `parent-1/${second}.jsonl`, toolTranscript(caseDir, 20, [grep, live], undefined, { results }));
-  const scoreCli = (...args) =>
-    spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), ...args], { encoding: 'utf8' });
   const transcripts = scoreCli('transcripts', ws, '--omp-sessions', sessions);
   assert.equal(transcripts.status, 0, transcripts.stderr);
   const report = scoreCli('report', ws);
@@ -1930,7 +1924,7 @@ test('settings gives the transcript reasons of report for each probe run', () =>
   write('C1-pinned', proven(CONFIGS.low, { ompVersion: '99.0.0' }));
   const lowManager = provenCost({ ...managerSetting, effort: 'low' }, 5, 100);
   write('C1-xhigh-fast', { ...proven(fast), managerConfig: managerSetting, manager: { agents: { 'manager-1': lowManager } } });
-  const settings = () => spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'settings', ws], { encoding: 'utf8' });
+  const settings = () => scoreCli('settings', ws);
   const refused = settings();
   assert.equal(refused.status, 1, refused.stdout);
   assert.equal(
@@ -1968,7 +1962,7 @@ test('settings refuses an interrupted probe run that has no prompt of its expect
   put(caseDir, 'case.json', { id: 'probe', kind: 'code', split: 'dev' });
   put(caseDir, 'C1-low/run-1/meta.json', { config: CONFIGS.low, expectedReviewers: ['full'] });
   fs.mkdirSync(path.join(caseDir, 'C1-low/run-1/prompts'));
-  const cli = spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'settings', ws], { encoding: 'utf8' });
+  const cli = scoreCli('settings', ws);
   assert.equal(cli.status, 1, cli.stdout);
   assert.equal(
     cli.stderr,
@@ -1988,7 +1982,7 @@ test('settings refuses an old interrupted probe run without a recorded reviewer 
   put(caseDir, 'case.json', { id: 'probe', kind: 'code', split: 'dev' });
   put(caseDir, 'C1-low/run-1/meta.json', { config: CONFIGS.low });
   fs.mkdirSync(path.join(caseDir, 'C1-low/run-1/prompts'));
-  const cli = spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'settings', ws], { encoding: 'utf8' });
+  const cli = scoreCli('settings', ws);
   assert.equal(cli.status, 1, cli.stdout);
   assert.equal(
     cli.stderr,

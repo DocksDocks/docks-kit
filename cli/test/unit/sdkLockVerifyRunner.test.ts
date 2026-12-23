@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { BUN_RUNTIME } from "../lib/cliEntry";
@@ -1279,5 +1279,157 @@ esac
         }),
     ).catch((caught: unknown) => caught);
     expect(caughtNetworkErr).toBe(networkErr);
+  });
+
+  it("rejects missing, non-string, empty, and unsafe npm pack filenames without reading or writing outside tgz", async () => {
+    const decoyBytes = Buffer.from("decoy-tarball-payload");
+    const decoyIntegrity = `sha512-${createHash("sha512").update(decoyBytes).digest("base64")}`;
+
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly packJson: string;
+      readonly expectedMessage: string;
+      readonly plantDecoy?: boolean;
+    }> = [
+      {
+        label: "undefined filename",
+        packJson: JSON.stringify([{}]),
+        expectedMessage: "npm pack returned no filename",
+      },
+      {
+        label: "null filename",
+        packJson: JSON.stringify([{ filename: null }]),
+        expectedMessage: "npm pack returned no filename",
+      },
+      {
+        label: "non-string filename",
+        packJson: JSON.stringify([{ filename: 42 }]),
+        expectedMessage: "npm pack returned a non-string filename",
+      },
+      {
+        label: "empty filename",
+        packJson: JSON.stringify([{ filename: "" }]),
+        expectedMessage: "npm pack returned an empty filename",
+      },
+      {
+        label: "dot filename",
+        packJson: JSON.stringify([{ filename: "." }]),
+        expectedMessage: 'npm pack returned an unsafe filename: "."',
+      },
+      {
+        label: "dotdot filename",
+        packJson: JSON.stringify([{ filename: ".." }]),
+        expectedMessage: 'npm pack returned an unsafe filename: ".."',
+      },
+      {
+        label: "posix parent escape",
+        packJson: JSON.stringify([{ filename: "../escape.tgz" }]),
+        expectedMessage: 'npm pack returned an unsafe filename: "../escape.tgz"',
+        plantDecoy: true,
+      },
+      {
+        label: "windows parent escape",
+        packJson: JSON.stringify([{ filename: "..\\escape.tgz" }]),
+        expectedMessage: 'npm pack returned an unsafe filename: "..\\\\escape.tgz"',
+      },
+      {
+        label: "nested subpath",
+        packJson: JSON.stringify([{ filename: "sub/nested.tgz" }]),
+        expectedMessage: 'npm pack returned an unsafe filename: "sub/nested.tgz"',
+      },
+      {
+        label: "absolute path",
+        packJson: JSON.stringify([{ filename: "/abs/evil.tgz" }]),
+        expectedMessage: 'npm pack returned an unsafe filename: "/abs/evil.tgz"',
+      },
+      {
+        label: "windows drive relative",
+        packJson: JSON.stringify([{ filename: "C:drive.tgz" }]),
+        expectedMessage: 'npm pack returned an unsafe filename: "C:drive.tgz"',
+      },
+    ];
+
+    const baseManifest = JSON.stringify({
+      name: "sdk-check",
+      dependencies: { "@test/pkg": "0.9.0" },
+    });
+    const baseLock = JSON.stringify({
+      lockfileVersion: 1,
+      packages: {
+        "@test/pkg": ["@test/pkg@0.9.0", "", {}, "sha512-old"],
+      },
+    });
+    const updatedLock = JSON.stringify({
+      lockfileVersion: 1,
+      packages: {
+        "@test/pkg": ["@test/pkg@1.0.0", "", {}, decoyIntegrity],
+      },
+    });
+
+    for (const [index, testCase] of cases.entries()) {
+      const dir = tempFolder();
+      const out = join(dir, `out-${index}`);
+      if (testCase.plantDecoy) {
+        mkdirSync(out, { recursive: true });
+        writeFileSync(join(out, "escape.tgz"), decoyBytes);
+      }
+
+      const logs: Array<string> = [];
+      const logSpy = vi.spyOn(console, "log").mockImplementation((...args: Array<unknown>) => {
+        logs.push(args.map((arg) => String(arg)).join(" "));
+      });
+
+      let ghCalled = false;
+      const mockRun = async (
+        command: string,
+        args: ReadonlyArray<string>,
+        cwd: string,
+      ): Promise<string> => {
+        if (command === "git" && args[1]?.endsWith("package.json")) return baseManifest;
+        if (command === "git" && args[1]?.endsWith("bun.lock")) return baseLock;
+        if (args[0] === "install") {
+          writeFileSync(join(cwd, "bun.lock"), updatedLock);
+          return "";
+        }
+        if (command === "npm" && args[0] === "pack") {
+          return testCase.packJson;
+        }
+        if (command === "gh") {
+          ghCalled = true;
+          throw new Error("gh must not be called for invalid pack filename");
+        }
+        throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
+      };
+
+      const mockFetch = async (): Promise<Response> =>
+        new Response(
+          JSON.stringify({
+            attestations: [
+              { predicateType: "https://slsa.dev/provenance/v1", bundle: { mock: true } },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+
+      let code: number;
+      try {
+        code = await runSdkLockMain(sdkLockArgs(out), {
+          cwd: dir,
+          run: mockRun,
+          fetch: mockFetch,
+        });
+      } finally {
+        logSpy.mockRestore();
+      }
+
+      expect(code, testCase.label).toBe(1);
+      expect(ghCalled, testCase.label).toBe(false);
+      expect(logs, testCase.label).toContain(
+        `FAIL entry @test/pkg@1.0.0: ${testCase.expectedMessage}`,
+      );
+      if (testCase.plantDecoy) {
+        expect(existsSync(join(out, "escape.tgz.sigstore.json")), testCase.label).toBe(false);
+      }
+    }
   });
 });

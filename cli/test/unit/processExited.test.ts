@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hasExited } from "../../../SoT/.omp/plugin/extensions/hygiene-core.ts";
+import { hasExited } from "../../../SoT/.omp/plugin/extensions/hygiene-sweep-core.ts";
 import { processExited } from "../../src/runtime/processes";
 
 const ESRCH = (): never => {
