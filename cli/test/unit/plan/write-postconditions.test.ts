@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { issueConnectionSelection } from "../../../src/plan/github";
+import { issueConnectionSelection } from "../../../src/plan/github/pagination";
 import type { StubChange } from "../../fixtures/gh-stub/state";
 import {
   PLAN_CLI_HOST_SUPPORTED,

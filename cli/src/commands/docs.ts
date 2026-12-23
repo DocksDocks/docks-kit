@@ -7,7 +7,7 @@ const DOC_TOPICS = {
   "sync-layers": "How sync deploys the omp SoT, and its additive-by-default semantics",
   flags: "Full flag reference",
   toolchain: "Verified-version floors, the doctor table, and the upstream outdated report",
-  install: "Install paths: repo checkout, bun add -g, POSIX/Windows installers",
+  install: "Install paths: bun add -g, omp plugin install, POSIX/Windows installers, repo checkout",
   platforms: "Platform support: Linux on x64 and arm64, macOS on arm64, Windows on x64",
   "omp-models": "omp role map and the Artificial Analysis snapshot behind it",
   "omp-context": "omp compaction trigger, the reserve-based default, and context-window lanes",

@@ -5,6 +5,7 @@ import { ghFailure, ghResultAsync, parseJson } from "./ghClient";
 import {
   connectionNodes,
   graphql,
+  graphqlFieldsFor,
   ISSUE_SUMMARY_FIELDS,
   issueConnectionSelection,
   issueSummaries,
@@ -137,32 +138,14 @@ export const namedPlans = Effect.fn("plan.namedPlans")(function* (numbers: Reado
   const chunks = chunksOf(numbers, NAMED_PLAN_BATCH_SIZE);
   const concurrency = yield* ReadConcurrency;
   const repoState = yield* PlanRepository;
-  const chunkArgs = (chunk: ReadonlyArray<number>): Array<string> => {
-    const query = namedPlansQuery(chunk);
-    if (repoState.target !== undefined) {
-      const [owner, name] = repoState.target.nameWithOwner.split("/");
-      return [
-        "api",
-        "graphql",
-        "--hostname",
-        repoState.target.host,
-        "-f",
-        `query=${query}`,
-        "-f",
-        `owner=${owner}`,
-        "-f",
-        `name=${name}`,
-      ];
-    }
-    const [owner, name] =
-      repoState.current === undefined ? [] : repoState.current.nameWithOwner.split("/");
-    return owner !== undefined && name !== undefined
-      ? ["api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`]
-      : ["api", "graphql", "-f", `query=${query}`, "-F", "owner={owner}", "-F", "name={repo}"];
-  };
   const reads = yield* Effect.forEach(
     chunks,
-    (chunk) => ghResultAsync(chunkArgs(chunk)).pipe(Effect.map((result) => ({ chunk, result }))),
+    (chunk) =>
+      ghResultAsync([
+        "api",
+        "graphql",
+        ...graphqlFieldsFor(repoState, namedPlansQuery(chunk), {}),
+      ]).pipe(Effect.map((result) => ({ chunk, result }))),
     { concurrency },
   );
   const nodes: Array<object> = [];

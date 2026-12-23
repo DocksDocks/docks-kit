@@ -2,7 +2,10 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { ISSUE_SUMMARY_FIELDS, issueConnectionSelection } from "../../../src/plan/github";
+import {
+  ISSUE_SUMMARY_FIELDS,
+  issueConnectionSelection,
+} from "../../../src/plan/github/pagination";
 import type { StubChange } from "../../fixtures/gh-stub/state";
 import {
   CLOSED_EVENT_IDENTITY_FIELDS,
