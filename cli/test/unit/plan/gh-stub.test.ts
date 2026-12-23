@@ -1,19 +1,28 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { basename, delimiter, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { invokeGhStub } from "../../fixtures/gh-stub/ghStub.ts";
+import { parseStubState, type StubState } from "../../fixtures/gh-stub/state.ts";
 import { BUN_RUNTIME, GH_STUB_ENTRY_ENV } from "../../lib/cliEntry";
 import { createCachedGitTemplate } from "../../lib/gitSandbox";
+import { removeTree } from "../../lib/goldenResources";
 import {
   GH_STUB,
   PLAN_CLI_HOST_SUPPORTED,
@@ -24,6 +33,7 @@ import {
   resolveGhStubDir,
   shellQuote,
 } from "../../lib/plan/harness";
+import { runPlanInProcess } from "../../lib/plan/inProcess";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 /**
@@ -685,4 +695,331 @@ console.log(JSON.stringify({ dir: GH_STUB_DIR, status: r.status, out: r.stdout.t
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  function gitBlobSha1(content: string): string {
+    const bytes = Buffer.from(content, "utf8");
+    return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+  }
+
+  function findExecutableOnPath(pathValue: string, name: string): string {
+    for (const segment of pathValue.split(delimiter)) {
+      if (!segment) continue;
+      const candidate = join(segment, name);
+      try {
+        if (statSync(candidate).isFile()) {
+          accessSync(candidate, constants.X_OK);
+          return candidate;
+        }
+      } catch {
+        continue;
+      }
+    }
+    throw new Error(`cannot locate ${name} on PATH`);
+  }
+
+  function setupDispositionsPlan(
+    context: PlanCliContext,
+    repoDir: string,
+    head: string,
+  ): { readonly number: number; readonly args: ReadonlyArray<string> } {
+    const number = context.stubPlan("placeholder", "Gated plan");
+    const gateCmd = `(: "\${R:?reviewed head}" "\${S:?export blob}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && docks-kit plan dispositions ${number} --export "$D/plan-${number}-reviewed.md" --head "$R" --export-blob "$S" --round "$K" --results "$D/dispositions-${number}-results.txt")`;
+    const bodyText = [
+      "<!-- plan-contract: v5 -->",
+      "",
+      "## Goal",
+      "",
+      "Fix the parser, and close #41.",
+      "",
+      "Mode: plan-and-implement",
+      "",
+      "## Research",
+      "",
+      "The parser loses mixed-case records.",
+      "",
+      "### Finding inventory",
+      "",
+      "- `#41-1` Keep record case.",
+      "",
+      "### Dispositions",
+      "",
+      "- `#41-1` fixed: pass_a",
+      "",
+      "## Steps",
+      "",
+      "| # | Id | Task | Files | Depends | Effect | Status | Done when |",
+      "|---:|---|---|---|---|---|---|---|",
+      "| 1 | fix_parser | Fix parser | src/parser.mjs | - | local | planned | `pass_a` passes |",
+      "",
+      "## Acceptance",
+      "",
+      "| ID | Command | Expected |",
+      "|---|---|---|",
+      "| pass_a | `true` | Exit 0 |",
+      `| gate | \`${gateCmd}\` | Exit 0 |`,
+      "",
+      "## Do not touch",
+      "",
+      "Release tooling.",
+      "",
+      "## Open questions",
+      "",
+      "None.",
+      "",
+      "## Verification Results",
+      "",
+      "Not run.",
+      "",
+    ].join("\n");
+    const blob = gitBlobSha1(bodyText);
+    context.updateIssue(number, (entry) => {
+      entry.body = bodyText;
+    });
+    for (const comment of [
+      `### Plan review round 1\n\nPlan-review: pass\n\nNone.\n\nReviewed export: plan-review round 1 blob ${blob}`,
+      "#### Manager response to round 1\n\nPlan pass: item 1, round 1",
+      "Plan pass: item 1, round 1",
+      `### Code review round 1\n\nCode-review: pass\n\nNone.\n\nReviewed head: ${head} base tip ${head}`,
+      `#### Manager response to round 1\n\nLanding: Code pass item 1, reviewed head ${head}`,
+      `Landing: Code pass item 1, reviewed head ${head}\nReviewed plan: blob ${blob}`,
+    ]) {
+      context.addIssueComment(number, comment);
+    }
+    const reviewDir = join(repoDir, ".git", "docks-review");
+    mkdirSync(reviewDir, { recursive: true });
+    writeFileSync(join(reviewDir, `plan-${number}-reviewed.md`), bodyText);
+    return {
+      number,
+      args: [
+        "dispositions",
+        String(number),
+        "--export",
+        `.git/docks-review/plan-${number}-reviewed.md`,
+        "--head",
+        head,
+        "--export-blob",
+        blob,
+        "--round",
+        "1",
+        "--list",
+      ],
+    };
+  }
+
+  it("resolves relative paths against options.cwd, avoids host stdin on '-', and returns exit code 1 on unexpected errors", () => {
+    const root = mkdtempSync(join(tmpdir(), "gh-stub-direct-"));
+    try {
+      const workDir = join(root, "work");
+      mkdirSync(join(workDir, "sub"), { recursive: true });
+      mkdirSync(join(workDir, "notes"), { recursive: true });
+      const stateFile = join(workDir, "sub", "gh-state.json");
+      const initial: StubState = {
+        repo: {
+          nameWithOwner: REPO,
+          visibility: "PRIVATE",
+          defaultBranchRef: { name: "main" },
+        },
+        repositoryDefaults: { [REPO]: "main" },
+        viewerLogin: "plan-agent",
+        labels: { plan: { color: "ededed" } },
+        issues: [],
+        prs: [],
+        nextIssue: 1,
+        nextComment: 1,
+        clock: 0,
+        calls: [],
+      };
+      writeFileSync(stateFile, `${JSON.stringify(initial, null, 2)}\n`);
+      writeFileSync(join(workDir, "notes", "plan.md"), "Body from relative file\n");
+
+      const relCreate = invokeGhStub(
+        ["issue", "create", "--title", "Rel", "--body-file", "notes/plan.md"],
+        { GH_STUB_STATE: "sub/gh-state.json" },
+        { cwd: workDir },
+      );
+      expect(relCreate.exitCode, relCreate.stderr).toBe(0);
+      expect(relCreate.stderr).toBe("");
+      const afterRel = parseStubState(readFileSync(stateFile, "utf8"));
+      expect(afterRel.issues).toHaveLength(1);
+      expect(afterRel.issues[0]?.body).toBe("Body from relative file\n");
+      expect(afterRel.calls).toHaveLength(1);
+
+      const emptyStdin = invokeGhStub(
+        ["issue", "create", "--title", "EmptyStdin", "--body-file", "-"],
+        { GH_STUB_STATE: "sub/gh-state.json" },
+        { cwd: workDir },
+      );
+      expect(emptyStdin.exitCode, emptyStdin.stderr).toBe(0);
+      const afterEmpty = parseStubState(readFileSync(stateFile, "utf8"));
+      expect(afterEmpty.issues[1]?.body).toBe("");
+
+      const withInput = invokeGhStub(
+        ["issue", "create", "--title", "WithInput", "--body-file", "-"],
+        { GH_STUB_STATE: "sub/gh-state.json" },
+        { cwd: workDir, input: "from explicit input" },
+      );
+      expect(withInput.exitCode, withInput.stderr).toBe(0);
+      const afterInput = parseStubState(readFileSync(stateFile, "utf8"));
+      expect(afterInput.issues[2]?.body).toBe("from explicit input");
+
+      writeFileSync(join(workDir, "bad-state.json"), "{not valid json");
+      const badJson = invokeGhStub(
+        ["issue", "list"],
+        { GH_STUB_STATE: "bad-state.json" },
+        { cwd: workDir },
+      );
+      expect(badJson.exitCode).toBe(1);
+      expect(badJson.stderr.trim().length).toBeGreaterThan(0);
+
+      const missingBody = invokeGhStub(
+        ["issue", "create", "--title", "Missing", "--body-file", "notes/missing.md"],
+        { GH_STUB_STATE: "sub/gh-state.json" },
+        { cwd: workDir },
+      );
+      expect(missingBody.exitCode).toBe(1);
+      expect(missingBody.stderr).toMatch(/ENOENT|missing\.md/);
+    } finally {
+      removeTree(root);
+    }
+  });
+
+  it(
+    "isolates host GIT_* vars during concurrent runPlanInProcess calls and restores them afterwards",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "plan-inproc-gitenv-"));
+      const keys = ["GIT_CONFIG_GLOBAL", "GIT_DIR", "GIT_INDEX_FILE"] as const;
+      const original = new Map<string, string | undefined>(
+        keys.map((key) => [key, process.env[key]]),
+      );
+      const injected = {
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_DIR: join(root, "bogus-git-dir"),
+        GIT_INDEX_FILE: join(root, "bogus-index"),
+      } as const;
+      try {
+        const ctx1 = planCliContext();
+        const ctx2 = planCliContext();
+        writeFileSync(join(ctx1.scratch, "tracked.txt"), "one\n");
+        ctx1.git("add", "tracked.txt");
+        ctx1.git("commit", "--quiet", "-m", "tracked one");
+        writeFileSync(join(ctx2.scratch, "tracked.txt"), "two\n");
+        ctx2.git("add", "tracked.txt");
+        ctx2.git("commit", "--quiet", "-m", "tracked two");
+        const setup1 = setupDispositionsPlan(ctx1, ctx1.scratch, ctx1.git("rev-parse", "HEAD"));
+        const setup2 = setupDispositionsPlan(ctx2, ctx2.scratch, ctx2.git("rev-parse", "HEAD"));
+
+        for (const [key, value] of Object.entries(injected)) {
+          process.env[key] = value;
+        }
+        const [first, second] = await Promise.all([
+          runPlanInProcess(ctx1, setup1.args),
+          runPlanInProcess(ctx2, setup2.args),
+        ]);
+        expect(first.status, first.stderr).toBe(0);
+        expect(second.status, second.stderr).toBe(0);
+        for (const [key, value] of Object.entries(injected)) {
+          expect(process.env[key]).toBe(value);
+        }
+      } finally {
+        for (const [key, value] of original) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+        removeTree(root);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "preserves production GIT_INDEX_FILE overrides passed to git during runPlanInProcess",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "plan-inproc-index-probe-"));
+      try {
+        const ctx = planCliContext();
+        writeFileSync(join(ctx.scratch, "tracked.txt"), "probe\n");
+        ctx.git("add", "tracked.txt");
+        ctx.git("commit", "--quiet", "-m", "tracked probe");
+        const setup = setupDispositionsPlan(ctx, ctx.scratch, ctx.git("rev-parse", "HEAD"));
+
+        const realGit = findExecutableOnPath(ctx.env["PATH"] ?? "", "git");
+        const probeBin = join(root, "bin");
+        mkdirSync(probeBin, { recursive: true });
+        const probeLog = join(root, "index-file.log");
+        const repoIndex = join(ctx.scratch, ".git", "index");
+        const gitShim = join(probeBin, "git");
+        writeFileSync(
+          gitShim,
+          [
+            "#!/bin/sh",
+            'for arg in "$@"; do',
+            '  if [ "$arg" = "--others" ]; then',
+            `    printf '%s\\n' "\${GIT_INDEX_FILE:-}" > ${shellQuote(probeLog)}`,
+            `    printf 'CORRUPT' > ${shellQuote(repoIndex)}`,
+            "    break",
+            "  fi",
+            "done",
+            `exec ${shellQuote(realGit)} "$@"`,
+            "",
+          ].join("\n"),
+        );
+        chmodSync(gitShim, 0o755);
+
+        const result = await runPlanInProcess(ctx, setup.args, {
+          env: { PATH: `${probeBin}${delimiter}${ctx.env["PATH"] ?? ""}` },
+        });
+        expect(result.status, result.stderr).toBe(0);
+        const loggedIndex = readFileSync(probeLog, "utf8").trim();
+        expect(loggedIndex).not.toBe("");
+        expect(loggedIndex).not.toBe(repoIndex);
+        expect(basename(loggedIndex)).toBe("index");
+      } finally {
+        removeTree(root);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "succeeds cleanly with a non-ASCII UTF-8 cwd leaving no stray directories",
+    async () => {
+      const utf8Root = realpathSync(mkdtempSync(join(tmpdir(), "plan-inproc-utf8-")));
+      try {
+        const utf8Cwd = join(utf8Root, "t-é");
+        const utf8State = join(utf8Root, "state-é");
+        mkdirSync(utf8Cwd, { recursive: true });
+        mkdirSync(utf8State, { recursive: true });
+
+        const ctx = planCliContext();
+        const runGitIn = (...args: ReadonlyArray<string>): string => {
+          const r = spawnSync("git", args, { cwd: utf8Cwd, env: ctx.env, encoding: "utf8" });
+          expect(r.status, r.stderr).toBe(0);
+          return r.stdout.trim();
+        };
+        runGitIn("init", "--quiet");
+        writeFileSync(join(utf8Cwd, "tracked.txt"), "utf8\n");
+        runGitIn("add", "tracked.txt");
+        runGitIn("commit", "--quiet", "-m", "utf8 init");
+        const head = runGitIn("rev-parse", "HEAD");
+        const setup = setupDispositionsPlan(ctx, utf8Cwd, head);
+
+        const listResult = await runPlanInProcess(ctx, setup.args, {
+          cwd: utf8Cwd,
+          env: { XDG_STATE_HOME: utf8State },
+        });
+        expect(listResult.status, listResult.stderr).toBe(0);
+
+        const exportResult = await runPlanInProcess(ctx, ["export", String(setup.number)], {
+          cwd: utf8Cwd,
+          env: { XDG_STATE_HOME: utf8State },
+        });
+        expect(exportResult.status, exportResult.stderr).toBe(0);
+
+        expect(readdirSync(utf8Root).sort()).toStrictEqual(["state-é", "t-é"]);
+      } finally {
+        removeTree(utf8Root);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

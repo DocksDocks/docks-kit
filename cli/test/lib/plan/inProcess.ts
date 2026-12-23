@@ -25,6 +25,7 @@ import {
 import { LateStartError, SpawnError } from "../../../src/plan/types";
 import { errnoCode } from "../../../src/runtime/errorText";
 import { invokeGhStub } from "../../fixtures/gh-stub/ghStub.ts";
+import { isGitVariable } from "../gitFixture";
 import { removeTree } from "../goldenResources";
 import type { PlanCliContext } from "./harness";
 
@@ -32,12 +33,60 @@ const MAX_OUTPUT_BYTES = MAX_OUTPUT_MIB * 1024 * 1024;
 const NANOS_PER_MILLI = 1_000_000;
 const UPTIME_ALLOWANCE_MS = 2_000;
 
-const GIT_BEHAVIOR_KEYS = [
+const GIT_BEHAVIOR_KEYS = new Set([
   "GIT_NO_REPLACE_OBJECTS",
   "GIT_OPTIONAL_LOCKS",
   "GIT_NO_LAZY_FETCH",
   "LC_ALL",
-] as const;
+]);
+
+const INITIAL_HOST_GIT_ENV: Readonly<Record<string, string | undefined>> = Object.fromEntries(
+  Object.entries(process.env).filter(([key]) => isGitVariable(key)),
+);
+
+let activeGitSanitizers = 0;
+let savedHostGitEnv: Map<string, string | undefined> | undefined;
+
+function acquireCleanHostGitEnv(): () => void {
+  if (activeGitSanitizers === 0) {
+    const snapshot = new Map<string, string | undefined>();
+    for (const key of Object.keys(process.env)) {
+      if (isGitVariable(key)) {
+        snapshot.set(key, process.env[key]);
+        delete process.env[key];
+      }
+    }
+    savedHostGitEnv = snapshot;
+  }
+  activeGitSanitizers += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeGitSanitizers -= 1;
+    if (activeGitSanitizers === 0) {
+      const snapshot = savedHostGitEnv;
+      savedHostGitEnv = undefined;
+      for (const key of Object.keys(process.env)) {
+        if (isGitVariable(key) && !snapshot?.has(key)) {
+          delete process.env[key];
+        }
+      }
+      if (snapshot !== undefined) {
+        for (const [key, value] of snapshot) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    }
+  };
+}
+
+const isAmbientStartupGit = (key: string, value: string): boolean =>
+  isGitVariable(key) &&
+  !GIT_BEHAVIOR_KEYS.has(key) &&
+  Object.hasOwn(INITIAL_HOST_GIT_ENV, key) &&
+  INITIAL_HOST_GIT_ENV[key] === value;
 
 export interface InProcessPlanResult {
   readonly status: number;
@@ -98,280 +147,298 @@ export async function runPlanInProcess(
   args: ReadonlyArray<string>,
   options: InProcessPlanOptions = {},
 ): Promise<InProcessPlanResult> {
-  const cwd = options.cwd ?? context.scratch;
-  const baseEnv: NodeJS.ProcessEnv = { ...context.env, ...options.env };
-  const hostStateDir = hostStatePlanDir();
-  const stateHome = baseEnv["XDG_STATE_HOME"];
   const ownedTemps: Array<string> = [];
-  const stateRoot =
-    stateHome !== undefined && stateHome !== ""
-      ? stateHome
-      : (() => {
-          const created = fs.mkdtempSync(path.join(os.tmpdir(), "plan-inproc-state-"));
-          ownedTemps.push(created);
-          return created;
-        })();
-  const scopedStateDir = path.join(stateRoot, "docks", "plan");
-  const waitLogPath = baseEnv["PLAN_CLI_WAIT_LOG"];
+  const releaseGitEnv = acquireCleanHostGitEnv();
+  try {
+    const cwd = options.cwd ?? context.scratch;
+    const baseEnv: NodeJS.ProcessEnv = { ...context.env, ...options.env };
+    const hostStateDir = hostStatePlanDir();
+    const stateHome = baseEnv["XDG_STATE_HOME"];
+    const stateRoot =
+      stateHome !== undefined && stateHome !== ""
+        ? stateHome
+        : (() => {
+            const created = fs.mkdtempSync(path.join(os.tmpdir(), "plan-inproc-state-"));
+            ownedTemps.push(created);
+            return created;
+          })();
+    const scopedStateDir = path.join(stateRoot, "docks", "plan");
+    const hostStateBuf = Buffer.from(hostStateDir, "utf8");
+    const hostStatePrefix = Buffer.from(`${hostStateDir}${path.sep}`, "utf8");
+    const scopedStateBuf = Buffer.from(scopedStateDir, "utf8");
+    const scopedStatePrefix = Buffer.from(`${scopedStateDir}${path.sep}`, "utf8");
+    const waitLogPath = baseEnv["PLAN_CLI_WAIT_LOG"];
 
-  const remapStringPath = (file: string): string => {
-    const abs = path.isAbsolute(file) ? file : path.resolve(cwd, file);
-    if (abs === hostStateDir) return scopedStateDir;
-    if (abs.startsWith(`${hostStateDir}${path.sep}`)) {
-      return path.join(scopedStateDir, abs.slice(hostStateDir.length + 1));
-    }
-    return abs;
-  };
-
-  const remapBufferPath = (file: Buffer): Buffer => {
-    const latin1 = file.toString("latin1");
-    if (latin1 === hostStateDir) return Buffer.from(scopedStateDir, "latin1");
-    if (latin1.startsWith(`${hostStateDir}${path.sep}`)) {
-      return Buffer.from(
-        path.join(scopedStateDir, latin1.slice(hostStateDir.length + 1)),
-        "latin1",
-      );
-    }
-    if (file.length > 0 && file[0] === 0x2f) return file;
-    return Buffer.concat([Buffer.from(cwd, "latin1"), Buffer.from("/"), file]);
-  };
-
-  const remapFilePath = (file: FilePath): FilePath =>
-    typeof file === "string" ? remapStringPath(file) : remapBufferPath(file);
-
-  const ghEnvFor = (callEnv: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv => {
-    const merged: NodeJS.ProcessEnv = { ...baseEnv };
-    if (callEnv !== undefined) {
-      if (callEnv["GH_TOKEN"] !== undefined) merged["GH_TOKEN"] = callEnv["GH_TOKEN"];
-      if (callEnv["GH_ENTERPRISE_TOKEN"] !== undefined) {
-        merged["GH_ENTERPRISE_TOKEN"] = callEnv["GH_ENTERPRISE_TOKEN"];
+    const remapStringPath = (file: string): string => {
+      const abs = path.isAbsolute(file) ? file : path.resolve(cwd, file);
+      if (abs === hostStateDir) return scopedStateDir;
+      if (abs.startsWith(`${hostStateDir}${path.sep}`)) {
+        return path.join(scopedStateDir, abs.slice(hostStateDir.length + 1));
       }
-    }
-    return merged;
-  };
+      return abs;
+    };
 
-  const gitEnvFor = (callEnv: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv => {
-    const merged: NodeJS.ProcessEnv = { ...baseEnv };
-    if (callEnv !== undefined) {
-      for (const key of GIT_BEHAVIOR_KEYS) {
-        if (callEnv[key] !== undefined) merged[key] = callEnv[key];
+    const remapBufferPath = (file: Buffer): Buffer => {
+      if (file.equals(hostStateBuf)) return scopedStateBuf;
+      if (file.subarray(0, hostStatePrefix.length).equals(hostStatePrefix)) {
+        return Buffer.concat([scopedStatePrefix, file.subarray(hostStatePrefix.length)]);
       }
-    }
-    return merged;
-  };
+      if (file.length > 0 && file[0] === 0x2f) return file;
+      return Buffer.concat([Buffer.from(cwd, "utf8"), Buffer.from("/"), file]);
+    };
 
-  const control: ProcessControl = { deadline: undefined, bound: undefined, ranOut: false };
+    const remapFilePath = (file: FilePath): FilePath =>
+      typeof file === "string" ? remapStringPath(file) : remapBufferPath(file);
 
-  const timeoutFor = (callOptions: ProcessOptions): number | undefined => {
-    if (callOptions.timeoutMs === undefined) return control.deadline;
-    return control.deadline === undefined
-      ? callOptions.timeoutMs
-      : Math.min(control.deadline, callOptions.timeoutMs);
-  };
+    const ghEnvFor = (callEnv: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv => {
+      const merged: NodeJS.ProcessEnv = { ...baseEnv };
+      if (callEnv !== undefined) {
+        if (callEnv["GH_TOKEN"] !== undefined) merged["GH_TOKEN"] = callEnv["GH_TOKEN"];
+        if (callEnv["GH_ENTERPRISE_TOKEN"] !== undefined) {
+          merged["GH_ENTERPRISE_TOKEN"] = callEnv["GH_ENTERPRISE_TOKEN"];
+        }
+      }
+      return merged;
+    };
 
-  const execCommand = (
-    command: string,
-    commandArgs: ReadonlyArray<string>,
-    callOptions: ProcessOptions,
-    timeout: number | undefined,
-  ): ProcessResult => {
-    if (command === "gh") {
-      const result = invokeGhStub(commandArgs, ghEnvFor(callOptions.env), {
-        input: callOptions.input,
+    const gitEnvFor = (callEnv: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv => {
+      const merged: NodeJS.ProcessEnv = { ...baseEnv };
+      if (callEnv !== undefined) {
+        for (const [key, value] of Object.entries(callEnv)) {
+          if (value === undefined) {
+            if (key in process.env || isGitVariable(key) || GIT_BEHAVIOR_KEYS.has(key)) {
+              delete merged[key];
+            }
+          } else if (
+            !isAmbientStartupGit(key, value) &&
+            (isGitVariable(key) || GIT_BEHAVIOR_KEYS.has(key) || process.env[key] !== value)
+          ) {
+            merged[key] = value;
+          }
+        }
+      }
+      return merged;
+    };
+
+    const control: ProcessControl = { deadline: undefined, bound: undefined, ranOut: false };
+
+    const timeoutFor = (callOptions: ProcessOptions): number | undefined => {
+      if (callOptions.timeoutMs === undefined) return control.deadline;
+      return control.deadline === undefined
+        ? callOptions.timeoutMs
+        : Math.min(control.deadline, callOptions.timeoutMs);
+    };
+
+    const execCommand = (
+      command: string,
+      commandArgs: ReadonlyArray<string>,
+      callOptions: ProcessOptions,
+      timeout: number | undefined,
+    ): ProcessResult => {
+      if (command === "gh") {
+        const callCwd = callOptions.cwd ?? cwd;
+        const result = invokeGhStub(commandArgs, ghEnvFor(callOptions.env), {
+          input: callOptions.input,
+          cwd: callCwd,
+          resolvePath: (file) =>
+            remapStringPath(path.isAbsolute(file) ? file : path.resolve(callCwd, file)),
+        });
+        return {
+          status: result.exitCode,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          error: undefined,
+        };
+      }
+      const result = spawnSync(command, [...commandArgs], {
         cwd: callOptions.cwd ?? cwd,
-        resolvePath: remapStringPath,
+        env: command === "git" ? gitEnvFor(callOptions.env) : { ...baseEnv, ...callOptions.env },
+        encoding: callOptions.encoding ?? "utf8",
+        input: callOptions.input,
+        maxBuffer: callOptions.maxBufferBytes ?? MAX_OUTPUT_BYTES,
+        timeout,
+        ...(timeout === undefined ? {} : { killSignal: "SIGKILL" as const }),
+        stdio: ["pipe", "pipe", "pipe"],
       });
       return {
-        status: result.exitCode,
-        stdout: result.stdout,
-        stderr: result.stderr,
-        error: undefined,
+        status: result.status,
+        stdout: result.stdout ?? "",
+        stderr: result.stderr ?? "",
+        error:
+          result.error === undefined
+            ? undefined
+            : { code: errnoCode(result.error), message: result.error.message },
       };
-    }
-    const result = spawnSync(command, [...commandArgs], {
-      cwd: callOptions.cwd ?? cwd,
-      env: command === "git" ? gitEnvFor(callOptions.env) : { ...baseEnv, ...callOptions.env },
-      encoding: callOptions.encoding ?? "utf8",
-      input: callOptions.input,
-      maxBuffer: callOptions.maxBufferBytes ?? MAX_OUTPUT_BYTES,
-      timeout,
-      ...(timeout === undefined ? {} : { killSignal: "SIGKILL" as const }),
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    return {
-      status: result.status,
-      stdout: result.stdout ?? "",
-      stderr: result.stderr ?? "",
-      error:
-        result.error === undefined
-          ? undefined
-          : { code: errnoCode(result.error), message: result.error.message },
     };
-  };
 
-  const asSpawnError = (error: unknown): SpawnError =>
-    new SpawnError({ message: errorMessage(error) });
+    const asSpawnError = (error: unknown): SpawnError =>
+      new SpawnError({ message: errorMessage(error) });
 
-  const runCommand = (
-    command: string,
-    commandArgs: ReadonlyArray<string>,
-    callOptions: ProcessOptions = {},
-  ): Effect.Effect<ProcessResult, SpawnError> =>
-    Effect.gen(function* () {
-      const window = control.bound;
-      if (window === undefined) {
-        return yield* Effect.try({
-          try: () => execCommand(command, commandArgs, callOptions, timeoutFor(callOptions)),
-          catch: asSpawnError,
-        });
-      }
-      const readers = yield* readClock;
-      return yield* Effect.try({
-        try: (): ProcessResult => {
-          const left = windowLeft(window, readers.check());
-          if (left < 1) {
-            control.ranOut = true;
-            return {
-              status: null,
-              stdout: "",
-              stderr: "",
-              error: { code: "ETIMEDOUT", message: `spawnSync ${command} ETIMEDOUT` },
-            };
-          }
-          const timeout = timeoutFor(callOptions);
-          const byWindow = timeout === undefined || left < timeout;
-          const result = execCommand(command, commandArgs, callOptions, byWindow ? left : timeout);
-          if (byWindow && result.error?.code === "ETIMEDOUT") control.ranOut = true;
-          return result;
-        },
-        catch: asSpawnError,
-      });
-    });
-
-  const processLayer = Layer.succeed(
-    PlanProcess,
-    PlanProcess.of({
-      run: runCommand,
-      runAsync: runCommand,
-      runTimed: (command, commandArgs, callOptions = {}) =>
-        Effect.gen(function* () {
-          const readers = yield* readClock;
-          const result = yield* Effect.try({
+    const runCommand = (
+      command: string,
+      commandArgs: ReadonlyArray<string>,
+      callOptions: ProcessOptions = {},
+    ): Effect.Effect<ProcessResult, SpawnError> =>
+      Effect.gen(function* () {
+        const window = control.bound;
+        if (window === undefined) {
+          return yield* Effect.try({
             try: () => execCommand(command, commandArgs, callOptions, timeoutFor(callOptions)),
             catch: asSpawnError,
           });
-          return { result, ended: readers.start() };
-        }),
-      setDeadline: (ms) =>
-        Effect.sync(() => {
-          control.deadline = ms;
-        }),
-      setWindow: (window) =>
-        Effect.sync(() => {
-          control.bound = window;
-          if (window !== undefined) control.ranOut = false;
-        }),
-      windowClosed: (window) =>
-        Effect.gen(function* () {
-          const readers = yield* readClock;
-          return control.ranOut || windowLeft(window, readers.check()) < 1;
-        }),
-      runStartingBy: (window, command, commandArgs, callOptions = {}) =>
-        Effect.gen(function* () {
-          const readers = yield* readClock;
-          return yield* Effect.try({
-            try: () => {
-              if (windowLeft(window, readers.check()) < 1) {
-                throw new LateStartError({
-                  message: `${command} did not start: its publication window had closed`,
-                });
-              }
-              return execCommand(command, commandArgs, callOptions, timeoutFor(callOptions));
-            },
-            catch: (error) => (error instanceof LateStartError ? error : asSpawnError(error)),
-          });
-        }),
-    }),
-  );
+        }
+        const readers = yield* readClock;
+        return yield* Effect.try({
+          try: (): ProcessResult => {
+            const left = windowLeft(window, readers.check());
+            if (left < 1) {
+              control.ranOut = true;
+              return {
+                status: null,
+                stdout: "",
+                stderr: "",
+                error: { code: "ETIMEDOUT", message: `spawnSync ${command} ETIMEDOUT` },
+              };
+            }
+            const timeout = timeoutFor(callOptions);
+            const byWindow = timeout === undefined || left < timeout;
+            const result = execCommand(
+              command,
+              commandArgs,
+              callOptions,
+              byWindow ? left : timeout,
+            );
+            if (byWindow && result.error?.code === "ETIMEDOUT") control.ranOut = true;
+            return result;
+          },
+          catch: asSpawnError,
+        });
+      });
 
-  const procCwd = procFile("cwd");
-  const procCmdline = procFile("cmdline");
-  const filesLayer = Layer.succeed(
-    PlanFiles,
-    PlanFiles.of({
-      entry: (file) => PlanFiles.direct.entry(remapBufferPath(file)),
-      lstat: (file) => PlanFiles.direct.lstat(remapFilePath(file)),
-      readDirNames: (file) => PlanFiles.direct.readDirNames(remapFilePath(file)),
-      readBytes: (file) =>
-        file === procCmdline ? Effect.undefined : PlanFiles.direct.readBytes(remapFilePath(file)),
-      regularFileBytes: (file) => PlanFiles.direct.regularFileBytes(remapFilePath(file)),
-      readBounded: (file, limit) => PlanFiles.direct.readBounded(remapFilePath(file), limit),
-      fileBlobId: (file, format) => PlanFiles.direct.fileBlobId(remapFilePath(file), format),
-      folderIdentity: (file) => PlanFiles.direct.folderIdentity(remapFilePath(file)),
-      folderEntryCount: (file) => PlanFiles.direct.folderEntryCount(remapFilePath(file)),
-      linkTarget: (file) =>
-        file === procCwd
-          ? Effect.succeed(Buffer.from(cwd, "latin1"))
-          : PlanFiles.direct.linkTarget(remapFilePath(file)),
-      symlink: (target, dest) => PlanFiles.direct.symlink(target, remapStringPath(dest)),
-      scratchFolder: (label) =>
-        fileOperation(() => {
-          fs.mkdirSync(stateRoot, { recursive: true });
-          const created = fs.mkdtempSync(path.join(stateRoot, `${label}-`));
-          ownedTemps.push(created);
-          return created;
-        }),
-      dispatchCosts: () => Effect.succeed([]),
-      makeTempDir: (prefix) => PlanFiles.direct.makeTempDir(remapStringPath(prefix)),
-      removeEmptyDir: (file) => PlanFiles.direct.removeEmptyDir(remapFilePath(file)),
-      removeFolder: (file) => PlanFiles.direct.removeFolder(remapFilePath(file)),
-      ensurePrivateDirectory: (file) =>
-        PlanFiles.direct.ensurePrivateDirectory(remapFilePath(file)),
-      writeFile: (file, data, mode) => PlanFiles.direct.writeFile(remapFilePath(file), data, mode),
-      writeBytes: (file, data, mode) =>
-        PlanFiles.direct.writeBytes(remapFilePath(file), data, mode),
-      rename: (from, to) => PlanFiles.direct.rename(remapFilePath(from), remapFilePath(to)),
-      chmod: (file, mode) => PlanFiles.direct.chmod(remapFilePath(file), mode),
-      readFile: (file) => PlanFiles.direct.readFile(remapFilePath(file)),
-      createExclusive: (file, data, mode) =>
-        PlanFiles.direct.createExclusive(remapStringPath(file), data, mode),
-      remove: (file) => PlanFiles.direct.remove(remapFilePath(file)),
-    }),
-  );
+    const processLayer = Layer.succeed(
+      PlanProcess,
+      PlanProcess.of({
+        run: runCommand,
+        runAsync: runCommand,
+        runTimed: (command, commandArgs, callOptions = {}) =>
+          Effect.gen(function* () {
+            const readers = yield* readClock;
+            const result = yield* Effect.try({
+              try: () => execCommand(command, commandArgs, callOptions, timeoutFor(callOptions)),
+              catch: asSpawnError,
+            });
+            return { result, ended: readers.start() };
+          }),
+        setDeadline: (ms) =>
+          Effect.sync(() => {
+            control.deadline = ms;
+          }),
+        setWindow: (window) =>
+          Effect.sync(() => {
+            control.bound = window;
+            if (window !== undefined) control.ranOut = false;
+          }),
+        windowClosed: (window) =>
+          Effect.gen(function* () {
+            const readers = yield* readClock;
+            return control.ranOut || windowLeft(window, readers.check()) < 1;
+          }),
+        runStartingBy: (window, command, commandArgs, callOptions = {}) =>
+          Effect.gen(function* () {
+            const readers = yield* readClock;
+            return yield* Effect.try({
+              try: () => {
+                if (windowLeft(window, readers.check()) < 1) {
+                  throw new LateStartError({
+                    message: `${command} did not start: its publication window had closed`,
+                  });
+                }
+                return execCommand(command, commandArgs, callOptions, timeoutFor(callOptions));
+              },
+              catch: (error) => (error instanceof LateStartError ? error : asSpawnError(error)),
+            });
+          }),
+      }),
+    );
 
-  const waits: Array<number> = [];
-  const waitsLayer = Layer.succeed(
-    PlanWaits,
-    PlanWaits.of({
-      sleep: (milliseconds: number) =>
-        options.skipWaits === true
-          ? fileOperation(() => {
-              waits.push(milliseconds);
-              if (waitLogPath) fs.appendFileSync(waitLogPath, `${milliseconds}\n`);
-            })
-          : Effect.sleep(Duration.millis(milliseconds)),
-    }),
-  );
+    const procCwd = procFile("cwd");
+    const procCmdline = procFile("cmdline");
+    const filesLayer = Layer.succeed(
+      PlanFiles,
+      PlanFiles.of({
+        entry: (file) => PlanFiles.direct.entry(remapBufferPath(file)),
+        lstat: (file) => PlanFiles.direct.lstat(remapFilePath(file)),
+        readDirNames: (file) => PlanFiles.direct.readDirNames(remapFilePath(file)),
+        readBytes: (file) =>
+          file === procCmdline ? Effect.undefined : PlanFiles.direct.readBytes(remapFilePath(file)),
+        regularFileBytes: (file) => PlanFiles.direct.regularFileBytes(remapFilePath(file)),
+        readBounded: (file, limit) => PlanFiles.direct.readBounded(remapFilePath(file), limit),
+        fileBlobId: (file, format) => PlanFiles.direct.fileBlobId(remapFilePath(file), format),
+        folderIdentity: (file) => PlanFiles.direct.folderIdentity(remapFilePath(file)),
+        folderEntryCount: (file) => PlanFiles.direct.folderEntryCount(remapFilePath(file)),
+        linkTarget: (file) =>
+          file === procCwd
+            ? Effect.succeed(Buffer.from(cwd, "utf8"))
+            : PlanFiles.direct.linkTarget(remapFilePath(file)),
+        symlink: (target, dest) => PlanFiles.direct.symlink(target, remapStringPath(dest)),
+        scratchFolder: (label) =>
+          fileOperation(() => {
+            fs.mkdirSync(stateRoot, { recursive: true });
+            const created = fs.mkdtempSync(path.join(stateRoot, `${label}-`));
+            ownedTemps.push(created);
+            return created;
+          }),
+        dispatchCosts: () => Effect.succeed([]),
+        makeTempDir: (prefix) => PlanFiles.direct.makeTempDir(remapStringPath(prefix)),
+        removeEmptyDir: (file) => PlanFiles.direct.removeEmptyDir(remapFilePath(file)),
+        removeFolder: (file) => PlanFiles.direct.removeFolder(remapFilePath(file)),
+        ensurePrivateDirectory: (file) =>
+          PlanFiles.direct.ensurePrivateDirectory(remapFilePath(file)),
+        writeFile: (file, data, mode) =>
+          PlanFiles.direct.writeFile(remapFilePath(file), data, mode),
+        writeBytes: (file, data, mode) =>
+          PlanFiles.direct.writeBytes(remapFilePath(file), data, mode),
+        rename: (from, to) => PlanFiles.direct.rename(remapFilePath(from), remapFilePath(to)),
+        chmod: (file, mode) => PlanFiles.direct.chmod(remapFilePath(file), mode),
+        readFile: (file) => PlanFiles.direct.readFile(remapFilePath(file)),
+        createExclusive: (file, data, mode) =>
+          PlanFiles.direct.createExclusive(remapStringPath(file), data, mode),
+        remove: (file) => PlanFiles.direct.remove(remapFilePath(file)),
+      }),
+    );
 
-  const repositoryLayer = Layer.succeed(
-    PlanRepository,
-    PlanRepository.of({ current: undefined, target: undefined }),
-  );
+    const waits: Array<number> = [];
+    const waitsLayer = Layer.succeed(
+      PlanWaits,
+      PlanWaits.of({
+        sleep: (milliseconds: number) =>
+          options.skipWaits === true
+            ? fileOperation(() => {
+                waits.push(milliseconds);
+                if (waitLogPath) fs.appendFileSync(waitLogPath, `${milliseconds}\n`);
+              })
+            : Effect.sleep(Duration.millis(milliseconds)),
+      }),
+    );
 
-  const stdoutChunks: Array<Buffer> = [];
-  const stderrChunks: Array<Buffer> = [];
-  const outputService = {
-    writeOut: (text: string | Uint8Array): void => {
-      stdoutChunks.push(typeof text === "string" ? Buffer.from(text, "utf8") : Buffer.from(text));
-    },
-    writeError: (text: string | Uint8Array): void => {
-      stderrChunks.push(typeof text === "string" ? Buffer.from(text, "utf8") : Buffer.from(text));
-    },
-  };
+    const repositoryLayer = Layer.succeed(
+      PlanRepository,
+      PlanRepository.of({ current: undefined, target: undefined }),
+    );
 
-  const servicesLayer = Layer.mergeAll(processLayer, filesLayer, waitsLayer, repositoryLayer);
+    const stdoutChunks: Array<Buffer> = [];
+    const stderrChunks: Array<Buffer> = [];
+    const outputService = {
+      writeOut: (text: string | Uint8Array): void => {
+        stdoutChunks.push(typeof text === "string" ? Buffer.from(text, "utf8") : Buffer.from(text));
+      },
+      writeError: (text: string | Uint8Array): void => {
+        stderrChunks.push(typeof text === "string" ? Buffer.from(text, "utf8") : Buffer.from(text));
+      },
+    };
 
-  try {
+    const servicesLayer = Layer.mergeAll(processLayer, filesLayer, waitsLayer, repositoryLayer);
+
     const status = await Effect.runPromise(
       runPlanWithServices(args).pipe(
         Effect.provideService(PlanOutput, outputService),
@@ -385,6 +452,7 @@ export async function runPlanInProcess(
       waits,
     };
   } finally {
+    releaseGitEnv();
     for (const dir of ownedTemps) removeTree(dir);
   }
 }

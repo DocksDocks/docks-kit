@@ -51,6 +51,7 @@ type GqlObject = { [key: string]: GqlValue };
 export interface GhStubOptions {
   readonly input?: string | Uint8Array;
   readonly cwd?: string;
+  readonly readHostStdin?: boolean;
   readonly resolvePath?: (file: string) => string;
 }
 
@@ -106,6 +107,9 @@ export function invokeGhStub(
   const emitError = (text: string): void => {
     writeErr(`${text}\n`);
   };
+  const effectiveCwd = options.cwd ?? process.cwd();
+  const resolveLocalPath = (file: string): string =>
+    path.isAbsolute(file) ? file : path.resolve(effectiveCwd, file);
   const readInputText = (file: string): string => {
     if (file === "-") {
       if (options.input !== undefined) {
@@ -113,18 +117,22 @@ export function invokeGhStub(
           ? options.input
           : Buffer.from(options.input).toString("utf8");
       }
-      return fs.readFileSync(0, "utf8");
+      if (options.readHostStdin === true) {
+        return fs.readFileSync(0, "utf8");
+      }
+      return "";
     }
-    const target = options.resolvePath ? options.resolvePath(file) : file;
+    const target = options.resolvePath ? options.resolvePath(file) : resolveLocalPath(file);
     return fs.readFileSync(target, "utf8");
   };
 
   try {
-    const statePath = env["GH_STUB_STATE"];
-    if (!statePath) {
+    const rawStatePath = env["GH_STUB_STATE"];
+    if (!rawStatePath) {
       emitError("GH_STUB_STATE is required");
       exit(2);
     }
+    const statePath = resolveLocalPath(rawStatePath);
 
     const state = parseStubState(fs.readFileSync(statePath, "utf8"));
     state.calls ??= [];
@@ -2076,7 +2084,12 @@ return die(`unsupported gh command: ${args.join(" ")}`);
         stderr: stderrChunks.join(""),
       };
     }
-    throw error;
+    emitError(error instanceof Error ? error.message : String(error));
+    return {
+      exitCode: 1,
+      stdout: stdoutChunks.join(""),
+      stderr: stderrChunks.join(""),
+    };
   }
 }
 
@@ -2091,7 +2104,7 @@ function invokedAsGhShim(): boolean {
 }
 
 if (import.meta.main || invokedAsGhShim()) {
-  const result = invokeGhStub(process.argv.slice(2), process.env);
+  const result = invokeGhStub(process.argv.slice(2), process.env, { readHostStdin: true });
   if (result.stdout) writeAll(1, result.stdout);
   if (result.stderr) writeAll(2, result.stderr);
   process.exit(result.exitCode);
