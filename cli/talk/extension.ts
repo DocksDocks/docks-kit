@@ -15,8 +15,9 @@ import { isMainThread } from "node:worker_threads";
 
 import { Effect, Layer, Logger, ManagedRuntime, Option, Predicate, Result, Schema } from "effect";
 
-import { causeText, holdsUnlessThrows, newId } from "./shared";
+import { causeText, holdsUnlessThrows, newId, sameTarget } from "./shared";
 import { type AgentRef, type AskStore, type LiveRegistration, makeAskStore } from "./tool/asks";
+import type { HandoverFlow } from "./tool/contracts";
 import { type TalkDelivery, makeDelivery, talkRequestHandlers } from "./tool/delivery";
 import {
   type SendOptions,
@@ -33,7 +34,6 @@ import { cancelKeyFor } from "./tool/protocol";
 import { type ProbeResult, sessionName } from "./tool/targets";
 import {
   HANDOVER_OWN_TARGET,
-  type HandoverFlow,
   type ListAnswer,
   type ListingSnapshot,
   type PeerTransport,
@@ -770,9 +770,6 @@ const agentRef = (scope: string, bindingKey: string, identity: AgentIdentity): A
 
 const stringField = (event: unknown, key: string): string | undefined =>
   Predicate.hasProperty(event, key) && Predicate.isString(event[key]) ? event[key] : undefined;
-
-const sameTarget = (left: Target | undefined, right: Target): boolean =>
-  left !== undefined && left.instanceId === right.instanceId && left.sessionId === right.sessionId;
 
 interface BindingEnv {
   readonly scope: string;

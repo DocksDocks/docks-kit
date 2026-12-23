@@ -14,7 +14,7 @@ import {
   noticeProblems,
   strayOutputs,
 } from "../../scripts/build-bundle";
-import { PLUGIN_PAYLOAD_DIR, readPayloadFiles } from "../../src/payloadSource";
+import { PLUGIN_SOURCE_PREFIX, readPayloadFiles } from "../../src/payloadSource";
 import { BUN_RUNTIME, buildCliEntry, processCliEntryPath, removeCliEntry } from "../lib/cliEntry";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
@@ -48,7 +48,7 @@ describe("embedded payload proof", () => {
       try {
         buildCliEntry(bundle, source);
         const moduleUrl = JSON.stringify(pathToFileURL(bundle).href);
-        const pluginPrefix = JSON.stringify(`${PLUGIN_PAYLOAD_DIR}/`);
+        const pluginPrefix = JSON.stringify(PLUGIN_SOURCE_PREFIX);
         const script = `
           import assert from "node:assert/strict";
           const decompress = Bun.zstdDecompressSync;

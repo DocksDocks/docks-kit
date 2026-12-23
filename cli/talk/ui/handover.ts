@@ -13,10 +13,9 @@
  *
  * This module runs no effect.
  */
-import { Predicate } from "effect";
-
 import type { JSXNode } from "@oh-my-pi/pi-tui";
 
+import { causeText, hasProperty } from "../shared";
 import { safeMultiline } from "../tool/attachments";
 import type { HostUi } from "./host";
 import {
@@ -139,7 +138,7 @@ export const requestDraft = async (
   try {
     const reply = await sideTurn({ promptText: HANDOVER_PROMPT, signal });
     const raw =
-      Predicate.hasProperty(reply, "replyText") && Predicate.isString(reply.replyText)
+      hasProperty(reply, "replyText") && typeof reply.replyText === "string"
         ? reply.replyText.trimEnd()
         : "";
     // R5: omp's mark is found in the raw reply, before cleaning and trimming can change it.
@@ -150,7 +149,7 @@ export const requestDraft = async (
     return { _tag: "Draft", text: cut ? `${body}\n${HANDOVER_CUT_LINE}` : body };
   } catch (cause) {
     // H4: the host error is one line without terminal controls or tabs, on every path of the flow.
-    const hostError = safeDiagnostic(Predicate.isError(cause) ? cause.message : String(cause));
+    const hostError = safeDiagnostic(causeText(cause));
     return {
       _tag: "Failed",
       text: `talk: the handover side turn failed. Nothing was sent. Host error: ${hostError}`,

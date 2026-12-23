@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import {
   folderOf,
   payloadSourcePaths,
+  PLUGIN_SOURCE_PREFIX,
   readPayloadFile,
   realFolderProblem,
   type PayloadPath,
@@ -66,7 +67,7 @@ export function payloadTrackingProblems(
       );
     } else if (listedPath === undefined) {
       problems.add(
-        `${path} is tracked but outside the payload: move it under SoT/.omp/plugin/, or delete it with git rm`,
+        `${path} is tracked but outside the payload: move it under ${PLUGIN_SOURCE_PREFIX}, or delete it with git rm`,
       );
     }
   }

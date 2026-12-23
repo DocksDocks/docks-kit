@@ -10,7 +10,7 @@ import { type Server, type Socket, createServer } from "node:net";
 import { posix } from "node:path";
 import { Effect, Schema } from "effect";
 
-import { newId } from "../shared";
+import { newId, utf8Bytes } from "../shared";
 import { type EntryStat, isSameFile, liveView } from "./trustPosix";
 
 /**
@@ -68,7 +68,7 @@ export function socketProcessId(name: string): number | undefined {
 /** Fails a socket path that does not fit in `sun_path` with its null byte. */
 export function sunPathFault(path: string, platform: NodeJS.Platform): string | undefined {
   const limit = platform === "darwin" ? SUN_PATH_BYTES.darwin : SUN_PATH_BYTES.linux;
-  const bytes = Buffer.byteLength(path, "utf8");
+  const bytes = utf8Bytes(path);
   if (bytes < limit) return undefined;
   return `the socket path ${path} has ${bytes} bytes; sun_path on ${platform} holds at most ${limit - 1} bytes`;
 }

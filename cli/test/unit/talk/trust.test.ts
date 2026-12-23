@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { withUmask } from "../../lib/talk/helpers";
 import { fakeDpapi } from "../../lib/talk/wire";
 
+import { errorCode } from "../../../talk/shared";
 import {
   type FolderChoice,
   TALK_DIR_OVERRIDE,
@@ -807,6 +808,21 @@ describe("sealEntries and unsealEntries", () => {
     expect(results.map((result) => Result.isSuccess(result) && result.success)).toEqual([ids, ids]);
   });
 
+  it("strips a leading UTF-8 BOM when unsealing a blob", async () => {
+    const bomPrefixed = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(entry, "utf8"),
+    ]);
+    const results = await Effect.runPromise(
+      Effect.gen(function* () {
+        const dpapi = yield* TalkDpapi;
+        const blobs = yield* dpapi.protect([bomPrefixed]);
+        return yield* unsealEntries(blobs, expectIds(ids));
+      }).pipe(Effect.provide(fakeDpapi)),
+    );
+    expect(results.map((result) => Result.isSuccess(result) && result.success)).toEqual([ids]);
+  });
+
   it("rejects a blob that DPAPI refuses, a value that is not UTF-8, and foreign ids", async () => {
     const results = await Effect.runPromise(
       Effect.gen(function* () {
@@ -969,4 +985,18 @@ describe("runTool deadline", () => {
       }
     },
   );
+});
+
+describe("errorCode", () => {
+  it("reads a stateful code getter only once", () => {
+    let reads = 0;
+    const error = {
+      get code() {
+        reads += 1;
+        return reads === 1 ? "ENOENT" : 42;
+      },
+    };
+    expect(errorCode(error)).toBe("ENOENT");
+    expect(reads).toBe(1);
+  });
 });

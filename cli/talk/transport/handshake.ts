@@ -3,11 +3,11 @@
  * challenge-response. Flow: `hello` → `challenge` → `proof` → `ready` (or `ended` for a registration that ended).
  * After `ready`, the client sends `request` frames and the listener answers each with a `response` frame.
  */
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 
 import { Effect, Schema } from "effect";
 
-import { ID_BYTES, lowercaseHex, randomHex } from "../shared";
+import { ID_BYTES, lengthPrefixedHmac, lowercaseHex, randomHex } from "../shared";
 
 /** The protocol version that `hello` carries. A listener rejects any other version. */
 export const PROTOCOL_VERSION = 1;
@@ -137,23 +137,15 @@ const PROOF_LABEL = `docks-kit-talk/${PROTOCOL_VERSION}`;
 
 // HMAC-SHA-256 keyed by the registration secret. Each field is a 4-byte big-endian length, then the bytes, so no
 // two field lists give the same input.
-const proofDigest = (secret: Uint8Array, fields: ProofFields): Buffer => {
-  const mac = createHmac("sha256", secret);
-  const length = Buffer.alloc(4);
-  for (const field of [
+const proofDigest = (secret: Uint8Array, fields: ProofFields): Buffer =>
+  lengthPrefixedHmac(secret, [
     Buffer.from(PROOF_LABEL, "utf8"),
     Buffer.from(fields.role, "utf8"),
     Buffer.from(fields.clientNonce, "hex"),
     Buffer.from(fields.listenerNonce, "hex"),
     Buffer.from(fields.instanceId, "utf8"),
     Buffer.from(fields.sessionId, "utf8"),
-  ]) {
-    length.writeUInt32BE(field.byteLength);
-    mac.update(length);
-    mac.update(field);
-  }
-  return mac.digest();
-};
+  ]);
 
 /** Compute the proof of one side. */
 export const computeHmac = (secret: Uint8Array, fields: ProofFields): Hmac =>

@@ -21,7 +21,7 @@ import {
   typeCode,
 } from "../../lib/talkFlowHost";
 import { literal } from "../../../talk/tool/attachments";
-import type { FlowEnd } from "../../../talk/tool/tool";
+import type { FlowEnd } from "../../../talk/tool/contracts";
 import {
   HANDOVER_CUT_LINE,
   HANDOVER_EMPTY,

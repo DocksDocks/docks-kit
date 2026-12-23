@@ -10,11 +10,11 @@
  */
 import { type Socket, createConnection } from "node:net";
 
-import { Clock, Deferred, Effect, Option, Predicate, Result, Schema, Semaphore } from "effect";
+import { Clock, Deferred, Effect, Option, Result, Schema, Semaphore } from "effect";
 
+import { errorCode, evictOldest, targetKey } from "../shared";
 import { type Connection, makeConnection } from "./connection";
 import type { Endpoint } from "./endpoint";
-import { evictOldest } from "./evict";
 import {
   PROTOCOL_VERSION,
   computeHmac,
@@ -145,8 +145,6 @@ const indexSockets = (sockets: ReadonlyArray<SocketFile>): SocketIndex => {
   return index;
 };
 
-const targetKey = (target: Target): string => `${target.instanceId}\u0000${target.sessionId}`;
-
 const sameEndpoint = (left: Endpoint, right: Endpoint): boolean =>
   left.kind === "unix"
     ? right.kind === "unix" && left.path === right.path
@@ -165,7 +163,7 @@ export function processAlive(
     kill(processId, 0);
     return true;
   } catch (error) {
-    return !(Predicate.hasProperty(error, "code") && error.code === "ESRCH");
+    return errorCode(error) !== "ESRCH";
   }
 }
 
@@ -176,7 +174,7 @@ const connectSocket = (endpoint: Endpoint) =>
         ? createConnection({ path: endpoint.path })
         : createConnection({ host: "127.0.0.1", port: endpoint.port });
     const onError = (error: Error): void => {
-      const code = Predicate.hasProperty(error, "code") ? String(error.code) : "";
+      const code = errorCode(error);
       resume(
         Effect.fail(
           new TalkConnectFailed({
