@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { git } from "../../lib/gitFixture";
+import { removeTree } from "../../lib/goldenResources";
 import {
   createRootCache,
   nudgeText,
@@ -19,7 +20,6 @@ import {
   captureOutput,
   extensionHandler,
   gitStub,
-  removeFolder,
   tempDir,
   withEnv,
 } from "../../lib/extensions/harness";
@@ -43,8 +43,8 @@ interface Fixture {
 // The fixture folders: `main` and `second` are git repositories with nested AGENTS.md nodes, `plain` is no
 // repository. GIT_CEILING_DIRECTORIES stops git above the fixture, so a repository around the temporary
 // folder cannot make `plain` part of a repository.
-function buildFixture(root: string): Fixture {
-  const files = {
+function buildFixture(root: string, includeExtra = true): Fixture {
+  const mainFiles = {
     "main/AGENTS.md": "# root\n",
     "main/README.md": "readme\n",
     "main/lib/c.txt": "c\n",
@@ -55,17 +55,21 @@ function buildFixture(root: string): Fixture {
     "main/sub/nested/n.txt": "n\n",
     "main/other/AGENTS.md": "# other\n",
     "main/other/w.txt": "w\n",
+  };
+  const extraFiles = {
     "second/AGENTS.md": "# second root\n",
     "second/pkg/AGENTS.md": "# pkg\n",
     "second/pkg/m.txt": "m\n",
     "plain/node/AGENTS.md": "# plain node\n",
     "plain/node/f.txt": "f\n",
   };
+  const files = includeExtra ? { ...mainFiles, ...extraFiles } : mainFiles;
   for (const [relative, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
     fs.writeFileSync(path.join(root, relative), text);
   }
-  for (const repo of ["main", "second"]) {
+  const repos = includeExtra ? ["main", "second"] : ["main"];
+  for (const repo of repos) {
     git(path.join(root, repo), ["init", "-q", "-b", "main"]);
   }
   return {
@@ -77,7 +81,7 @@ function buildFixture(root: string): Fixture {
 }
 
 function fixture(): Fixture {
-  return buildFixture(tempDir("context-tree-nudge-"));
+  return buildFixture(tempDir("context-tree-nudge-"), false);
 }
 
 interface NudgeCall {
@@ -166,7 +170,10 @@ describe("context-tree-nudge extension", () => {
   });
 
   afterAll(() => {
-    if (sharedRoot !== undefined) removeFolder(sharedRoot);
+    if (sharedRoot !== undefined) {
+      const problem = removeTree(sharedRoot);
+      if (problem !== undefined) throw new Error(problem);
+    }
   });
 
   it("an edit with details.path inside a node names the nearest node", async () => {
