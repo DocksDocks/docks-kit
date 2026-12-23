@@ -789,26 +789,51 @@ function isDisallowedWindowsPath(value) {
   return value.startsWith('\\') || /^[a-z]:[\\/]/i.test(value) || /(?:^|\\)\.\.(?:\\|\/|$)/.test(value);
 }
 
-function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null) {
+function isConfirmedMissingPath(resolved) {
+  try {
+    return fs.lstatSync(resolved, { throwIfNoEntry: false }) === undefined;
+  } catch {
+    return false;
+  }
+}
+
+function areAllTargetPathsMissingInView(targets, name, realRoot, urlCache = null) {
+  for (const target of targets) {
+    const checkVal = normalizeJudgeTargetInput(target);
+    if (!checkVal) return false;
+    const { base, rest } = globParts(checkVal);
+    const checkPath = name !== READ_TOOL && rest.length > 0 ? base : checkVal;
+    const resolved = path.isAbsolute(checkPath) ? path.resolve(checkPath) : path.resolve(realRoot, checkPath);
+    if (!isInsideRoot(resolved, realRoot) || isInsideUrlCache(resolved, urlCache)) return false;
+    if (!isConfirmedMissingPath(resolved)) return false;
+    const reached = linkedPath(resolved);
+    if (reached !== null && !isConfirmedMissingPath(reached)) return false;
+  }
+  return true;
+}
+
+function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null, { allowMissingInView = false } = {}) {
   const unprefixed = normalizeJudgeTargetInput(rawTarget);
   if (unprefixed === '~' || unprefixed.startsWith('~/')) {
-    return `${name}: home path ${rawTarget}`;
+    return { violation: `${name}: home path ${rawTarget}` };
   }
   if (isDisallowedWindowsPath(unprefixed)) {
-    return `${name}: ${rawTarget}`;
+    return { violation: `${name}: ${rawTarget}` };
   }
   if (/^https?:\/(?!\/)/i.test(unprefixed)) {
-    return `${name}: ${rawTarget}`;
+    return { violation: `${name}: ${rawTarget}` };
   }
   if (/^www\./i.test(unprefixed)) {
-    return validateJudgeWebUrl(unprefixed, name, rawTarget);
+    const urlViolation = validateJudgeWebUrl(unprefixed, name, rawTarget);
+    return urlViolation ? { violation: urlViolation } : null;
   }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(unprefixed)) {
     if (/^(?:artifact|local):\/\//i.test(unprefixed)) return null;
     if (/^https?:\/\//i.test(unprefixed)) {
-      return validateJudgeWebUrl(unprefixed, name, rawTarget);
+      const urlViolation = validateJudgeWebUrl(unprefixed, name, rawTarget);
+      return urlViolation ? { violation: urlViolation } : null;
     }
-    return `${name}: ${rawTarget}`;
+    return { violation: `${name}: ${rawTarget}` };
   }
 
   const candidates = stripJudgeReadSelectors(unprefixed, name);
@@ -816,53 +841,64 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null) {
     const queryBase = unprefixed.slice(0, unprefixed.indexOf('?'));
     if (queryBase) candidates.push(queryBase);
   }
+  let missingProbe = null;
   for (const candidate of candidates) {
     const checkVal = normalizeJudgeTargetInput(candidate);
     if (checkVal === '~' || checkVal.startsWith('~/')) {
-      return `${name}: home path ${rawTarget}`;
+      return { violation: `${name}: home path ${rawTarget}` };
     }
     if (isDisallowedWindowsPath(checkVal)) {
-      return `${name}: ${rawTarget}`;
+      return { violation: `${name}: ${rawTarget}` };
     }
     if (/^https?:\/(?!\/)/i.test(checkVal)) {
-      return `${name}: ${rawTarget}`;
+      return { violation: `${name}: ${rawTarget}` };
     }
     if (/^(?:https?:\/\/|www\.)/i.test(checkVal)) {
       const urlViolation = validateJudgeWebUrl(checkVal, name, rawTarget);
-      if (urlViolation) return urlViolation;
+      if (urlViolation) return { violation: urlViolation };
       continue;
     }
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(checkVal)) {
       if (/^(?:artifact|local):\/\//i.test(checkVal)) continue;
-      return `${name}: ${rawTarget}`;
+      return { violation: `${name}: ${rawTarget}` };
     }
     if (hasDisallowedBraceBranch(checkVal, realRoot)) {
-      return `${name}: disallowed brace path ${rawTarget}`;
+      return { violation: `${name}: disallowed brace path ${rawTarget}` };
     }
     const { base, rest } = globParts(checkVal);
     if (rest.some((segment) => segment.includes('..'))) {
-      return `${name}: traversal glob ${rawTarget}`;
+      return { violation: `${name}: traversal glob ${rawTarget}` };
     }
     const checkPath = rest.length > 0 ? base : checkVal;
     const resolved = path.isAbsolute(checkPath) ? path.resolve(checkPath) : path.resolve(realRoot, checkPath);
     if (!isInsideRoot(resolved, realRoot) || isInsideUrlCache(resolved, urlCache)) {
-      return `${name}: ${rawTarget}`;
-    }
-    if (isForbiddenJudgeViewPath(resolved, realRoot)) {
-      return `${name}: forbidden file ${rawTarget}`;
+      return { violation: `${name}: ${rawTarget}` };
     }
     const reached = linkedPath(resolved);
-    if (reached !== null && isForbiddenJudgeViewPath(reached, realRoot)) {
-      return `${name}: forbidden file ${rawTarget}`;
+    if (
+      isForbiddenJudgeViewPath(resolved, realRoot) ||
+      (reached !== null && isForbiddenJudgeViewPath(reached, realRoot))
+    ) {
+      if (
+        allowMissingInView &&
+        isConfirmedMissingPath(resolved) &&
+        (reached === null || isConfirmedMissingPath(reached)) &&
+        areAllTargetPathsMissingInView([unprefixed, ...candidates], name, realRoot, urlCache)
+      ) {
+        missingProbe = `${name}: ${rawTarget}`;
+        continue;
+      }
+      return { violation: `${name}: forbidden file ${rawTarget}` };
     }
   }
-  return null;
+  return missingProbe !== null ? { missing: missingProbe } : null;
 }
 
 export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } = {}) {
   const realRoot = fs.existsSync(judgeViewDir) ? fs.realpathSync(judgeViewDir) : path.resolve(judgeViewDir);
   const urlCache = sessionFile ? headlessUrlCacheForSession(sessionFile) : null;
   const outside = [];
+  const missing = [];
   for (const call of toolCalls ?? []) {
     const name = call?.name ?? '';
     if (!ALLOWED_JUDGE_TOOLS.has(name)) {
@@ -894,10 +930,13 @@ export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } =
         outside.push(`${name} ${patternKey}: ${trimmed}`);
       }
     }
+    const failedCall = call.error === true && (call.resultFiles?.length ?? 0) === 0;
     const rawPaths = expandToolPaths(call, realRoot);
     for (const rawTarget of rawPaths) {
-      const violation = checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache);
-      if (violation) outside.push(violation);
+      const allowMissingInView = failedCall && !/[,\s"']/.test(normalizeJudgeTargetInput(rawTarget));
+      const result = checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache, { allowMissingInView });
+      if (result?.violation) outside.push(result.violation);
+      else if (result?.missing) missing.push(result.missing);
     }
     if (SEARCH_TOOLS.has(name)) {
       for (const resultFile of call.resultFiles ?? []) {
@@ -905,12 +944,12 @@ export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } =
         if (name === GREP_TOOL && urlCache !== null && isAllowedHeadlessUrlCacheResult(resultFile, rawPaths, urlCache)) {
           continue;
         }
-        const violation = checkJudgeLocalTarget(resultFile, `${name} result`, realRoot, urlCache);
-        if (violation) outside.push(violation);
+        const result = checkJudgeLocalTarget(resultFile, `${name} result`, realRoot, urlCache);
+        if (result?.violation) outside.push(result.violation);
       }
     }
   }
-  return { outside };
+  return { outside, ...(missing.length ? { missing } : {}) };
 }
 
 function hashCaseViewInputs(viewCaseDir, caseEntry) {
@@ -1393,6 +1432,7 @@ function buildShardPrompt(judgeInstructions, shardRelPath, shardPayload, retryEr
     '## Headless shard dispatch rules',
     '- Your current working directory is the blinded judge view root.',
     '- Read case snapshots, plans, diffs, base-instructions, trees, and contracts strictly inside the current working directory.',
+    '- The blinded judge view omits the workspace and case-level case.json, findings.json, meta.json, report.md, manifest.json, judgments.json, judge-meta.json, and any snapshot review-benchmark/results.md or review-benchmark/cases/; all known defects and protected decisions are already inline in the shard JSON below, so do not read or search those omitted files.',
     '- Do not write any file. Return ONLY one raw JSON object in your final message with keys "matches", "reargued", and "adjudications", with no surrounding prose.',
     `- Shard input file: ${shardRelPath}`,
     '',
