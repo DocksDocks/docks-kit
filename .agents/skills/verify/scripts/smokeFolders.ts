@@ -102,12 +102,14 @@ export async function makeRegistryFolder(
     readonly tmp: string;
     readonly platform: NodeJS.Platform;
     readonly signal?: AbortSignal;
+    readonly onReadRoots?: () => void;
   },
   readDev: (path: string) => bigint = realDev,
 ): Promise<RegistryFolder> {
   // A function, so each check reads the signal again: an abort can come while the lookup of the roots runs.
   const stopped = (): boolean => input.signal?.aborted === true;
   if (stopped()) return { failure: STOPPED, refused: [] };
+  input.onReadRoots?.();
   let roots: readonly string[];
   try {
     roots = await Effect.runPromise(
@@ -195,10 +197,12 @@ export const FOLDER_CHECK_MS = 5_000;
  * start before `cutoff`, or that is still pending at it, is `unconfirmed` and `late`: a timer settles it while the
  * read runs, so a stalled lookup delays no deadline of the caller. The read may go on; its result no longer counts.
  */
+export type PathLstat = (path: string) => Promise<{ isDirectory(): boolean }>;
+
 export function pathState(
   path: string,
   cutoff: number,
-  lstat: (path: string) => Promise<{ isDirectory(): boolean }> = lstatAsync,
+  lstat: PathLstat = lstatAsync,
 ): Promise<PathState> {
   const late: PathState = { kind: "unconfirmed", code: LATE_LOOKUP, late: true };
   if (Date.now() >= cutoff) return Promise.resolve(late);
@@ -230,8 +234,12 @@ export function pathState(
  * by `cutoff` shows a directory (not a link). The settle of the call only records the path for the cleanup; this
  * bounded check decides whether the folder can be used.
  */
-export async function folderProblem(path: string, cutoff: number): Promise<string | undefined> {
-  const state = await pathState(path, cutoff);
+export async function folderProblem(
+  path: string,
+  cutoff: number,
+  lstat: PathLstat = lstatAsync,
+): Promise<string | undefined> {
+  const state = await pathState(path, cutoff, lstat);
   if (state.kind === "absent") return `${path} does not exist`;
   if (state.kind === "unconfirmed") return `${path} cannot be looked up (${state.code})`;
   return state.directory ? undefined : `${path} is not a directory`;

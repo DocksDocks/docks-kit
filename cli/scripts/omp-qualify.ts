@@ -34,16 +34,6 @@
  * 2 on a usage error, on Windows, or without PATH, and 3 when every other check passes and one or more are
  * unavailable.
  */
-if (process.platform === "win32") {
-  console.log("omp-qualify.ts runs on Linux and macOS only");
-  process.exit(2);
-}
-// The checkout launcher installs Bun when it cannot find one on PATH, so the gate does not start without PATH.
-if (!process.env["PATH"]) {
-  console.log("omp-qualify.ts needs PATH: run it from a shell that sets PATH");
-  process.exit(2);
-}
-
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
@@ -96,26 +86,24 @@ import {
   FOLDER_CHECK_MS,
   folderProblem,
   makeRegistryFolder,
+  type PathLstat,
   pathState,
 } from "../../.agents/skills/verify/scripts/smokeFolders.ts";
-
-// One absolute temporary root for the whole run: the V6 driver and each launcher run get it as TMPDIR, also when the
-// caller gave a relative one, which a program with another working folder would resolve elsewhere. omp in a
-// disposable home gets the `tmp` folder of the home instead (`withHome`).
-process.env["TMPDIR"] = resolve(tmpdir());
+import { createUtf8Collector } from "../../.agents/skills/verify/scripts/smokeDurability.ts";
 
 const USAGE =
   "usage: bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--checks <list>] [--no-talk] [--report <file>]";
 const CHECKS = ["config", "rules", "discovery", "smoke"] as const;
-type CheckName = "version" | (typeof CHECKS)[number];
+type SelectableCheck = (typeof CHECKS)[number];
+type CheckName = "version" | SelectableCheck;
 type Result = "pass" | "mismatch" | "unavailable" | "invalid";
 
-const repo = resolve(import.meta.dirname, "..", "..");
-const launcher = join(repo, "docks-kit");
-const smokeScript = join(repo, ".agents", "skills", "verify", "scripts", "omp-smoke.ts");
-const pluginDir = join(repo, "SoT", ".omp", "plugin");
-/** The real path of the checkout; each source file that the gate reads or stages must resolve inside it. */
-const realRepo = realpathSync(repo);
+const defaultRepo = resolve(import.meta.dirname, "..", "..");
+let repo = defaultRepo;
+let launcher = join(defaultRepo, "docks-kit");
+let smokeScript = join(defaultRepo, ".agents", "skills", "verify", "scripts", "omp-smoke.ts");
+let pluginDir = join(repo, "SoT", ".omp", "plugin");
+let realRepo = realpathSync(repo);
 /** The config root name below each disposable home; omp joins PI_CONFIG_DIR to HOME. */
 const CONFIG_DIR_NAME = ".omp-qualify";
 /** The parent variables that omp gets, as in verify flow V6; no credential and no omp session variable. */
@@ -154,44 +142,38 @@ const RULE_BATCH_TIMEOUT_MS = 1_200_000;
 /** The `sourceProvider` of a rule from a linked plugin in the `ttsr test` report. */
 const PLUGIN_SOURCE_PROVIDER = "omp-plugins";
 const SMOKE_MODES = ["load", "hooks", "agents", "plugin-only", "talk", "talk-ui"] as const;
+type SmokeModeName = (typeof SMOKE_MODES)[number];
 const TALK_MODES: readonly string[] = ["talk", "talk-ui"];
 
-function usage(message: string): never {
-  console.log(`${message}\n${USAGE}`);
-  process.exit(2);
+export interface QualifyHooks {
+  readonly repo?: string;
+  readonly launcher?: string;
+  readonly smokeScript?: string;
+  readonly smokeModes?: ReadonlyArray<SmokeModeName>;
+  readonly smokeTimeoutMs?: number;
+  readonly smokeGraceMs?: number;
+  readonly sweepCutoffMs?: number;
+  readonly launcherTimeoutMs?: number;
+  readonly activeWaitMs?: number;
+  readonly platform?: NodeJS.Platform;
+  readonly beforeRegistry?: () => Promise<void>;
+  readonly onReadRemovalRoots?: () => void;
+  readonly lstat?: PathLstat;
+  readonly runners?: Partial<Record<SelectableCheck, () => Promise<CheckOutcome>>>;
 }
 
-const parsed = (() => {
-  try {
-    return parseArgs({
-      options: {
-        omp: { type: "string" },
-        "omp-version": { type: "string" },
-        checks: { type: "string" },
-        "no-talk": { type: "boolean" },
-        report: { type: "string" },
-      },
-      strict: true,
-    }).values;
-  } catch (error) {
-    return usage(error instanceof Error ? error.message : String(error));
-  }
-})();
-const ompOption = parsed.omp;
-const expectedVersion = parsed["omp-version"];
-if (ompOption === undefined || expectedVersion === undefined)
-  usage("give both --omp and --omp-version");
-if (!/^\d+\.\d+\.\d+$/.test(expectedVersion))
-  usage(`--omp-version ${expectedVersion} is not x.y.z`);
-const selected: Array<(typeof CHECKS)[number]> = [];
-for (const name of parsed.checks === undefined ? CHECKS : parsed.checks.split(",")) {
-  const check = CHECKS.find((known) => known === name.trim());
-  if (check === undefined) usage(`unknown check ${name}`);
-  if (selected.includes(check)) usage(`--checks names ${check} more than once`);
-  selected.push(check);
-}
-/** The candidate binary, resolved once as a filesystem path; a bare name is a file in the current folder. */
-const omp = resolve(ompOption);
+let activeHooks: QualifyHooks = {};
+let expectedVersion = "";
+let noTalk = false;
+let reportFile: string | undefined;
+let omp = "";
+
+const activeLauncherTimeoutMs = (): number => activeHooks.launcherTimeoutMs ?? LAUNCHER_TIMEOUT_MS;
+const activeSmokeTimeoutMs = (): number => activeHooks.smokeTimeoutMs ?? SMOKE_TIMEOUT_MS;
+const activeSmokeGraceMs = (): number => activeHooks.smokeGraceMs ?? SMOKE_GRACE_MS;
+const activeSweepCutoffMs = (): number => activeHooks.sweepCutoffMs ?? SWEEP_CUTOFF_MS;
+const activeWaitMs = (): number => activeHooks.activeWaitMs ?? ACTIVE_WAIT_MS;
+const activeSmokeModes = (): ReadonlyArray<SmokeModeName> => activeHooks.smokeModes ?? SMOKE_MODES;
 
 // ---------- processes, disposable homes, and shutdown ----------
 
@@ -254,7 +236,7 @@ function launcherFailure(result: BoundedResult): Failure {
  * The run marker of this run: each program that the gate starts gets `RUN_MARKER=<runId>-home-<n>` or, for a smoke
  * mode, `RUN_MARKER=<runId>-smoke-<mode>` in its environment, and each descendant inherits it (`processSweep.ts`).
  */
-const runId = randomBytes(8).toString("hex");
+let runId = randomBytes(8).toString("hex");
 
 /** The run marker of the programs of one home or smoke mode, and the folders that those programs use. */
 interface Owner {
@@ -378,8 +360,9 @@ function runProgram(
     );
     return stopping;
   };
-  let stdout = "";
-  let stderr = "";
+  const stdoutCollector = createUtf8Collector();
+  const stderrCollector = createUtf8Collector();
+  let errorTextSuffix = "";
   let timedOut = false;
   let interrupted = false;
   let ending = false;
@@ -407,8 +390,8 @@ function runProgram(
       shutdown.programs.delete(live);
       done({
         code: status,
-        stdout,
-        stderr,
+        stdout: stdoutCollector.flush(),
+        stderr: stderrCollector.flush() + errorTextSuffix,
         sent: report?.sent ?? "no signal",
         ...(report?.reason === undefined ? {} : { stopReason: report.reason }),
       });
@@ -428,13 +411,13 @@ function runProgram(
     end("timeout");
   }, options.timeoutMs ?? COMMAND_TIMEOUT_MS);
   child.stdout?.on("data", (chunk: Buffer) => {
-    stdout += chunk.toString("utf8");
+    stdoutCollector.push(chunk);
   });
   child.stderr?.on("data", (chunk: Buffer) => {
-    stderr += chunk.toString("utf8");
+    stderrCollector.push(chunk);
   });
   child.on("error", (error) => {
-    stderr += String(error);
+    errorTextSuffix += String(error);
     end(null);
   });
   child.on("exit", (code) => {
@@ -460,7 +443,7 @@ async function keptProblem(
   reason: string,
   cutoff: number,
 ): Promise<ReleaseProblem | undefined> {
-  const state = await pathState(folder, cutoff);
+  const state = await pathState(folder, cutoff, activeHooks.lstat);
   if (state.kind === "absent") return undefined;
   return {
     folder,
@@ -495,7 +478,7 @@ async function removeScratch(folder: string, deadline: number): Promise<Failure 
     maxBytes: LAUNCHER_MAX_BYTES,
     stop: "leader",
   });
-  const state = await pathState(folder, deadline);
+  const state = await pathState(folder, deadline, activeHooks.lstat);
   if (removed.ok && removed.code === 0 && state.kind === "absent") return undefined;
   const record = launcherFailure(removed);
   return state.kind === "unconfirmed"
@@ -536,7 +519,7 @@ function releaseFolders(
   return track(
     (async (): Promise<ReleaseProblem[]> => {
       const started = Date.now();
-      const sweepCutoff = started + SWEEP_CUTOFF_MS;
+      const sweepCutoff = started + activeSweepCutoffMs();
       const problems: ReleaseProblem[] = (
         await Promise.all(
           taken.map((folder) => {
@@ -556,7 +539,7 @@ function releaseFolders(
       for (const [index, folder] of free.entries()) {
         const slotEnd = budget - (free.length - 1 - index) * REMOVAL_SLOT_MS;
         // The lookup must settle while the removal could still start; a late one starts no removal.
-        const state = await pathState(folder, slotEnd - LEADER_RESERVE_MS);
+        const state = await pathState(folder, slotEnd - LEADER_RESERVE_MS, activeHooks.lstat);
         if (state.kind === "absent") continue;
         if (state.kind === "unconfirmed" && state.late) {
           problems.push(
@@ -609,7 +592,7 @@ function launcherCall(
   const run = startBounded({
     program: launcher,
     argv,
-    deadline: Date.now() + LAUNCHER_TIMEOUT_MS,
+    deadline: Date.now() + activeLauncherTimeoutMs(),
     reserveMs: LEADER_RESERVE_MS,
     maxBytes: LAUNCHER_MAX_BYTES,
     stop: "leader",
@@ -685,7 +668,7 @@ async function provisionFolder(label: string): Promise<Provision> {
     return { kind: "launcher", ...(folder === undefined ? {} : { folder }), launcher: record };
   const problem = shutdown.cancelled
     ? "the run was interrupted before the folder was checked"
-    : ((await folderProblem(folder, Date.now() + FOLDER_CHECK_MS)) ??
+    : ((await folderProblem(folder, Date.now() + FOLDER_CHECK_MS, activeHooks.lstat)) ??
       (shutdown.cancelled ? "the run was interrupted while the folder was checked" : undefined));
   return problem === undefined
     ? { kind: "made", folder }
@@ -713,6 +696,7 @@ const INTERRUPTED_BEFORE_DRIVER = "the run was interrupted before the driver sta
  * run, which it checks before its first read and after its lookup of the roots, and which also ends that lookup.
  */
 async function provisionRegistry(): Promise<{ folder?: string; failure?: string }> {
+  if (activeHooks.beforeRegistry !== undefined) await activeHooks.beforeRegistry();
   const home = engineHome();
   const made = await makeRegistryFolder({
     home,
@@ -720,6 +704,9 @@ async function provisionRegistry(): Promise<{ folder?: string; failure?: string 
     tmp: tmpdir(),
     platform: process.platform,
     signal: shutdown.stop.signal,
+    ...(activeHooks.onReadRemovalRoots === undefined
+      ? {}
+      : { onReadRoots: activeHooks.onReadRemovalRoots }),
   });
   if ("failure" in made)
     return { failure: shutdown.cancelled ? INTERRUPTED_BEFORE_DRIVER : made.failure };
@@ -1026,7 +1013,7 @@ function pluginInput(snapshot?: {
 
 // ---------- outcomes ----------
 
-interface CheckOutcome {
+export interface CheckOutcome {
   readonly result: Result;
   readonly counts: Readonly<Record<string, number>>;
   readonly reason?: string;
@@ -1493,8 +1480,8 @@ async function smokeMode(
     {
       cwd: repo,
       env: process.env,
-      timeoutMs: SMOKE_TIMEOUT_MS,
-      graceMs: SMOKE_GRACE_MS,
+      timeoutMs: activeSmokeTimeoutMs(),
+      graceMs: activeSmokeGraceMs(),
       // The driver reads the snapshot, so a group that is not confirmed empty holds it too.
       owner: { marker, folders: [...folders, snapshot.folder] },
       // From its spawn, the driver owns both of its folders; the snapshot stays a folder of the gate.
@@ -1531,8 +1518,10 @@ async function smokeMode(
     };
   }
   // The lookups race the sweep cutoff: one that does not settle by then counts as not confirmed gone.
-  const cutoff = Date.now() + SWEEP_CUTOFF_MS;
-  const states = await Promise.all(folders.map((folder) => pathState(folder, cutoff)));
+  const cutoff = Date.now() + activeSweepCutoffMs();
+  const states = await Promise.all(
+    folders.map((folder) => pathState(folder, cutoff, activeHooks.lstat)),
+  );
   const present = folders.filter((_, index) => states[index].kind !== "absent");
   const sweep =
     present.length === 0
@@ -1701,10 +1690,11 @@ async function smokeCheck(): Promise<CheckOutcome> {
   const snapshotOnce = (): Promise<Snapshot | CheckOutcome> =>
     (snapshot.made ??= pluginSnapshot(input.plugin));
   const modes: SmokeMode[] = [];
-  for (const mode of SMOKE_MODES) {
+  const smokeModes = activeSmokeModes();
+  for (const mode of smokeModes) {
     if (shutdown.cancelled) break;
     modes.push(
-      parsed["no-talk"] === true && TALK_MODES.includes(mode)
+      noTalk && TALK_MODES.includes(mode)
         ? { mode, status: "unavailable" }
         : await smokeMode(mode, snapshotOnce),
     );
@@ -1734,7 +1724,7 @@ async function smokeCheck(): Promise<CheckOutcome> {
     return {
       result: "invalid",
       counts,
-      reason: `the run was interrupted after ${modes.length} of ${SMOKE_MODES.length} modes`,
+      reason: `the run was interrupted after ${modes.length} of ${smokeModes.length} modes`,
       details: { modes, ...snapshotDetails },
     };
   if (made !== undefined && "folder" in made && snapshotRelease.length > 0)
@@ -1947,7 +1937,7 @@ async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
     await Promise.race([
       Promise.allSettled(pendingActive.map((entry) => entry.settled)),
       new Promise<void>((done) => {
-        waitTimer = setTimeout(done, ACTIVE_WAIT_MS);
+        waitTimer = setTimeout(done, activeWaitMs());
       }),
     ]);
     if (waitTimer !== undefined) clearTimeout(waitTimer);
@@ -1963,8 +1953,8 @@ async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
   await Promise.allSettled(shutdown.pending);
   if (problems.length > 0)
     console.error(`${problems.length} cleanup problem(s); a --report file keeps the details`);
-  if (parsed.report !== undefined)
-    writeReport(parsed.report, {
+  if (reportFile !== undefined)
+    writeReport(reportFile, {
       ...reportFields(null),
       interrupted: { signal, problems },
       exitCode: code,
@@ -1973,13 +1963,6 @@ async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
 }
 
 let interruption: Promise<never> | undefined;
-for (const [signal, code] of [
-  ["SIGINT", 130],
-  ["SIGTERM", 143],
-] as const)
-  process.on(signal, () => {
-    interruption ??= interrupt(signal, code);
-  });
 
 /** Runs one check as the active check, and records and prints its outcome unless the run was interrupted. */
 async function runCheck(name: CheckName, run: () => Promise<CheckOutcome>): Promise<CheckOutcome> {
@@ -1995,8 +1978,11 @@ async function runCheck(name: CheckName, run: () => Promise<CheckOutcome>): Prom
 
 const READ_ONLY_CHECKS = new Set<(typeof CHECKS)[number]>(["config", "rules", "discovery"]);
 
-async function runReadOnlyBatch(names: ReadonlyArray<(typeof CHECKS)[number]>): Promise<void> {
-  const entries = names.map((name) => startActiveCheck(name, RUNNERS[name]));
+async function runReadOnlyBatch(
+  names: ReadonlyArray<SelectableCheck>,
+  runnerFor: (name: SelectableCheck) => () => Promise<CheckOutcome>,
+): Promise<void> {
+  const entries = names.map((name) => startActiveCheck(name, runnerFor(name)));
   await Promise.allSettled(entries.map((entry) => entry.settled));
   if (interruption !== undefined) await interruption;
   for (const entry of entries) {
@@ -2007,38 +1993,147 @@ async function runReadOnlyBatch(names: ReadonlyArray<(typeof CHECKS)[number]>): 
   }
 }
 
-const version = await runCheck("version", versionCheck);
-if (version.result === "pass") {
-  let index = 0;
-  while (index < selected.length) {
-    if (READ_ONLY_CHECKS.has(selected[index])) {
-      const batch: Array<(typeof CHECKS)[number]> = [];
-      while (index < selected.length && READ_ONLY_CHECKS.has(selected[index])) {
-        batch.push(selected[index]);
-        index += 1;
+export async function runQualify(
+  argv: readonly string[],
+  hooks: QualifyHooks = {},
+): Promise<number> {
+  if ((hooks.platform ?? process.platform) === "win32") {
+    console.log("omp-qualify.ts runs on Linux and macOS only");
+    return 2;
+  }
+  if (!process.env["PATH"]) {
+    console.log("omp-qualify.ts needs PATH: run it from a shell that sets PATH");
+    return 2;
+  }
+
+  activeHooks = hooks;
+  repo = hooks.repo ?? defaultRepo;
+  launcher = hooks.launcher ?? join(defaultRepo, "docks-kit");
+  smokeScript =
+    hooks.smokeScript ??
+    join(defaultRepo, ".agents", "skills", "verify", "scripts", "omp-smoke.ts");
+  pluginDir = join(repo, "SoT", ".omp", "plugin");
+  realRepo = realpathSync(repo);
+  process.env["TMPDIR"] = resolve(tmpdir());
+
+  runId = randomBytes(8).toString("hex");
+  shutdown.cancelled = false;
+  shutdown.stop = new AbortController();
+  shutdown.programs.clear();
+  shutdown.folders.clear();
+  shutdown.held.clear();
+  shutdown.pending.clear();
+  shutdown.calls.clear();
+  scratchRoots.clear();
+  homeCount = 0;
+  effective = {};
+  globalLayer = null;
+  outcomes.clear();
+  activeChecks.clear();
+  interruption = undefined;
+
+  const failUsage = (message: string): number => {
+    console.log(`${message}\n${USAGE}`);
+    return 2;
+  };
+
+  let parsed: {
+    omp?: string;
+    "omp-version"?: string;
+    checks?: string;
+    "no-talk"?: boolean;
+    report?: string;
+  };
+  try {
+    parsed = parseArgs({
+      args: [...argv],
+      options: {
+        omp: { type: "string" },
+        "omp-version": { type: "string" },
+        checks: { type: "string" },
+        "no-talk": { type: "boolean" },
+        report: { type: "string" },
+      },
+      strict: true,
+    }).values;
+  } catch (error) {
+    return failUsage(error instanceof Error ? error.message : String(error));
+  }
+
+  const ompOption = parsed.omp;
+  const versionOption = parsed["omp-version"];
+  if (ompOption === undefined || versionOption === undefined)
+    return failUsage("give both --omp and --omp-version");
+  if (!/^\d+\.\d+\.\d+$/.test(versionOption))
+    return failUsage(`--omp-version ${versionOption} is not x.y.z`);
+  const selected: Array<SelectableCheck> = [];
+  for (const name of parsed.checks === undefined ? CHECKS : parsed.checks.split(",")) {
+    const check = CHECKS.find((known) => known === name.trim());
+    if (check === undefined) return failUsage(`unknown check ${name}`);
+    if (selected.includes(check)) return failUsage(`--checks names ${check} more than once`);
+    selected.push(check);
+  }
+  expectedVersion = versionOption;
+  noTalk = parsed["no-talk"] === true;
+  reportFile = parsed.report;
+  omp = resolve(ompOption);
+
+  const runnerFor = (name: SelectableCheck): (() => Promise<CheckOutcome>) =>
+    hooks.runners?.[name] ?? RUNNERS[name];
+
+  const signalHandlers: Array<readonly [NodeJS.Signals, () => void]> = [
+    ["SIGINT", 130] as const,
+    ["SIGTERM", 143] as const,
+  ].map(([signal, code]) => {
+    const handler = (): void => {
+      interruption ??= interrupt(signal, code);
+    };
+    process.on(signal, handler);
+    return [signal, handler] as const;
+  });
+
+  try {
+    const version = await runCheck("version", versionCheck);
+    if (version.result === "pass") {
+      let index = 0;
+      while (index < selected.length) {
+        if (READ_ONLY_CHECKS.has(selected[index])) {
+          const batch: Array<SelectableCheck> = [];
+          while (index < selected.length && READ_ONLY_CHECKS.has(selected[index])) {
+            batch.push(selected[index]);
+            index += 1;
+          }
+          if (batch.length === 1) await runCheck(batch[0], runnerFor(batch[0]));
+          else await runReadOnlyBatch(batch, runnerFor);
+        } else {
+          await runCheck(selected[index], runnerFor(selected[index]));
+          index += 1;
+        }
       }
-      if (batch.length === 1) await runCheck(batch[0], RUNNERS[batch[0]]);
-      else await runReadOnlyBatch(batch);
-    } else {
-      await runCheck(selected[index], RUNNERS[selected[index]]);
-      index += 1;
     }
+    const launcherRun = await launcherCall(["--version"]);
+    const launcherVersion = firstLine(launcherRun.stdout);
+    const activeInterrupt = ((): Promise<never> | undefined => interruption)();
+    if (activeInterrupt !== undefined) await activeInterrupt;
+    console.log(`launcher ./docks-kit ${launcherVersion}`);
+
+    const results = [...outcomes.values()].map((outcome) => outcome.result);
+    const exitCode = results.some((result) => result === "mismatch" || result === "invalid")
+      ? 1
+      : results.some((result) => result === "unavailable")
+        ? 3
+        : 0;
+    if (
+      reportFile !== undefined &&
+      !writeReport(reportFile, { ...reportFields(launcherVersion), exitCode })
+    )
+      return 1;
+    return exitCode;
+  } finally {
+    for (const [signal, handler] of signalHandlers) process.off(signal, handler);
   }
 }
-const launcherRun = await launcherCall(["--version"]);
-const launcherVersion = firstLine(launcherRun.stdout);
-if (interruption !== undefined) await interruption;
-console.log(`launcher ./docks-kit ${launcherVersion}`);
 
-const results = [...outcomes.values()].map((outcome) => outcome.result);
-const exitCode = results.some((result) => result === "mismatch" || result === "invalid")
-  ? 1
-  : results.some((result) => result === "unavailable")
-    ? 3
-    : 0;
-if (
-  parsed.report !== undefined &&
-  !writeReport(parsed.report, { ...reportFields(launcherVersion), exitCode })
-)
-  process.exit(1);
-process.exit(exitCode);
+if (import.meta.main) {
+  process.exit(await runQualify(process.argv.slice(2)));
+}

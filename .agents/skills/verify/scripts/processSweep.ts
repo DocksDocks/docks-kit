@@ -125,8 +125,8 @@ function settleBy<T>(work: Promise<T>, cutoff: () => number, late: T): Promise<T
   };
   const timer = setTimeout(check, Math.max(0, cutoff() - Date.now()));
   const watch = setInterval(check, PROBE_MS);
-  void work.then(resolve);
-  void promise.then(() => {
+  void work.then(resolve, () => resolve(late));
+  void promise.finally(() => {
     clearTimeout(timer);
     clearInterval(watch);
   });
@@ -255,11 +255,19 @@ async function identityProgramRead(
   const watch = setInterval(() => {
     if (Date.now() >= cutoff()) run.abort(cutoff());
   }, PROBE_MS);
-  const result = await run.settled;
-  clearInterval(watch);
+  let result: BoundedResult;
+  try {
+    result = await run.settled;
+  } finally {
+    clearInterval(watch);
+  }
   if (!result.ok) return { failure: `${program} ${result.failure}` };
-  if (result.code !== 0)
-    return { failure: `${program} exited ${String(result.code ?? result.signal)}` };
+  if (result.code !== 0) {
+    const stderr = result.stderr.trim();
+    return {
+      failure: `${program} exited ${String(result.code ?? result.signal)}${stderr ? `: ${stderr}` : ""}`,
+    };
+  }
   const parsed = /^\s*(\d+)\s+(\S.*?)\s*$/.exec(result.stdout.trim());
   if (parsed === null) return { failure: `${program} printed no parent and start` };
   return { parent: Number(parsed[1]), start: parsed[2] };
@@ -541,10 +549,16 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
     (stream: "stdout" | "stderr") =>
     (chunk: Buffer): void => {
       bytes += chunk.length;
-      if (bytes > call.maxBytes) return ended.resolve("over");
+      if (bytes > call.maxBytes) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        return ended.resolve("over");
+      }
       if (stream === "stdout") stdout += decoders.stdout(chunk);
       else stderr += decoders.stderr(chunk);
     };
+  child.stdout.on("error", () => undefined);
+  child.stderr.on("error", () => undefined);
   child.stdout.on("data", read("stdout"));
   child.stderr.on("data", read("stderr"));
   child.on("error", (error) => {
@@ -561,8 +575,12 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
     () => setImmediate(() => ended.resolve("late")),
     Math.max(0, workEnd - Date.now()),
   );
-  const settled = await ended.promise;
-  clearTimeout(timer);
+  let settled: "closed" | "late" | "over" | "error" | "aborted";
+  try {
+    settled = await ended.promise;
+  } finally {
+    clearTimeout(timer);
+  }
   // A close that the event loop delivers only after the end of the work is no proof in time.
   const end = settled === "closed" && Date.now() > workEnd ? "late" : settled;
   stdout += decoders.stdout();
@@ -729,16 +747,26 @@ export async function scanRun(
   const concreteFailure: { value?: { readonly failure: string } } = {};
   const timer = Promise.withResolvers<"cutoff">();
   const timeout = setTimeout(() => timer.resolve("cutoff"), Math.max(0, cutoff - Date.now()));
-  const result = await Promise.race([
-    scanWork(listed, match, cutoff, linux, readFile, concreteFailure),
-    timer.promise,
-  ]);
-  clearTimeout(timeout);
+  let result: ScanResult | "cutoff";
+  try {
+    result = await Promise.race([
+      scanWork(listed, match, cutoff, linux, readFile, concreteFailure),
+      timer.promise,
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
   if (result === "cutoff") {
     if (concreteFailure.value !== undefined) return concreteFailure.value;
     // The runner ends a late `ps` list within its stop reserve; its result is part of the failure.
     const ps = await listed;
-    return { failure: ps.ok ? LATE_SCAN : `${LATE_SCAN}; ps ${ps.failure}` };
+    if (!ps.ok) return { failure: `${LATE_SCAN}; ps ${ps.failure}` };
+    if (ps.code !== 0)
+      return {
+        failure:
+          `${LATE_SCAN}; ps failed: exit ${String(ps.code ?? ps.signal)} ${ps.stderr.trim()}`.trim(),
+      };
+    return { failure: LATE_SCAN };
   }
   return "failure" in result || Date.now() <= cutoff ? result : { failure: LATE_SCAN };
 }

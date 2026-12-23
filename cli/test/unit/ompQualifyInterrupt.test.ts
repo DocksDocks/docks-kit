@@ -5,15 +5,9 @@ import { beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { isObject, parseJson } from "../../src/runtime/jq";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { REPO_DIR } from "../lib/goldenResources";
-import {
-  CASE_TIMEOUT_MS,
-  createQualifyFixture,
-  replaceOnce,
-  SCRIPT,
-  WINDOWS,
-} from "../lib/ompQualify";
+import { CASE_TIMEOUT_MS, createQualifyFixture, WINDOWS } from "../lib/ompQualify";
 
-const { prepareFolders, stubOmp, checkoutCopy } = createQualifyFixture();
+const { prepareFolders, stubOmp, writeQualifyShim } = createQualifyFixture();
 
 function readReportChecks(reportPath: string): Record<string, Record<string, unknown>> {
   const parsed = parseJson(readFileSync(reportPath, "utf8"));
@@ -48,44 +42,31 @@ describe.skipIf(WINDOWS)(
       const rulesDone = join(root, "rules.done");
       const discoveryStarted = join(root, "discovery.started");
       const reportPath = join(root, "interrupt-report.json");
-      let source = readFileSync(SCRIPT, "utf8");
-      source = replaceOnce(
-        source,
-        "const ACTIVE_WAIT_MS = 60_000;",
-        () => "const ACTIVE_WAIT_MS = 250;",
-      );
-      source = replaceOnce(
-        source,
-        `const RUNNERS: Readonly<Record<(typeof CHECKS)[number], () => Promise<CheckOutcome>>> = {
-  config: configCheck,
-  rules: rulesCheck,
-  discovery: discoveryCheck,
-  smoke: smokeCheck,
-};`,
-        () => `const RUNNERS: Readonly<Record<(typeof CHECKS)[number], () => Promise<CheckOutcome>>> = {
-  config: async () => {
-    writeFileSync(${JSON.stringify(configDone)}, "done");
-    return { result: "mismatch", counts: { mismatches: 1 }, details: { marker: "config-mismatch" } };
-  },
-  rules: async () => {
-    writeFileSync(${JSON.stringify(rulesDone)}, "done");
-    return { result: "pass", counts: { cases: 4 } };
-  },
-  discovery: async () => {
-    writeFileSync(${JSON.stringify(discoveryStarted)}, "started");
-    return new Promise<CheckOutcome>(() => {
-      setInterval(() => {}, 1_000);
-    });
-  },
-  smoke: smokeCheck,
-};`,
-      );
-      const copy = checkoutCopy({ "cli/scripts/omp-qualify.ts": source });
+      const shim = writeQualifyShim({
+        activeWaitMs: 250,
+        extraImports: ['import { writeFileSync } from "node:fs";'],
+        runnersExpr: `{
+          config: async () => {
+            writeFileSync(${JSON.stringify(configDone)}, "done");
+            return { result: "mismatch", counts: { mismatches: 1 }, details: { marker: "config-mismatch" } };
+          },
+          rules: async () => {
+            writeFileSync(${JSON.stringify(rulesDone)}, "done");
+            return { result: "pass", counts: { cases: 4 } };
+          },
+          discovery: async () => {
+            writeFileSync(${JSON.stringify(discoveryStarted)}, "started");
+            return new Promise(() => {
+              setInterval(() => {}, 1_000);
+            });
+          },
+        }`,
+      });
       const stub = stubOmp({});
       const child = spawn(
         BUN_RUNTIME,
         [
-          join(copy, "cli/scripts/omp-qualify.ts"),
+          shim,
           "--omp",
           stub,
           "--omp-version",
@@ -130,30 +111,20 @@ describe.skipIf(WINDOWS)(
 
     it("preserves sibling outcomes in original order when one check rejects", async () => {
       const reportPath = join(root, "reject-report.json");
-      let source = readFileSync(SCRIPT, "utf8");
-      source = replaceOnce(
-        source,
-        `const RUNNERS: Readonly<Record<(typeof CHECKS)[number], () => Promise<CheckOutcome>>> = {
-  config: configCheck,
-  rules: rulesCheck,
-  discovery: discoveryCheck,
-  smoke: smokeCheck,
-};`,
-        () => `const RUNNERS: Readonly<Record<(typeof CHECKS)[number], () => Promise<CheckOutcome>>> = {
-  config: async () => ({ result: "mismatch", counts: { mismatches: 2 } }),
-  rules: async () => {
-    throw new Error("simulated runner failure");
-  },
-  discovery: async () => ({ result: "pass", counts: { skills: 3 } }),
-  smoke: smokeCheck,
-};`,
-      );
-      const copy = checkoutCopy({ "cli/scripts/omp-qualify.ts": source });
+      const shim = writeQualifyShim({
+        runnersExpr: `{
+          config: async () => ({ result: "mismatch", counts: { mismatches: 2 } }),
+          rules: async () => {
+            throw new Error("simulated runner failure");
+          },
+          discovery: async () => ({ result: "pass", counts: { skills: 3 } }),
+        }`,
+      });
       const stub = stubOmp({});
       const child = spawn(
         BUN_RUNTIME,
         [
-          join(copy, "cli/scripts/omp-qualify.ts"),
+          shim,
           "--omp",
           stub,
           "--omp-version",
