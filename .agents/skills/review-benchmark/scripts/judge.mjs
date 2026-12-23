@@ -391,6 +391,54 @@ function expandToolPaths(call) {
   return [trimmed];
 }
 
+function braceBranches(text) {
+  const branches = [];
+  const stack = [];
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === '{') {
+      stack.push({ start: index + 1 });
+    } else if (ch === ',' && stack.length > 0) {
+      const top = stack[stack.length - 1];
+      branches.push(text.slice(top.start, index));
+      top.start = index + 1;
+    } else if (ch === '}' && stack.length > 0) {
+      const top = stack.pop();
+      branches.push(text.slice(top.start, index));
+    }
+  }
+  while (stack.length > 0) {
+    const top = stack.pop();
+    branches.push(text.slice(top.start));
+  }
+  return branches;
+}
+
+function hasDisallowedBraceBranch(text, realRoot) {
+  for (const rawBranch of braceBranches(text)) {
+    const branch = rawBranch.trim();
+    if (!branch) continue;
+    if (branch.includes('..')) return true;
+    if (branch === '~' || branch.startsWith('~/')) return true;
+    if (path.isAbsolute(branch)) {
+      const resolved = path.resolve(branch);
+      if (!isInsideRoot(resolved, realRoot) || isForbiddenJudgeViewPath(resolved, realRoot)) return true;
+      const reached = linkedPath(resolved);
+      if (reached !== null && isForbiddenJudgeViewPath(reached, realRoot)) return true;
+    }
+  }
+  return false;
+}
+
 function checkJudgeLocalTarget(rawTarget, name, realRoot) {
   const trimmed = rawTarget.trim();
   const unprefixed = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
@@ -410,6 +458,9 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot) {
     const checkVal = candidate.startsWith('@') ? candidate.slice(1) : candidate;
     if (checkVal === '~' || checkVal.startsWith('~/')) {
       return `${name}: home path ${rawTarget}`;
+    }
+    if (hasDisallowedBraceBranch(checkVal, realRoot)) {
+      return `${name}: disallowed brace path ${rawTarget}`;
     }
     const { base, rest } = globParts(checkVal);
     if (rest.some((segment) => segment.includes('..'))) {
@@ -459,6 +510,7 @@ export function judgeReadScope(toolCalls, judgeViewDir) {
         unprefixed.includes('..') ||
         unprefixed === '~' ||
         unprefixed.startsWith('~/') ||
+        hasDisallowedBraceBranch(unprefixed, realRoot) ||
         (path.isAbsolute(unprefixed) && !isInsideRoot(unprefixed, realRoot))
       ) {
         outside.push(`${name} ${patternKey}: ${trimmed}`);
@@ -806,8 +858,15 @@ function enrichToolCallsWithPatterns(entries, baseToolCalls) {
   });
 }
 
+function hasToolCallContent(content) {
+  return Array.isArray(content) && content.some((part) => part && typeof part === 'object' && part.type === 'toolCall');
+}
+
 function parseJudgeStreamOutput(stdout) {
   let finalText = '';
+  let hasAssistantMessageEnd = false;
+  let lastMessageEndText = '';
+  let lastMessageEndIsToolUse = false;
   let tokens = 0;
   let costUsd = 0;
   let hasCost = false;
@@ -824,7 +883,14 @@ function parseJudgeStreamOutput(stdout) {
     }
     const message = event.type === 'message_end' ? event.message : event.type === 'message' ? event.message : null;
     if (!message || message.role !== 'assistant') continue;
-    finalText = extractTextFromContent(message.content).trim();
+    const text = extractTextFromContent(message.content).trim();
+    const isToolUse = message.stopReason === 'toolUse' || hasToolCallContent(message.content);
+    finalText = isToolUse ? '' : text;
+    if (event.type === 'message_end') {
+      hasAssistantMessageEnd = true;
+      lastMessageEndText = text;
+      lastMessageEndIsToolUse = isToolUse;
+    }
     const provider = typeof message.provider === 'string' ? message.provider : '';
     const model = typeof message.model === 'string' ? (provider ? `${provider}/${message.model}` : message.model) : null;
     if (model) servedModels.push(model);
@@ -854,7 +920,15 @@ function parseJudgeStreamOutput(stdout) {
       }
     }
   }
-  return { finalText, tokens, costUsd: hasCost ? Number(costUsd.toFixed(6)) : 0, toolCalls, servedModels };
+  const hasEmptyFinalMessageEnd = hasAssistantMessageEnd && (lastMessageEndText.length === 0 || lastMessageEndIsToolUse);
+  return {
+    finalText: hasEmptyFinalMessageEnd ? '' : finalText,
+    hasEmptyFinalMessageEnd,
+    tokens,
+    costUsd: hasCost ? Number(costUsd.toFixed(6)) : 0,
+    toolCalls,
+    servedModels,
+  };
 }
 
 function extractJudgeExecution({ sessionDir, stdout, durationMs, model }) {
@@ -867,21 +941,37 @@ function extractJudgeExecution({ sessionDir, stdout, durationMs, model }) {
     try {
       timing = parseTranscript(entries, sessionFile, model);
     } catch {}
-    let finalText = '';
-    let hasAssistantMessage = false;
-    for (const entry of entries) {
+    let lastAssistantIndex = -1;
+    let lastAssistantMessage = null;
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
       if (entry.type === 'message' && entry.message?.role === 'assistant') {
-        hasAssistantMessage = true;
-        finalText = extractTextFromContent(entry.message.content).trim();
+        lastAssistantIndex = index;
+        lastAssistantMessage = entry.message;
       }
     }
+    const hasDiscardedTurnAfterLastAssistant =
+      lastAssistantIndex >= 0
+        ? entries
+            .slice(lastAssistantIndex + 1)
+            .some((entry) => entry.type === 'model_usage' && entry.purpose === 'discarded-turn')
+        : entries.some((entry) => entry.type === 'model_usage' && entry.purpose === 'discarded-turn');
+    const lastAssistantIsToolUse =
+      lastAssistantMessage !== null &&
+      (lastAssistantMessage.stopReason === 'toolUse' || hasToolCallContent(lastAssistantMessage.content));
+    const resolvedText =
+      stream.hasEmptyFinalMessageEnd || lastAssistantIsToolUse || hasDiscardedTurnAfterLastAssistant
+        ? ''
+        : lastAssistantMessage !== null
+          ? extractTextFromContent(lastAssistantMessage.content).trim()
+          : stream.finalText;
     const servedMessages = (facts.messages ?? []).filter((message) => !message.failed);
     const servedModels = [...new Set(servedMessages.map((message) => message.model).filter(Boolean))];
     const servedEfforts = [...new Set(servedMessages.map((message) => message.effort).filter(Boolean))];
     const toolCalls = facts.toolCalls ? enrichToolCallsWithPatterns(entries, facts.toolCalls) : stream.toolCalls;
     return {
       sessionFile,
-      text: hasAssistantMessage ? finalText : stream.finalText,
+      text: resolvedText,
       toolCalls,
       servedModels,
       servedEfforts,
@@ -1116,6 +1206,9 @@ export async function runHeadlessJudge(options, deps = {}) {
           }
 
           try {
+            if (!execution.text.trim()) {
+              throw new Error('judge returned an empty assistant reply');
+            }
             const parsed = extractJsonObject(execution.text);
             const validated = validateShardJudgment(parsed, shard);
             const perBundle = splitValidatedByBundle(validated, shard);

@@ -1651,39 +1651,72 @@ function swapStagedCaseInputs(tempCaseDir, caseDir, digest) {
     fs.renameSync(tempCaseDir, caseDir);
     return;
   }
-  fs.rmSync(path.join(caseDir, '.staged-digest'), { force: true });
-  const stagedNames = new Set(fs.readdirSync(tempCaseDir));
-  const managedDirs = ['snapshot', BASE_INSTRUCTIONS];
-  for (const dirName of managedDirs) {
-    const srcDir = path.join(tempCaseDir, dirName);
-    const destDir = path.join(caseDir, dirName);
-    if (stagedNames.has(dirName)) {
-      const backupDir = path.join(caseDir, `.old-${dirName}-${process.pid}-${randomBytes(4).toString('hex')}`);
-      if (fs.existsSync(destDir)) fs.renameSync(destDir, backupDir);
-      try {
-        fs.renameSync(srcDir, destDir);
-      } catch (error) {
-        if (fs.existsSync(backupDir) && !fs.existsSync(destDir)) fs.renameSync(backupDir, destDir);
-        throw error;
-      }
-      fs.rmSync(backupDir, { recursive: true, force: true });
-    } else if (fs.existsSync(destDir)) {
-      fs.rmSync(destDir, { recursive: true, force: true });
-    }
-  }
-  for (const entry of fs.readdirSync(tempCaseDir, { withFileTypes: true })) {
-    if (entry.isDirectory()) continue;
-    fs.renameSync(path.join(tempCaseDir, entry.name), path.join(caseDir, entry.name));
-  }
+  fs.writeFileSync(path.join(tempCaseDir, '.staged-digest'), `${digest}\n`);
+  const stageOrder = (name) => {
+    if (name === '.staged-digest') return 3;
+    if (name === 'case.json') return 2;
+    return 1;
+  };
+  const stagedNames = fs
+    .readdirSync(tempCaseDir)
+    .sort((left, right) => stageOrder(left) - stageOrder(right) || left.localeCompare(right));
+  const stagedSet = new Set(stagedNames);
+  const managedDirs = new Set(['snapshot', BASE_INSTRUCTIONS]);
+
+  const toBackup = [];
   for (const entry of fs.readdirSync(caseDir, { withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const isManagedOptional = entry.name.endsWith('.diff') || entry.name === 'previous-review.md' || entry.name === 'rejection.md';
-    if (isManagedOptional && !stagedNames.has(entry.name)) {
-      fs.rmSync(path.join(caseDir, entry.name), { force: true });
+    const isManagedOptionalFile =
+      entry.isFile() &&
+      (entry.name.endsWith('.diff') || entry.name === 'previous-review.md' || entry.name === 'rejection.md');
+    const isManagedDir = entry.isDirectory() && managedDirs.has(entry.name);
+    if (stagedSet.has(entry.name) || isManagedDir || isManagedOptionalFile || entry.name === '.staged-digest') {
+      toBackup.push(entry.name);
     }
   }
+
+  const backupDir = path.join(
+    path.dirname(caseDir),
+    `.backup-${path.basename(caseDir)}-${process.pid}-${randomBytes(4).toString('hex')}`,
+  );
+  fs.mkdirSync(backupDir, { recursive: true });
+
+  const backedUp = [];
+  const installed = [];
+  try {
+    for (const name of toBackup) {
+      fs.renameSync(path.join(caseDir, name), path.join(backupDir, name));
+      backedUp.push(name);
+    }
+    for (const name of stagedNames) {
+      fs.renameSync(path.join(tempCaseDir, name), path.join(caseDir, name));
+      installed.push(name);
+    }
+  } catch (error) {
+    for (let index = installed.length - 1; index >= 0; index -= 1) {
+      const name = installed[index];
+      const destPath = path.join(caseDir, name);
+      if (fs.existsSync(destPath)) {
+        try {
+          fs.renameSync(destPath, path.join(tempCaseDir, name));
+        } catch {
+          fs.rmSync(destPath, { recursive: true, force: true });
+        }
+      }
+    }
+    for (let index = backedUp.length - 1; index >= 0; index -= 1) {
+      const name = backedUp[index];
+      const backupPath = path.join(backupDir, name);
+      const origPath = path.join(caseDir, name);
+      if (fs.existsSync(backupPath) && !fs.existsSync(origPath)) {
+        fs.renameSync(backupPath, origPath);
+      }
+    }
+    fs.rmSync(backupDir, { recursive: true, force: true });
+    throw error;
+  }
+
+  fs.rmSync(backupDir, { recursive: true, force: true });
   fs.rmSync(tempCaseDir, { recursive: true, force: true });
-  writeDigestAtomically(caseDir, digest);
 }
 
 export function prepareStandaloneCaseWorkspace({ repo, casePath, keys, ws }) {

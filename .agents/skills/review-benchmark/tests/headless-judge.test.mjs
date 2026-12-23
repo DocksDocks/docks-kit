@@ -301,6 +301,70 @@ const extraFallbackTurn = servedFallbackModel
     })()
   : [];
 
+const isPreambleEmpty = mode === 'preamble-empty-final' || (mode === 'preamble-empty-once' && count === 1);
+
+let assistantEntries;
+let stdoutMessages;
+if (isPreambleEmpty) {
+  const preambleMsg = {
+    role: 'assistant',
+    provider,
+    model: modelId,
+    serviceTier: 'default',
+    stopReason: 'toolUse',
+    usage: { input: 300, cacheRead: 0, cacheWrite: 0, output: 50, cost: { total: 0.005 } },
+    content: [{ type: 'text', text: replyText }, ...toolCalls],
+  };
+  const emptyDiscardedMsg = {
+    role: 'assistant',
+    provider,
+    model: modelId,
+    serviceTier: 'default',
+    stopReason: 'stop',
+    usage: { input: 500, cacheRead: 0, cacheWrite: 0, output: 0, cost: { total: 0.01 } },
+    content: [],
+  };
+  assistantEntries = [
+    { type: 'message', timestamp: '2026-12-23T12:10:02.000Z', runtime: { version }, message: preambleMsg },
+    ...toolResults,
+    {
+      type: 'model_usage',
+      timestamp: '2026-12-23T12:10:03.000Z',
+      runtime: { version },
+      purpose: 'discarded-turn',
+      provider,
+      model: modelId,
+      usage: { input: 500, cacheRead: 0, cacheWrite: 0, output: 0, cost: { total: 0.01 } },
+    },
+  ];
+  stdoutMessages = [preambleMsg, emptyDiscardedMsg];
+} else {
+  const toolTurnMsg = {
+    role: 'assistant',
+    provider,
+    model: modelId,
+    serviceTier: 'default',
+    stopReason: 'toolUse',
+    usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 30, cost: { total: 0.005 } },
+    content: toolCalls,
+  };
+  const finalTurnMsg = {
+    role: 'assistant',
+    provider,
+    model: modelId,
+    serviceTier: 'default',
+    stopReason: 'stop',
+    usage: { input: 300, cacheRead: 0, cacheWrite: 0, output: 120, cost: { total: 0.02 } },
+    content: [{ type: 'text', text: replyText }],
+  };
+  assistantEntries = [
+    { type: 'message', timestamp: '2026-12-23T12:10:02.000Z', runtime: { version }, message: toolTurnMsg },
+    ...toolResults,
+    { type: 'message', timestamp: '2026-12-23T12:10:03.000Z', runtime: { version }, message: finalTurnMsg },
+  ];
+  stdoutMessages = [toolTurnMsg, finalTurnMsg];
+}
+
 const entries = [
   { type: 'session', version: 1 },
   { type: 'model_change', model: modelSelector, runtime: { version } },
@@ -312,26 +376,15 @@ const entries = [
     message: { role: 'user', content: 'judge' },
   },
   ...extraFallbackTurn,
-  {
-    type: 'message',
-    timestamp: '2026-12-23T12:10:03.000Z',
-    runtime: { version },
-    message: {
-      role: 'assistant',
-      provider,
-      model: modelId,
-      serviceTier: 'default',
-      usage: { input: 500, cacheRead: 0, cacheWrite: 0, output: 150, cost: { total: 0.025 } },
-      content: [...toolCalls, { type: 'text', text: replyText }],
-    },
-  },
-  ...toolResults,
+  ...assistantEntries,
 ];
 if (sessionDir) {
   fs.mkdirSync(sessionDir, { recursive: true });
   fs.writeFileSync(path.join(sessionDir, 'judge.jsonl'), entries.map((item) => JSON.stringify(item)).join('\\n') + '\\n');
 }
-console.log(JSON.stringify({ type: 'message_end', message: entries[entries.length - 1 - toolResults.length].message }));
+for (const message of stdoutMessages) {
+  console.log(JSON.stringify({ type: 'message_end', message }));
+}
 process.exit(0);
 `;
   fs.writeFileSync(script, code);
@@ -404,6 +457,7 @@ test('judgeReadScope rejects home paths, full omp selector escapes, brace globs,
       { name: 'grep', path: 'code-1/snapshot', pattern: "from '../lib" },
       { name: 'grep', path: 'code-1/snapshot', pattern: '~/.claude' },
       { name: 'grep', path: 'code-1/snapshot', pattern: '/usr/bin/env bash' },
+      { name: 'glob', path: 'code-1/snapshot', pattern: '**/*.{js,mjs,ts}' },
     ],
     viewDir,
   );
@@ -417,6 +471,10 @@ test('judgeReadScope rejects home paths, full omp selector escapes, brace globs,
       { name: 'read', path: '~/secret.txt' },
       { name: 'glob', path: '{c,../..}/**' },
       { name: 'glob', path: '.', pattern: '{c,../..}/**' },
+      { name: 'glob', path: '{snapshot,/etc}' },
+      { name: 'glob', path: '{snapshot,~/x}' },
+      { name: 'glob', path: '.', pattern: '{snapshot,/etc}/**' },
+      { name: 'grep', path: 'code-1/snapshot', glob: '{snapshot,~/x}/*' },
       { name: 'grep', path: 'code-1/snapshot', glob: '../secret/*' },
       { name: 'grep', path: 'code-1/snapshot', resultFiles: ['../findings.json'] },
       { name: 'read', path: 'code-1/snapshot/.agents/skills/review-benchmark/results.md' },
@@ -426,7 +484,7 @@ test('judgeReadScope rejects home paths, full omp selector escapes, brace globs,
     ],
     viewDir,
   );
-  assert.equal(bad.outside.length, 12);
+  assert.equal(bad.outside.length, 16);
 });
 
 test('validateShardJudgment rejects invalid verdict and rating enum values', () => {
@@ -713,4 +771,38 @@ test('judge.mjs rejects cached judgment bundle whose servedModels shares a famil
   fs.writeFileSync(missingServedFile, `${JSON.stringify(stripped, null, 2)}\n`);
   const thirdMeta = await runHeadlessJudge(options, { ompBin: anthropicOmp });
   assert.ok(thirdMeta.freshBundles >= 1, 'cached entry missing servedModels must be treated as a cache miss');
+});
+
+test('judge.mjs rejects tool-use preamble followed by empty discarded-turn and rolls up discarded-turn cost on retry', async () => {
+  const root = makeTempRoot();
+  const { ws, casesDir } = buildJudgableWorkspace(root);
+  const alwaysEmptyOmp = writeMockJudgeOmp(root, { mode: 'preamble-empty-final' });
+
+  const options = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+  ]);
+
+  await assert.rejects(() => runHeadlessJudge(options, { ompBin: alwaysEmptyOmp }), /empty assistant reply/);
+  assert.equal(fs.existsSync(path.join(ws, '.cache', 'judgments')), false, 'preamble-only turn must never be cached');
+  assert.equal(fs.existsSync(path.join(ws, 'judgments.json')), false, 'failed shard must not write judgments.json');
+
+  const retryCounter = path.join(root, 'preamble-retry.count');
+  const emptyOnceOmp = writeMockJudgeOmp(root, { mode: 'preamble-empty-once', counterFile: retryCounter });
+  const recoveredMeta = await runHeadlessJudge(options, { ompBin: emptyOnceOmp });
+  assert.equal(recoveredMeta.retries, 1);
+  assert.equal(Number(fs.readFileSync(retryCounter, 'utf8').trim()), 2);
+  assert.equal(
+    recoveredMeta.costUsd,
+    0.04,
+    'judge-meta costUsd must roll up preamble (0.005) + discarded-turn (0.01) + retry success (0.025)',
+  );
+  const judgeMetaFile = readJson(path.join(ws, 'judge-meta.json'));
+  assert.equal(judgeMetaFile.costUsd, 0.04);
 });

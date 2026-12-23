@@ -3,8 +3,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, test } from 'vitest';
+import { afterEach, test, vi } from 'vitest';
 import { spawnProcessGroup } from '../scripts/lib/process.mjs';
+import { prepareStandaloneCaseWorkspace } from '../scripts/prepare.mjs';
 import { parseRunArgs, runHeadlessBenchmark } from '../scripts/run.mjs';
 import * as score from '../scripts/score.mjs';
 import { gitIn, neutralScratch, put, readJson, SKILL_DIR, VERIFIED_OMP } from './helpers.mjs';
@@ -369,62 +370,102 @@ if (sleepAndSpawn && !isProbe) {
     }
 
     const effectiveTier = isProbe ? probeServedTier : 'default';
-    const assistantEntries = !isProbe && preambleThenEmptyFinal
-      ? [
-          {
-            type: 'message',
-            timestamp: '2026-12-23T12:00:02.000Z',
-            runtime: { version },
-            message: {
-              role: 'assistant',
-              provider,
-              model: modelId,
-              serviceTier: effectiveTier,
-              usage: { input: 300, cacheRead: 0, cacheWrite: 0, output: 20, cost: { total: 0.005 } },
-              content: [{ type: 'text', text: 'I will inspect the plan.' }, ...toolCalls],
-            },
+    let assistantEntries;
+    let stdoutMessages;
+    if (isProbe) {
+      const probeMsg = {
+        role: 'assistant',
+        provider,
+        model: modelId,
+        serviceTier: effectiveTier,
+        stopReason: 'stop',
+        usage: { input: 100, cacheRead: 0, cacheWrite: 0, output: 10, cost: { total: 0.001 } },
+        content: [{ type: 'text', text: replyText }],
+      };
+      assistantEntries = [
+        { type: 'message', timestamp: '2026-12-23T12:00:02.000Z', runtime: { version }, message: probeMsg },
+      ];
+      stdoutMessages = [probeMsg];
+    } else if (preambleThenEmptyFinal) {
+      const preambleMsg = {
+        role: 'assistant',
+        provider,
+        model: modelId,
+        serviceTier: effectiveTier,
+        stopReason: 'toolUse',
+        usage: { input: 300, cacheRead: 0, cacheWrite: 0, output: 20, cost: { total: 0.005 } },
+        content: [{ type: 'text', text: 'I will inspect the plan.' }, ...toolCalls],
+      };
+      const emptyDiscardedMsg = {
+        role: 'assistant',
+        provider,
+        model: modelId,
+        serviceTier: effectiveTier,
+        stopReason: 'stop',
+        usage: { input: 400, cacheRead: 100, cacheWrite: 0, output: 0, cost: { total: 0.01 } },
+        content: [],
+      };
+      assistantEntries = [
+        { type: 'message', timestamp: '2026-12-23T12:00:02.000Z', runtime: { version }, message: preambleMsg },
+        {
+          type: 'message',
+          timestamp: '2026-12-23T12:00:03.000Z',
+          runtime: { version },
+          message: {
+            role: 'toolResult',
+            toolCallId: 'tc1',
+            isError: false,
+            content: [{ type: 'text', text: '# Plan' }],
           },
-          {
-            type: 'message',
-            timestamp: '2026-12-23T12:00:03.000Z',
-            runtime: { version },
-            message: {
-              role: 'toolResult',
-              toolCallId: 'tc1',
-              isError: false,
-              content: [{ type: 'text', text: '# Plan' }],
-            },
+        },
+        {
+          type: 'model_usage',
+          timestamp: '2026-12-23T12:00:04.000Z',
+          runtime: { version },
+          purpose: 'discarded-turn',
+          provider,
+          model: modelId,
+          usage: { input: 400, cacheRead: 100, cacheWrite: 0, output: 0, cost: { total: 0.01 } },
+        },
+      ];
+      stdoutMessages = [preambleMsg, emptyDiscardedMsg];
+    } else {
+      const toolTurnMsg = {
+        role: 'assistant',
+        provider,
+        model: modelId,
+        serviceTier: effectiveTier,
+        stopReason: 'toolUse',
+        usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 20, cost: { total: 0.005 } },
+        content: toolCalls,
+      };
+      const finalTurnMsg = {
+        role: 'assistant',
+        provider,
+        model: modelId,
+        serviceTier: effectiveTier,
+        stopReason: 'stop',
+        usage: { input: 200, cacheRead: 100, cacheWrite: 0, output: 100, cost: { total: 0.01 } },
+        content: replyText ? [{ type: 'text', text: replyText }] : [],
+      };
+      assistantEntries = [
+        { type: 'message', timestamp: '2026-12-23T12:00:02.000Z', runtime: { version }, message: toolTurnMsg },
+        {
+          type: 'message',
+          timestamp: '2026-12-23T12:00:03.000Z',
+          runtime: { version },
+          message: {
+            role: 'toolResult',
+            toolCallId: 'tc1',
+            isError: false,
+            content: [{ type: 'text', text: '# Plan' }],
           },
-          {
-            type: 'message',
-            timestamp: '2026-12-23T12:00:04.000Z',
-            runtime: { version },
-            message: {
-              role: 'assistant',
-              provider,
-              model: modelId,
-              serviceTier: effectiveTier,
-              usage: { input: 400, cacheRead: 100, cacheWrite: 0, output: 0, cost: { total: 0.01 } },
-              content: [{ type: 'text', text: '   \\n  ' }],
-            },
-          },
-        ]
-      : [
-          {
-            type: 'message',
-            timestamp: '2026-12-23T12:00:04.000Z',
-            runtime: { version },
-            message: {
-              role: 'assistant',
-              provider,
-              model: modelId,
-              serviceTier: effectiveTier,
-              usage: { input: 400, cacheRead: 100, cacheWrite: 0, output: 120, cost: { total: 0.015 } },
-              content: [...toolCalls, ...(replyText ? [{ type: 'text', text: replyText }] : [])],
-            },
-          },
-          ...toolResults,
-        ];
+        },
+        ...toolResults,
+        { type: 'message', timestamp: '2026-12-23T12:00:04.000Z', runtime: { version }, message: finalTurnMsg },
+      ];
+      stdoutMessages = [toolTurnMsg, finalTurnMsg];
+    }
 
     const entries = [
       { type: 'session', version: 1 },
@@ -443,10 +484,8 @@ if (sleepAndSpawn && !isProbe) {
       fs.mkdirSync(sessionDir, { recursive: true });
       fs.writeFileSync(path.join(sessionDir, 'run.jsonl'), entries.map((item) => JSON.stringify(item)).join('\\n') + '\\n');
     }
-    for (const entry of assistantEntries) {
-      if (entry.message?.role === 'assistant') {
-        console.log(JSON.stringify({ type: 'message_end', message: entry.message }));
-      }
+    for (const message of stdoutMessages) {
+      console.log(JSON.stringify({ type: 'message_end', message }));
     }
     process.exit(0);
   };
@@ -850,6 +889,20 @@ test('run.mjs flags outside reads (case.json, ~), refuses to fabricate missing J
     'tool-use preamble must not be saved as review block',
   );
   assert.equal(fs.existsSync(path.join(wsPreamble, '.cache', 'runs')), false, 'preamble-only turn must never be cached');
+  const preambleManifest = readJson(path.join(wsPreamble, 'manifest.json'));
+  assert.equal(preambleManifest.status, 'failed');
+  assert.equal(preambleManifest.summary.failedTasks, 1);
+  assert.equal(
+    preambleManifest.summary.freshCostUsd,
+    0.015,
+    'discarded-turn cost must be summed alongside preamble cost without double-counting',
+  );
+  assert.equal(preambleManifest.summary.totalCostUsd, 0.015);
+  const preambleSession = path.join(wsPreamble, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1', 'session', 'run.jsonl');
+  const preambleFacts = score.transcriptFacts(
+    score.transcriptEntries(fs.readFileSync(preambleSession, 'utf8'), preambleSession),
+  );
+  assert.equal(preambleFacts.costUsd, 0.015);
 });
 
 test('run.mjs cancels and drains pool on first failure, sanitizes --keys in manifest errors, and reports accurate summary', async () => {
@@ -1150,7 +1203,7 @@ test('run.mjs validates held-out --keys before probe spend and does not corrupt 
   assert.equal(rawManifest.includes('<redacted-keys-dir>'), false, '--keys . must not corrupt unrelated manifest text');
 });
 
-test('run.mjs prunes stale runs and configs on workspace reuse (--runs 2 then --runs 1 reports 1 run)', async () => {
+test('run.mjs prunes stale runs, configs, and dropped managed cases while preserving arbitrary user directories', async () => {
   const root = makeTempRoot();
   const { repo, casesDir } = createSyntheticRepo(root);
   const ws = path.join(root, 'ws-prune-runs');
@@ -1163,7 +1216,7 @@ test('run.mjs prunes stale runs and configs on workspace reuse (--runs 2 then --
       '--configs',
       'openai-codex/gpt-6.3-astra:medium,openai-codex/gpt-6.2-sol:medium',
       '--cases',
-      'code-1',
+      'code-1,code-2',
       '--cases-dir',
       casesDir,
       '--runs',
@@ -1174,6 +1227,12 @@ test('run.mjs prunes stale runs and configs on workspace reuse (--runs 2 then --
   );
   assert.equal(fs.existsSync(path.join(ws, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-2')), true);
   assert.equal(fs.existsSync(path.join(ws, 'code-1', 'C1-gpt-6.2-sol-medium', 'run-1')), true);
+  assert.equal(fs.existsSync(path.join(ws, 'code-2', 'case.json')), true);
+  assert.equal(fs.existsSync(path.join(ws, 'code-2', '.staged-digest')), true);
+
+  put(ws, 'code-1/notes/keep.txt', 'user notes inside case\n');
+  put(ws, 'code-1/C1-user-notes/keep.txt', 'user folder with arm-like prefix\n');
+  put(ws, 'user-scratch/keep.txt', 'user folder in workspace root\n');
 
   await runHeadlessBenchmark(
     parseRunArgs([
@@ -1193,6 +1252,13 @@ test('run.mjs prunes stale runs and configs on workspace reuse (--runs 2 then --
   );
   assert.equal(fs.existsSync(path.join(ws, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-2')), false, 'stale run-2 must be pruned');
   assert.equal(fs.existsSync(path.join(ws, 'code-1', 'C1-gpt-6.2-sol-medium')), false, 'stale dropped config must be pruned');
+  assert.equal(fs.existsSync(path.join(ws, 'code-2')), false, 'dropped managed case code-2 must be pruned');
+  assert.equal(fs.readFileSync(path.join(ws, 'code-1', 'notes', 'keep.txt'), 'utf8'), 'user notes inside case\n');
+  assert.equal(
+    fs.readFileSync(path.join(ws, 'code-1', 'C1-user-notes', 'keep.txt'), 'utf8'),
+    'user folder with arm-like prefix\n',
+  );
+  assert.equal(fs.readFileSync(path.join(ws, 'user-scratch', 'keep.txt'), 'utf8'), 'user folder in workspace root\n');
 
   const findingsDoc = score.findingsCommand(ws);
   score.pairsCommand(ws, casesDir);
@@ -1209,6 +1275,68 @@ test('run.mjs prunes stale runs and configs on workspace reuse (--runs 2 then --
   assert.equal(scores.runs.length, 1, 'report after --runs 2 then --runs 1 must have exactly 1 run');
   const report = fs.readFileSync(path.join(ws, 'report.md'), 'utf8');
   assert.match(report, /\| Runs \| 1 \|/);
+});
+
+test('prepareStandaloneCaseWorkspace rolls back cleanly when rename fails at case.json during restaging', () => {
+  const root = makeTempRoot();
+  const { repo, casesDir, base } = createSyntheticRepo(root);
+  const ws = path.join(root, 'ws-rollback');
+  const casePath = path.join(casesDir, 'dev', 'code-1.json');
+
+  const initial = prepareStandaloneCaseWorkspace({ repo, casePath, keys: null, ws });
+  const caseDir = initial.caseDir;
+  const origSnapshot = fs.readFileSync(path.join(caseDir, 'snapshot', 'src', 'app.mjs'), 'utf8');
+  const origDiff = fs.readFileSync(path.join(caseDir, 'full.diff'), 'utf8');
+  const origPlan = fs.readFileSync(path.join(caseDir, 'plan.md'), 'utf8');
+  const origCaseJson = fs.readFileSync(path.join(caseDir, 'case.json'), 'utf8');
+  const origDigest = fs.readFileSync(path.join(caseDir, '.staged-digest'), 'utf8');
+
+  put(repo, 'src/app.mjs', 'export const value = 99;\n');
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'head-v2');
+  const headV2 = gitIn(repo, 'rev-parse', 'HEAD').trim();
+  put(casesDir, 'dev/code-1-plan.md', '# Plan 101\n\n## Goal\nReturn 99.\n');
+  put(casesDir, 'dev/code-1.json', {
+    id: 'code-1',
+    kind: 'code',
+    split: 'dev',
+    issue: 101,
+    round: 1,
+    base,
+    head: headV2,
+    plan: 'code-1-plan.md',
+    known: [{ id: 'D101', locator: 'src/app.mjs:1', severity: 'HIGH', title: 'wrong constant' }],
+  });
+
+  const realRenameSync = fs.renameSync.bind(fs);
+  const targetCaseJson = path.join(caseDir, 'case.json');
+  const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+    if (String(oldPath).includes('.stage-') && path.resolve(String(newPath)) === path.resolve(targetCaseJson)) {
+      throw new Error('EACCES: injected rename failure at case.json');
+    }
+    return realRenameSync(oldPath, newPath);
+  });
+
+  try {
+    assert.throws(
+      () => prepareStandaloneCaseWorkspace({ repo, casePath, keys: null, ws }),
+      /injected rename failure at case\.json/,
+    );
+  } finally {
+    renameSpy.mockRestore();
+  }
+
+  assert.equal(fs.readFileSync(path.join(caseDir, 'snapshot', 'src', 'app.mjs'), 'utf8'), origSnapshot);
+  assert.equal(fs.readFileSync(path.join(caseDir, 'full.diff'), 'utf8'), origDiff);
+  assert.equal(fs.readFileSync(path.join(caseDir, 'plan.md'), 'utf8'), origPlan);
+  assert.equal(fs.readFileSync(path.join(caseDir, 'case.json'), 'utf8'), origCaseJson);
+  assert.equal(fs.readFileSync(path.join(caseDir, '.staged-digest'), 'utf8'), origDigest);
+  const wsEntries = fs.readdirSync(ws);
+  assert.equal(
+    wsEntries.some((name) => name.startsWith('.stage-') || name.startsWith('.backup-')),
+    false,
+    'rollback must leave no temporary stage or backup directories behind',
+  );
 });
 
 test('run.mjs includes judgeCostUsd alongside reviewer spend in manifest summary when chained judge runs', async () => {

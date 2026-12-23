@@ -52,6 +52,9 @@ const DEFAULT_TIMEOUT_SECONDS = 300;
 const PROBE_TIMEOUT_MS = 60_000;
 const RESERVED_CASE_DIRS = new Set(['snapshot', 'base-instructions']);
 const RUN_INDEX_DIR = /^run-(\d+)$/;
+const KNOWN_ARM_PREFIXES = new Set(
+  Object.values(ARMS).flatMap((kindArms) => Object.keys(kindArms).flatMap((arm) => [arm, `A${arm}`])),
+);
 
 const USAGE = [
   'usage: run.mjs --out <ws> --configs <provider/model:effort[@tier],...> (--preset <dev-smoke-16|dev-smoke-code-8|dev-smoke-plan-8> | --cases <id,...> | --split <dev|heldout>)',
@@ -283,8 +286,15 @@ function extractTextFromContent(content) {
     .join('\n');
 }
 
+function hasToolCallContent(content) {
+  return Array.isArray(content) && content.some((part) => part && typeof part === 'object' && part.type === 'toolCall');
+}
+
 function parseJsonStreamOutput(stdout) {
   let finalText = '';
+  let hasAssistantMessageEnd = false;
+  let lastMessageEndText = '';
+  let lastMessageEndIsToolUse = false;
   let tokens = 0;
   let costUsd = 0;
   let hasCost = false;
@@ -299,7 +309,14 @@ function parseJsonStreamOutput(stdout) {
     }
     const message = event.type === 'message_end' ? event.message : event.type === 'message' ? event.message : null;
     if (!message || message.role !== 'assistant') continue;
-    finalText = extractTextFromContent(message.content).trim();
+    const text = extractTextFromContent(message.content).trim();
+    const isToolUse = message.stopReason === 'toolUse' || hasToolCallContent(message.content);
+    finalText = isToolUse ? '' : text;
+    if (event.type === 'message_end') {
+      hasAssistantMessageEnd = true;
+      lastMessageEndText = text;
+      lastMessageEndIsToolUse = isToolUse;
+    }
     if (message.usage && typeof message.usage === 'object') {
       for (const key of ['input', 'cacheRead', 'cacheWrite', 'output']) {
         if (typeof message.usage[key] === 'number' && Number.isFinite(message.usage[key])) {
@@ -313,7 +330,13 @@ function parseJsonStreamOutput(stdout) {
       }
     }
   }
-  return { finalText, tokens, costUsd: hasCost ? Number(costUsd.toFixed(6)) : null };
+  const hasEmptyFinalMessageEnd = hasAssistantMessageEnd && (lastMessageEndText.length === 0 || lastMessageEndIsToolUse);
+  return {
+    finalText: hasEmptyFinalMessageEnd ? '' : finalText,
+    hasEmptyFinalMessageEnd,
+    tokens,
+    costUsd: hasCost ? Number(costUsd.toFixed(6)) : null,
+  };
 }
 
 function unwrapFencedMarkdown(text) {
@@ -426,15 +449,31 @@ function extractHeadlessResult({ sessionDir, stdout, durationMs, config, runDir,
     try {
       timing = parseTranscript(entries, sessionFile, config.model);
     } catch {}
-    let finalText = '';
-    let hasAssistantMessage = false;
-    for (const entry of entries) {
+    let lastAssistantIndex = -1;
+    let lastAssistantMessage = null;
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
       if (entry.type === 'message' && entry.message?.role === 'assistant') {
-        hasAssistantMessage = true;
-        finalText = extractTextFromContent(entry.message.content).trim();
+        lastAssistantIndex = index;
+        lastAssistantMessage = entry.message;
       }
     }
-    const blockText = unwrapFencedMarkdown(hasAssistantMessage ? finalText : stream.finalText);
+    const hasDiscardedTurnAfterLastAssistant =
+      lastAssistantIndex >= 0
+        ? entries
+            .slice(lastAssistantIndex + 1)
+            .some((entry) => entry.type === 'model_usage' && entry.purpose === 'discarded-turn')
+        : entries.some((entry) => entry.type === 'model_usage' && entry.purpose === 'discarded-turn');
+    const lastAssistantIsToolUse =
+      lastAssistantMessage !== null &&
+      (lastAssistantMessage.stopReason === 'toolUse' || hasToolCallContent(lastAssistantMessage.content));
+    const resolvedFinalText =
+      stream.hasEmptyFinalMessageEnd || lastAssistantIsToolUse || hasDiscardedTurnAfterLastAssistant
+        ? ''
+        : lastAssistantMessage !== null
+          ? extractTextFromContent(lastAssistantMessage.content).trim()
+          : stream.finalText;
+    const blockText = unwrapFencedMarkdown(resolvedFinalText);
     const readScope =
       runDir && workDir && caseDir && kind
         ? evaluateHeadlessReadScope(entries, {
@@ -649,7 +688,51 @@ function validateHeldoutKeys(selectedCases, keys, redactPaths) {
   }
 }
 
-function pruneStaleRuns(preparedCases, configs, runs) {
+function isManagedRunDir(dirPath) {
+  return fs.existsSync(path.join(dirPath, 'meta.json')) || fs.existsSync(path.join(dirPath, 'prompts'));
+}
+
+function isManagedArmDir(dirPath, dirName) {
+  const dash = dirName.indexOf('-');
+  if (dash <= 0) return false;
+  const prefix = dirName.slice(0, dash);
+  if (!KNOWN_ARM_PREFIXES.has(prefix)) return false;
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  return entries.some(
+    (entry) => entry.isDirectory() && RUN_INDEX_DIR.test(entry.name) && isManagedRunDir(path.join(dirPath, entry.name)),
+  );
+}
+
+function isManagedCaseDir(dirPath) {
+  try {
+    return (
+      fs.statSync(path.join(dirPath, 'case.json')).isFile() &&
+      fs.statSync(path.join(dirPath, '.staged-digest')).isFile()
+    );
+  } catch {
+    return false;
+  }
+}
+
+function pruneStaleRuns(ws, preparedCases, configs, runs) {
+  if (fs.existsSync(ws)) {
+    for (const entry of fs.readdirSync(ws, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name.startsWith('.') || entry.name === 'runtime' || entry.name === 'trees' || entry.name === 'contracts') {
+        continue;
+      }
+      if (preparedCases.has(entry.name)) continue;
+      const candidateCaseDir = path.join(ws, entry.name);
+      if (isManagedCaseDir(candidateCaseDir)) {
+        fs.rmSync(candidateCaseDir, { recursive: true, force: true });
+      }
+    }
+  }
   for (const prepared of preparedCases.values()) {
     if (!fs.existsSync(prepared.caseDir)) continue;
     const expectedArmFolders = new Set(configs.map((config) => `${prepared.arm}-${config.name}`));
@@ -658,15 +741,21 @@ function pruneStaleRuns(preparedCases, configs, runs) {
       if (entry.name.startsWith('.') || RESERVED_CASE_DIRS.has(entry.name)) continue;
       const armDir = path.join(prepared.caseDir, entry.name);
       if (!expectedArmFolders.has(entry.name)) {
-        fs.rmSync(armDir, { recursive: true, force: true });
+        if (isManagedArmDir(armDir, entry.name)) {
+          fs.rmSync(armDir, { recursive: true, force: true });
+        }
         continue;
       }
       for (const runEntry of fs.readdirSync(armDir, { withFileTypes: true })) {
+        if (!runEntry.isDirectory()) continue;
         const match = RUN_INDEX_DIR.exec(runEntry.name);
         if (!match) continue;
         const runIndex = Number(match[1]);
         if (runIndex < 1 || runIndex > runs) {
-          fs.rmSync(path.join(armDir, runEntry.name), { recursive: true, force: true });
+          const staleRunDir = path.join(armDir, runEntry.name);
+          if (isManagedRunDir(staleRunDir)) {
+            fs.rmSync(staleRunDir, { recursive: true, force: true });
+          }
         }
       }
     }
@@ -775,7 +864,7 @@ export async function runHeadlessBenchmark(options, deps = {}) {
       hasExternalKeys: Boolean(keys),
     });
     writeManifest(ws, manifest, { redactPaths });
-    pruneStaleRuns(preparedCases, configs, runs);
+    pruneStaleRuns(ws, preparedCases, configs, runs);
 
     const tasks = [];
     for (let runIndex = 1; runIndex <= runs; runIndex += 1) {
@@ -973,6 +1062,8 @@ export async function runHeadlessBenchmark(options, deps = {}) {
             kind: prepared.caseData.kind,
           });
 
+          if (typeof extracted.entry.costUsd === 'number') freshCostUsd += extracted.entry.costUsd;
+
           if (!extracted.blockText.trim()) {
             failedCount += 1;
             fail(
@@ -1004,7 +1095,6 @@ export async function runHeadlessBenchmark(options, deps = {}) {
           }
 
           completedCount += 1;
-          if (typeof extracted.entry.costUsd === 'number') freshCostUsd += extracted.entry.costUsd;
           const costText = typeof extracted.entry.costUsd === 'number' ? `, $${extracted.entry.costUsd.toFixed(4)}` : '';
           logStderr(
             `[done ${completedCount}/${tasks.length}] ${caseId}/${folderName}/run-${runIndex}/${reviewer} (${extracted.entry.seconds}s, ${extracted.entry.tokens} tok${costText})`,

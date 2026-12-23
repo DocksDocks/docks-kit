@@ -3466,8 +3466,14 @@ export function transcriptFacts(entries) {
     if (entry.type === 'thinking_level_change') effort = entry.thinkingLevel ?? null;
     else if (entry.type === 'model_change' && typeof entry.model === 'string') model = entry.model;
     else if (entry.type === 'service_tier_change') requested = entry.serviceTier ?? null;
-    else if (entry.type === 'model_usage')
+    else if (entry.type === 'model_usage') {
       facts.sideCalls.push({ model: modelId(entry), purpose: entry.purpose ?? null, tokens: usageTokens(entry.usage) });
+      const sideCost = entry.usage?.cost?.total;
+      if (typeof sideCost === 'number' && Number.isFinite(sideCost)) {
+        costUsd += sideCost;
+        hasCost = true;
+      }
+    }
     else if (entry.type === 'message' && entry.message?.role === 'user') userMessages += 1;
     else if (entry.type === 'message' && entry.message?.role === 'assistant') {
       const { message } = entry;
