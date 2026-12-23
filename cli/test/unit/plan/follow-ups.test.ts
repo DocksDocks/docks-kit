@@ -352,4 +352,40 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-ups", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "surfaces global and malformed GraphQL errors from the follow-up state read",
+    () => {
+      for (const [label, errors, expectedReason] of [
+        ["global error", [{ message: "API rate limit exceeded" }], "API rate limit exceeded"],
+        ["malformed errors", "not-an-array", "malformed errors"],
+      ] as const) {
+        const context = planCliContext();
+        const plan = context.stubPlan();
+        record(context, [
+          timelinesReply([timelineEntry(plan, [{ text: passWithLine("code", 1, issue(901)) }])]),
+          {
+            args: [
+              "api",
+              "graphql",
+              "--hostname",
+              HOST,
+              "-f",
+              `owner=${OWNER}`,
+              "-f",
+              `repo=${NAME}`,
+              "-f",
+              `query=${followUpStatesQuery([901])}`,
+            ],
+            stdout: `${JSON.stringify({ data: null, errors })}\n`,
+          },
+        ]);
+        expect(inventory(context), label).toStrictEqual([
+          `${issue(901)}\tunknown\tfrom #${plan} code round 1\t${NO_LINK}`,
+          `gap: ${issue(901)} state unknown: ${expectedReason}`,
+        ]);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

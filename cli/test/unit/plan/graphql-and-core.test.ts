@@ -5,6 +5,7 @@ import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { baseBlob } from "../../../src/plan/checkout";
+import { runPlanWithServices } from "../../../src/plan/commands";
 import {
   BRANCH_NAME,
   chunksOf,
@@ -30,8 +31,11 @@ import type { ReceiptCandidate } from "../../../src/plan/reviews";
 import {
   PlanFiles,
   PlanProcess,
+  PlanRepository,
+  PlanWaits,
   type ProcessOptions,
   type ProcessResult,
+  type PublicationWindow,
 } from "../../../src/plan/services";
 
 const HOST = "github.com";
@@ -522,5 +526,105 @@ describe("shared git wrapper, cat-file batch framing, and PlanOutput", () => {
     expect(exit).toBe(2);
     expect(out.join("")).toBe("line\nraw");
     expect(err.join("")).toBe("err-line\nerr-rawusage: docks-kit plan base-blob <commit> <path>\n");
+  });
+
+  it("runs plan commands in process via runPlanWithServices without requiring FileSystem", async () => {
+    const out: Array<string> = [];
+    const err: Array<string> = [];
+    const capture = {
+      writeOut: (chunk: string | Uint8Array) => {
+        out.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      },
+      writeError: (chunk: string | Uint8Array) => {
+        err.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      },
+    };
+    const services = Layer.mergeAll(
+      mockProcessLayer((command, args) => {
+        if (command === "git" && args.includes("ls-tree"))
+          return okProcess(`100644 blob ${HEAD}\tREADME.md\0`);
+        return okProcess("");
+      }),
+      Layer.succeed(PlanFiles, PlanFiles.direct),
+      PlanWaits.layer,
+      PlanRepository.layer,
+    );
+
+    const okCode = await Effect.runPromise(
+      runPlanWithServices(["base-blob", BASE, "README.md"]).pipe(
+        Effect.provide(services),
+        Effect.provideService(PlanOutput, capture),
+      ),
+    );
+    expect(okCode).toBe(0);
+    expect(out.join("")).toBe(`${HEAD}\n`);
+    expect(err.join("")).toBe("");
+
+    const badCode = await Effect.runPromise(
+      runPlanWithServices(["no-such-command"]).pipe(
+        Effect.provide(services),
+        Effect.provideService(PlanOutput, capture),
+      ),
+    );
+    expect(badCode).toBe(1);
+    expect(err.join("")).toContain("usage: docks-kit plan <");
+  });
+
+  it("isolates ProcessScope across runPlanWithServices calls", async () => {
+    const out: Array<string> = [];
+    const err: Array<string> = [];
+    const capture = {
+      writeOut: (chunk: string | Uint8Array) => {
+        out.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      },
+      writeError: (chunk: string | Uint8Array) => {
+        err.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      },
+    };
+    const services = Layer.mergeAll(
+      PlanProcess.layer,
+      Layer.succeed(PlanFiles, PlanFiles.direct),
+      PlanWaits.layer,
+      PlanRepository.layer,
+    );
+    const closedWindow: PublicationWindow = {
+      start: { monotonic: 0n, wall: 0, uptime: 0 },
+      milliseconds: 0,
+    };
+    const previousDeadline = process.env["PLAN_CLI_ROUND_DEADLINE_MS"];
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const processes = yield* PlanProcess;
+        yield* processes.setWindow(closedWindow);
+        const isolatedWindowExit = yield* runPlanWithServices([
+          "base-blob",
+          "HEAD",
+          "package.json",
+        ]);
+        yield* processes.setWindow(undefined);
+
+        process.env["PLAN_CLI_ROUND_DEADLINE_MS"] = "1";
+        const firstCallExit = yield* runPlanWithServices(["round-comment"]);
+        const outerRun = yield* processes.run(process.execPath, ["-e", "setTimeout(() => {}, 80)"]);
+        const secondCallExit = yield* runPlanWithServices(["base-blob", "HEAD", "package.json"]);
+        return { isolatedWindowExit, firstCallExit, outerRun, secondCallExit };
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (previousDeadline === undefined) delete process.env["PLAN_CLI_ROUND_DEADLINE_MS"];
+            else process.env["PLAN_CLI_ROUND_DEADLINE_MS"] = previousDeadline;
+          }),
+        ),
+        Effect.provide(services),
+        Effect.provideService(PlanOutput, capture),
+      ),
+    );
+    expect(outcome.isolatedWindowExit).toBe(0);
+    expect(outcome.firstCallExit).toBe(1);
+    expect(outcome.outerRun.error).toBeUndefined();
+    expect(outcome.outerRun.status).toBe(0);
+    expect(outcome.secondCallExit).toBe(0);
+    expect(out.join("").trim().split("\n")).toHaveLength(2);
+    expect(err.join("")).not.toContain("ETIMEDOUT");
   });
 });

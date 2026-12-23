@@ -1,4 +1,4 @@
-import { Effect, type FileSystem } from "effect";
+import { Effect } from "effect";
 
 import { parseIssueNumber, type FlagRules } from "../args";
 import { token } from "../core";
@@ -22,12 +22,7 @@ import {
   type WritablePlanIssue,
 } from "../types";
 
-export type PlanServices =
-  | PlanProcess
-  | PlanRepository
-  | PlanFiles
-  | PlanWaits
-  | FileSystem.FileSystem;
+export type PlanServices = PlanProcess | PlanRepository | PlanFiles | PlanWaits;
 
 export interface WritablePlanRead extends PlanRead {
   readonly issue: WritablePlanIssue;

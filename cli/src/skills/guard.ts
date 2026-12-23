@@ -4,6 +4,7 @@ import { Effect } from "effect";
 import * as Iterable from "effect/Iterable";
 import { type Document, isAlias, isMap, isScalar } from "yaml";
 
+import type { FileError } from "../fileOperation";
 import { SkillFiles } from "./files";
 import { fieldNode, type FrontmatterMapping } from "./frontmatter";
 import {
@@ -221,17 +222,23 @@ export const scoreLine = (score: number): string => `  score: ${score}/16 (docks
 export const walkSkillFiles = Effect.fn("skills.walkSkillFiles")(function* (root: string) {
   const files = yield* SkillFiles;
   const out: Array<string> = [];
-  const walk: (folder: string) => Effect.Effect<void> = Effect.fnUntraced(function* (folder) {
-    const entries = yield* files
-      .readFolder(folder)
-      .pipe(Effect.catchTag("FileError", () => Effect.succeed([])));
-    for (const entry of entries) {
-      if (entry.name === "node_modules") continue;
-      const full = join(folder, entry.name);
-      if (entry.isDirectory) yield* walk(full);
-      else if (entry.name === "SKILL.md") out.push(full);
-    }
-  });
+  const walk: (folder: string) => Effect.Effect<void, FileError> = Effect.fnUntraced(
+    function* (folder) {
+      const entries = yield* files
+        .readFolder(folder)
+        .pipe(
+          Effect.catchTag("FileError", (error) =>
+            error.code === "ENOENT" ? Effect.succeed([]) : Effect.fail(error),
+          ),
+        );
+      for (const entry of entries) {
+        if (entry.name === "node_modules") continue;
+        const full = join(folder, entry.name);
+        if (entry.isDirectory) yield* walk(full);
+        else if (entry.name === "SKILL.md") out.push(full);
+      }
+    },
+  );
   yield* walk(root);
   return out.sort();
 });

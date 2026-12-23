@@ -26,7 +26,7 @@ import { printErrorLine, refuse } from "./output";
 import { RECORD_FLAGS, recordComment } from "./recordComment";
 import { COMMENT_FLAGS, roundComment } from "./roundComment";
 import { INPUTS_FLAGS, reviewInputs } from "./roundInputs";
-import { PlanServicesLive } from "./services";
+import { PlanServicesLive, withProcessScope } from "./services";
 import { planStats, STATS_FLAGS } from "./stats";
 import type { PlanFailure } from "./types";
 
@@ -100,8 +100,16 @@ const USAGE = `usage: docks-kit plan <${PLAN_COMMAND_CHOICES}> ...`;
 const isPlanCommand = (name: string | undefined): name is PlanCommandName =>
   name !== undefined && Object.hasOwn(COMMANDS, name);
 
-export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<string>) {
-  const command = args[0];
-  if (!isPlanCommand(command)) return yield* printFailure(refuse(USAGE));
-  return yield* COMMANDS[command].run(args.slice(1));
-}, Effect.provide(PlanServicesLive));
+export const runPlanWithServices = (
+  args: ReadonlyArray<string>,
+): Effect.Effect<number, never, PlanServices> =>
+  withProcessScope(
+    Effect.gen(function* () {
+      const command = args[0];
+      if (!isPlanCommand(command)) return yield* printFailure(refuse(USAGE));
+      return yield* COMMANDS[command].run(args.slice(1));
+    }),
+  );
+
+export const runPlan = (args: ReadonlyArray<string>) =>
+  runPlanWithServices(args).pipe(Effect.provide(PlanServicesLive));

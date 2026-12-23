@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 
+import { rawPlatform } from "../runtime/os";
 import { VERSION_PROBE_LIMIT_MS } from "../toolchain/deps";
 import { refusal } from "./core";
 import { PlanProcess, type ProcessOptions } from "./services";
@@ -29,7 +30,7 @@ const NO_PROGRAMS = [
   "-c",
   "core.fsmonitor=false",
   "-c",
-  `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
+  `core.hooksPath=${rawPlatform() === "win32" ? "NUL" : "/dev/null"}`,
 ];
 
 export const errorText = (error: unknown): string =>

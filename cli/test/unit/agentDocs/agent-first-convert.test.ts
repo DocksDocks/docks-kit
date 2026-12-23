@@ -509,5 +509,33 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         `agent-first-check: cannot read ${missing} (ENOENT)\n`,
       );
     });
+
+    it("refuses a block-scalar name with content cleanly and disallows unindented list items in block scalars", () => {
+      for (const nameLines of [
+        ["name: |-", "  rev"],
+        ["name: >", "  rev"],
+        ["name:", "  |", "  rev"],
+      ]) {
+        expectRefusalOf(
+          convertAgent(claudeAgent(...nameLines, AGENT_DESCRIPTION, "tools: Read")),
+          "name uses a YAML block scalar",
+        );
+      }
+      for (const descLines of [
+        ["description: |", "- Reviews a diff."],
+        ["description: >-", "  Reviews a diff.", "- stray item"],
+      ]) {
+        expectRefusalOf(
+          convertAgent(claudeAgent(AGENT_NAME, ...descLines, "tools: Read")),
+          "description is no YAML string",
+        );
+      }
+      const indentedBullet = ["description: |", "  - Reviews a diff."];
+      expectRun(
+        convertAgent(claudeAgent(AGENT_NAME, ...indentedBullet, "tools: Read")),
+        0,
+        converted(AGENT_NAME, ...indentedBullet, "tools: read"),
+      );
+    });
   },
 );

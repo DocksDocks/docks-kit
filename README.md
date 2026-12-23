@@ -126,7 +126,7 @@ Report a problem with a skill, an agent, or the kit in
 |------|---------|
 | `SoT/.omp/` | omp SoT (AGENTS.md, config.yml, models.yml, mcp.json, and the `plugin/` source of `docks-kit-omp`) |
 | `SoT/toolchain.json` | Verified-version floors |
-| `cli/src/` | docks-kit CLI (Effect 4 on Bun) and domain modules: `engine/`, `omp/`, `runtime/`, `scratch/`, `telemetry/`, `toolchain/`, `plan/`, `tidy/`, `update/`, `commands/` |
+| `cli/src/` | docks-kit CLI (Effect 4 on Bun) and domain modules: `engine/`, `omp/`, `runtime/`, `scratch/`, `telemetry/`, `toolchain/`, `plan/`, `tidy/`, `update/`, `commands/`, `agentDocs/`, `skills/`, `testGuard/` |
 | `cli/docs/` | Bundled offline CLI documentation topics (`docks-kit docs <topic>`) |
 | `cli/talk/docs/` | Design docs for the `talk` extension and tool |
 | `docks-kit` / `docks-kit.ps1` | POSIX and Windows launchers (Bun-from-source) |

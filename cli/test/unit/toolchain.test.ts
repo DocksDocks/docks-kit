@@ -15,7 +15,7 @@ import { Effect, Fiber, Layer } from "effect";
 import { Command } from "effect/cli";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { toolchainCommand } from "../../src/commands/toolchain";
-import type { Ctx } from "../../src/engine/index";
+import type { Ctx } from "../../src/engine/native";
 import type { ProbeResult, ToolId } from "../../src/toolchain/deps";
 import { EngineContext } from "../../src/engine/engineCtx";
 import { HostProcess } from "../../src/runtime/exec";

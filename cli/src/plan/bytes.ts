@@ -2,6 +2,7 @@ import path from "node:path";
 
 import { Effect } from "effect";
 
+import { rawPlatform } from "../runtime/os";
 import { PlanFiles, PlanProcess } from "./services";
 
 export type Recovered<A> =
@@ -14,7 +15,7 @@ const ARGUMENT_UNMATCHED =
 const WORKING_FOLDER_LOST =
   "the bytes of the working folder cannot be recovered without /proc or pwd -P";
 
-const PATHS_ARE_BYTES = process.platform !== "darwin" && process.platform !== "win32";
+const PATHS_ARE_BYTES = rawPlatform() !== "darwin" && rawPlatform() !== "win32";
 
 const procFile = (name: string): string =>
   path.join(process.env["PLAN_CLI_PROC_ROOT"] || "/proc", "self", name);

@@ -34,6 +34,7 @@ import { Effect, Exit, Fiber } from "effect";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { releaseKitLock, scopedKitLock, tryAcquireKitLock } from "../../src/runtime/kitLock";
+import { recordedSignalCode, recordSignal } from "../../src/runtime/signalGuard";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
@@ -290,6 +291,79 @@ describe("tryAcquireKitLock in one process", () => {
       execSpy.mockRestore();
       closeSpy.mockRestore();
     }
+  });
+
+  it("swallows ROLLBACK errors in releaseKitLock, closes the connection, and preserves body failure", async () => {
+    const path = join(sandbox(), "rollback-fail.lock");
+    const origExec: (this: DatabaseSync, sql: string) => void = Reflect.get(
+      DatabaseSync.prototype,
+      "exec",
+    );
+    const origClose: (this: DatabaseSync) => void = Reflect.get(DatabaseSync.prototype, "close");
+    let closeCalls = 0;
+    const execSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
+      if (sql === "ROLLBACK") throw new Error("cannot rollback - no transaction is active");
+      return origExec.call(this, sql);
+    });
+    const closeSpy = vi.spyOn(DatabaseSync.prototype, "close").mockImplementation(function (
+      this: DatabaseSync,
+    ) {
+      closeCalls += 1;
+      return origClose.call(this);
+    });
+    try {
+      const direct = take(path);
+      expect(() => releaseKitLock(direct)).not.toThrow();
+      expect(closeCalls).toBe(1);
+
+      closeCalls = 0;
+      const bodyExit = await Effect.runPromiseExit(
+        Effect.scoped(
+          Effect.gen(function* () {
+            yield* scopedKitLock(path, { waitMs: 200, privateDirectory: true });
+            return yield* Effect.fail("original-failure");
+          }),
+        ).pipe(Effect.provide(BunServices.layer)),
+      );
+      expect(Exit.isFailure(bodyExit) && bodyExit.cause.reasons).toHaveLength(1);
+      expect(Exit.isFailure(bodyExit) && bodyExit.cause.reasons[0]).toMatchObject({
+        _tag: "Fail",
+        error: "original-failure",
+      });
+      expect(closeCalls).toBe(1);
+    } finally {
+      execSpy.mockRestore();
+      closeSpy.mockRestore();
+    }
+  });
+
+  it("resets recordedSignalCode on each recordSignal acquire", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* recordSignal;
+          expect(recordedSignalCode()).toBeUndefined();
+          const first = process.listeners("SIGINT")[0];
+          expect(first).toBeDefined();
+          first?.("SIGINT");
+          expect(recordedSignalCode()).toBe(130);
+        }),
+      ),
+    );
+    expect(recordedSignalCode()).toBe(130);
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* recordSignal;
+          expect(recordedSignalCode()).toBeUndefined();
+        }),
+      ),
+    );
+    expect(recordedSignalCode()).toBeUndefined();
   });
 });
 

@@ -61,7 +61,8 @@ export const readAuthorizingRoundIssue = Effect.fn("plan.roundPost.readAuthorizi
 );
 
 const confirmedId = (data: unknown, login: string, body: string): string | undefined => {
-  if (field(data, "errors") !== undefined) return undefined;
+  const errors = field(data, "errors");
+  if (errors !== undefined && (!Array.isArray(errors) || errors.length > 0)) return undefined;
   const node = field(field(field(field(data, "data"), "addComment"), "commentEdge"), "node");
   const id = field(node, "fullDatabaseId");
   return typeof id === "string" &&

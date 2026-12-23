@@ -24,7 +24,7 @@ vi.mock("../../src/payload", () => ({
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Exit, FileSystem, Layer, Option, Result } from "effect";
 import { systemError } from "effect/PlatformError";
-import type { Ctx } from "../../src/engine/index";
+import type { Ctx } from "../../src/engine/native";
 import { errnoCode } from "../../src/runtime/errorText";
 import { nodeError, readBytesIfExists, readTextIfExists } from "../../src/runtime/fileText";
 import {
