@@ -6,7 +6,6 @@ import {
   fstatSync,
   linkSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   rmdirSync,
@@ -15,7 +14,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { type Server, Socket, connect, createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
@@ -33,7 +31,7 @@ import {
   type Scope,
 } from "effect";
 import { TestClock } from "effect/testing";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
   type Client,
@@ -82,6 +80,7 @@ import { BUN_RUNTIME } from "../../lib/cliEntry";
 import { REPO_DIR } from "../../lib/goldenResources";
 import { endedWhileWaiting, pollUntil } from "../../lib/pollUntil";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
+import { removeTalkTempDir, talkTempDir } from "../../lib/talk/helpers";
 import { sharedTalkBuild } from "../../lib/talk/sharedBuild";
 import { authenticateRawConnection, exactMaxBody, rawWireFrame } from "../../lib/talk/wire";
 
@@ -747,12 +746,12 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
   let folder = "";
 
   const fresh = (): void => {
-    base = mkdtempSync(join(tmpdir(), "tl-"));
+    base = talkTempDir("tl-");
     folder = join(base, "reg");
   };
 
   const cleanUp = (): void => {
-    rmSync(base, { recursive: true, force: true });
+    removeTalkTempDir(base);
   };
 
   const register = (listener: Listener, sessionId: string) =>
@@ -932,8 +931,9 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             yield* TestClock.adjust(REPAIR_MS);
             yield* promised(() => waitFor(() => !existsSync(path)));
             for (let pass = 0; pass < 2; pass += 1) {
+              const before = (yield* listener.status).repairPasses;
               yield* TestClock.adjust(REPAIR_MS);
-              yield* promised(() => sleep(100));
+              yield* statusUntil(listener, (status) => status.repairPasses > before);
             }
             expect(existsSync(path)).toBe(false);
             expect(existsSync(replacementPath)).toBe(true);
@@ -1738,7 +1738,12 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
       await runCase(
         Effect.gen(function* () {
           const transport = yield* TalkTransport;
-          yield* transport.register({ sessionId: "default", name: "default", cwd: base });
+          yield* transport.handle("echo", (body) => Effect.succeed(body));
+          const registration = yield* transport.register({
+            sessionId: "default",
+            name: "default",
+            cwd: base,
+          });
           const { endpoint } = yield* transport.status;
           const raw = yield* promised(() => rawConnect(endpoint!));
           yield* statusUntil(transport, (s) => s.unauthenticated === 1);
@@ -1748,6 +1753,8 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
           yield* TestClock.adjust(1);
           yield* promised(() => waitFor(() => raw.closedAt !== undefined));
           expect(raw.frames).toEqual([]);
+          yield* statusUntil(transport, (s) => s.unauthenticated === 0);
+          expect(yield* transport.request(registration, "echo", "after")).toBe("after");
         }).pipe(
           // No handshake option: the layer uses its default.
           Effect.provide(
@@ -1912,7 +1919,7 @@ describe.skipIf(!POSIX)("dispatch record of a request (#260 H5)", () => {
 
   /** A registry folder whose one entry names a fake listener of `options`. */
   const fresh = async (options: FakeOptions): Promise<FakeListener> => {
-    base = mkdtempSync(join(tmpdir(), "tl-"));
+    base = talkTempDir("tl-");
     folder = join(base, "reg");
     mkdirSync(folder, { mode: 0o700 });
     chmodSync(folder, 0o700);
@@ -1934,7 +1941,7 @@ describe.skipIf(!POSIX)("dispatch record of a request (#260 H5)", () => {
 
   const cleanUp = (): void => {
     for (const listener of opened.splice(0)) closeFake(listener);
-    rmSync(base, { recursive: true, force: true });
+    removeTalkTempDir(base);
   };
 
   /** One request with a fresh record; gives the record, the exit, and the failure outcome. */
@@ -2021,7 +2028,7 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
   const target = { instanceId: hex(8), sessionId: "route" };
 
   const fresh = (): void => {
-    base = mkdtempSync(join(tmpdir(), "tl-"));
+    base = talkTempDir("tl-");
     folder = join(base, "reg");
     mkdirSync(folder, { mode: 0o700 });
     chmodSync(folder, 0o700);
@@ -2029,7 +2036,7 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
 
   const cleanUp = (): void => {
     for (const listener of opened.splice(0)) closeFake(listener);
-    rmSync(base, { recursive: true, force: true });
+    removeTalkTempDir(base);
   };
 
   const entryAt = (path: string, pair: typeof target = target): RegistryEntry => ({
@@ -2800,9 +2807,9 @@ describe("talk transport between spawned Bun peers", () => {
   let a: Peer;
   let b: Peer;
   const extraPeers: Array<Peer> = [];
+  const tempRegistrations: Array<{ readonly peer: Peer; readonly target: Target }> = [];
   let aRegistration: Registration;
   let bRegistration: Registration;
-  let removesFolder = false;
 
   const foreignNames = ["foreign.txt", "token", "daemon.sock", "units"];
   const garbageEntry = entryFileName("cccccccccccccccc", "garbage");
@@ -2815,6 +2822,11 @@ describe("talk transport between spawned Bun peers", () => {
     extraPeers.push(peer);
     await peer.ready;
     return peer;
+  };
+  const registerTemp = async (peer: Peer, args: Record<string, unknown>): Promise<Registration> => {
+    const registration = await peer.call("register", args);
+    tempRegistrations.push({ peer, target: targetOf(registration) });
+    return registration;
   };
 
   /** Writes an entry file as the registry would; sealed on Windows. */
@@ -2832,16 +2844,12 @@ describe("talk transport between spawned Bun peers", () => {
     return path;
   };
 
-  beforeAll(() => {
+  beforeAll(async () => {
     const built = sharedTalkBuild();
     expect(built.result.stderr).toBe("");
     expect(built.result.status).toBe(0);
     bundle = built.bundlePath;
-  }, SPAWN_TIMEOUT_MS);
-
-  beforeEach(async () => {
-    removesFolder = false;
-    base = mkdtempSync(join(tmpdir(), "tt-"));
+    base = talkTempDir("tt-");
     folder = join(base, "reg");
     mkdirSync(folder, { mode: 0o700 });
     if (!WINDOWS) chmodSync(folder, 0o700);
@@ -2863,25 +2871,40 @@ describe("talk transport between spawned Bun peers", () => {
   }, SPAWN_TIMEOUT_MS);
 
   afterEach(async () => {
+    await Promise.all([
+      ...extraPeers.splice(0).map((peer) => peer.stop()),
+      ...tempRegistrations
+        .splice(0)
+        .map(({ peer, target }) => peer.send("withdraw", { target }).catch(() => undefined)),
+    ]);
+    for (const name of foreignNames) expect(existsSync(join(folder, name)), name).toBe(true);
+    expect(readFileSync(join(folder, garbageEntry), "utf8")).toBe("garbage");
+  }, SPAWN_TIMEOUT_MS);
+
+  afterAll(async () => {
     await Promise.all([a, b, ...extraPeers.splice(0)].filter(Boolean).map((peer) => peer.stop()));
     try {
-      if (!removesFolder) {
+      if (folder !== "") {
         for (const name of foreignNames) expect(existsSync(join(folder, name)), name).toBe(true);
         expect(readFileSync(join(folder, garbageEntry), "utf8")).toBe("garbage");
       }
     } finally {
-      rmSync(base, { recursive: true, force: true });
+      removeTalkTempDir(base);
     }
   }, SPAWN_TIMEOUT_MS);
 
   it(
-    "lists both peers and carries a request in each direction",
+    "lists both peers, leaves non-owned names in place, and carries a request in each direction",
     async () => {
+      for (const name of foreignNames) expect(existsSync(join(folder, name)), name).toBe(true);
+      expect(readFileSync(join(folder, garbageEntry), "utf8")).toBe("garbage");
       const listing = await b.call("list");
       expect(listing.peers.map((peer) => peer.sessionId).sort()).toEqual([
         "session-a",
         "session-b",
       ]);
+      expect(listing.rejected.map((item) => item.fileName)).toContain(garbageEntry);
+      expect(listing.pruned).toEqual([]);
       expect(
         await b.call("request", { target: targetOf(aRegistration), kind: "echo", body: { n: 1 } }),
       ).toEqual({ echo: { n: 1 }, by: "session-a" });
@@ -2908,13 +2931,14 @@ describe("talk transport between spawned Bun peers", () => {
   it(
     "rejects an empty session id before it binds or publishes",
     async () => {
+      const before = (await status(a)).registrations;
       const reply = await a.send("register", { sessionId: "" });
       expect(reply).toMatchObject({
         ok: false,
         tag: "TalkRegisterError",
         reason: expect.stringMatching(/session id is not valid/),
       });
-      expect((await status(a)).registrations.map((item) => item.sessionId)).toEqual(["session-a"]);
+      expect((await status(a)).registrations).toEqual(before);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -3028,65 +3052,10 @@ describe("talk transport between spawned Bun peers", () => {
   );
 
   it(
-    "re-creates a deleted entry file (integration)",
-    async () => {
-      const path = join(folder, aRegistration.fileName);
-      unlinkSync(path);
-      // The exact interval is proven in-process with a test clock.
-      await waitFor(() => existsSync(path));
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it.skipIf(WINDOWS)(
-    "rebinds after the socket file is deleted, closes the old listener, and the kept entry reaches the new endpoint",
-    async () => {
-      await b.call("list");
-      const before = await status(a);
-      const oldPath = unixPath(before.endpoint);
-      const held = join(base, "held.sock");
-      // A hard link keeps the old socket reachable while its listener is open.
-      if (LINUX) {
-        linkSync(oldPath, held);
-        const probe = await rawConnect({ kind: "unix", path: held });
-        probe.socket.destroy();
-      }
-      unlinkSync(oldPath);
-      let after = before;
-      await waitFor(async () => {
-        after = await status(a);
-        return (
-          unixPath(after.endpoint) !== oldPath &&
-          after.registrations.every((registration) => !registration.stale)
-        );
-      });
-      expect(after.closedListeners).toBe(before.closedListeners + 1);
-      const entry = readPosixEntry(folder, aRegistration.fileName);
-      expect(entry.endpoint).toEqual(after.endpoint);
-      if (LINUX) {
-        const refused = await rawConnect({ kind: "unix", path: held }).then(
-          (raw) => {
-            raw.socket.destroy();
-            return "";
-          },
-          (error: NodeJS.ErrnoException) => error.code ?? "",
-        );
-        expect(refused).toBe("ECONNREFUSED");
-        rmSync(held, { force: true });
-      }
-      // B still holds the old endpoint; its re-read finds the new one.
-      expect(
-        await b.call("request", { target: targetOf(aRegistration), kind: "echo", body: "moved" }),
-      ).toEqual({ echo: "moved", by: "session-a" });
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
     "gives unreachable with the reason when the entry lookup fails a trust check",
     async () => {
       // A target that A never listed or reached, so A must read its entry.
-      const fresh = await b.call("register", { sessionId: "lookup" });
+      const fresh = await registerTemp(b, { sessionId: "lookup" });
       if (!WINDOWS) chmodSync(folder, 0o755);
       try {
         const reply = await a.send("request", { target: targetOf(fresh), kind: "echo" });
@@ -3172,24 +3141,6 @@ describe("talk transport between spawned Bun peers", () => {
   );
 
   it(
-    "closes each unauthenticated connection at the handshake deadline before any frame",
-    async () => {
-      const { endpoint } = await status(a);
-      const pending = await Promise.all(
-        Array.from({ length: MAX_UNAUTHENTICATED }, () => rawConnect(endpoint!)),
-      );
-      // The exact deadline is proven in-process with a test clock.
-      await waitFor(() => pending.every((raw) => raw.closedAt !== undefined));
-      expect(pending.every((raw) => raw.frames.length === 0)).toBe(true);
-      expect((await status(a)).unauthenticated).toBe(0);
-      expect(
-        await b.call("request", { target: targetOf(aRegistration), kind: "echo", body: "after" }),
-      ).toEqual({ echo: "after", by: "session-a" });
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
     "closes a connection that announces a frame above 1 MiB",
     async () => {
       // The handshake deadline of this peer outlasts the case, so only the frame size can close it.
@@ -3234,7 +3185,8 @@ describe("talk transport between spawned Bun peers", () => {
   it(
     "answers a held request with not-live at withdrawal, then ended for the old target before and after a listing",
     async () => {
-      const oldTarget = targetOf(aRegistration);
+      const heldReg = await registerTemp(a, { sessionId: "session-held" });
+      const oldTarget = targetOf(heldReg);
       const held = b.send("request", {
         target: oldTarget,
         kind: "wait",
@@ -3248,9 +3200,9 @@ describe("talk transport between spawned Bun peers", () => {
         outcome: "not-live",
         reason: expect.stringMatching(/held/),
       });
-      expect(existsSync(join(folder, aRegistration.fileName))).toBe(false);
+      expect(existsSync(join(folder, heldReg.fileName))).toBe(false);
       // The same session id registers again: a new target on the same listener.
-      const resumed = await a.call("register", { sessionId: "session-a" });
+      const resumed = await registerTemp(a, { sessionId: "session-held" });
       expect(resumed.instanceId).not.toBe(oldTarget.instanceId);
       const ended = {
         ok: false,
@@ -3263,7 +3215,7 @@ describe("talk transport between spawned Bun peers", () => {
       expect(listing.peers.map((peer) => peer.instanceId)).not.toContain(oldTarget.instanceId);
       expect(await b.send("request", { target: oldTarget, kind: "echo" })).toMatchObject(ended);
       expect(await b.call("request", { target: targetOf(resumed), kind: "echo", body: 2 })).toEqual(
-        { echo: 2, by: "session-a" },
+        { echo: 2, by: "session-held" },
       );
     },
     SPAWN_TIMEOUT_MS,
@@ -3312,57 +3264,9 @@ describe("talk transport between spawned Bun peers", () => {
   );
 
   it(
-    "leaves every name that talk does not own in place",
-    async () => {
-      for (const name of foreignNames) expect(existsSync(join(folder, name)), name).toBe(true);
-      expect(readFileSync(join(folder, garbageEntry), "utf8")).toBe("garbage");
-      const listing = await b.call("list");
-      expect(listing.rejected.map((item) => item.fileName)).toContain(garbageEntry);
-      expect(listing.pruned).toEqual([]);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "re-creates a removed registry folder, rebinds on POSIX, and republishes",
-    async () => {
-      const own = await a.call("register", { sessionId: "folder-a" });
-      const other = await b.call("register", { sessionId: "folder-b" });
-      const before = await status(a);
-      removesFolder = true;
-      rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
-      let after = before;
-      await waitFor(async () => {
-        after = await status(a);
-        return (
-          existsSync(join(folder, own.fileName)) &&
-          existsSync(join(folder, other.fileName)) &&
-          after.registrations.every((registration) => !registration.stale)
-        );
-      });
-      if (WINDOWS) {
-        // Windows keeps its port and only republishes.
-        expect(after.endpoint).toEqual(before.endpoint);
-      } else {
-        expect(statSync(folder).mode & 0o777).toBe(0o700);
-        expect(unixPath(after.endpoint)).not.toBe(unixPath(before.endpoint));
-        expect(after.closedListeners).toBe(before.closedListeners + 1);
-      }
-      const listing = await b.call("list");
-      expect(listing.peers.map((peer) => peer.sessionId)).toEqual(
-        expect.arrayContaining(["folder-a", "folder-b"]),
-      );
-      expect(
-        await b.call("request", { target: targetOf(own), kind: "echo", body: "again" }),
-      ).toEqual({ echo: "again", by: "folder-a" });
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
     "updates the name and folder of a registration under the same identity",
     async () => {
-      const registration = await a.call("register", {
+      const registration = await registerTemp(a, {
         sessionId: "update-a",
         name: "before",
       });
@@ -3418,10 +3322,10 @@ describe("talk transport between spawned Bun peers", () => {
   it(
     "finds the old pair of a session that registered again, whose request reads not-live, and nothing for an id never seen",
     async () => {
-      const old = await a.call("register", { sessionId: "known-a" });
+      const old = await registerTemp(a, { sessionId: "known-a" });
       await b.call("list");
       await a.call("withdraw", { target: targetOf(old) });
-      const renewed = await a.call("register", { sessionId: "known-a" });
+      const renewed = await registerTemp(a, { sessionId: "known-a" });
       expect(renewed.instanceId).not.toBe(old.instanceId);
       const pair = await b.call("known", { instanceId: old.instanceId });
       expect(pair).toEqual(targetOf(old));
@@ -3438,8 +3342,8 @@ describe("talk transport between spawned Bun peers", () => {
   it(
     "withdraws a registration whose admission the hook refuses: a request and a probe read not-live and the listing drops it",
     async () => {
-      const requested = await a.call("register", { sessionId: "refused-r" });
-      const probed = await a.call("register", { sessionId: "refused-p" });
+      const requested = await registerTemp(a, { sessionId: "refused-r" });
+      const probed = await registerTemp(a, { sessionId: "refused-p" });
       await b.call("list");
       for (const registration of [requested, probed]) {
         await a.call("refuse", { target: targetOf(registration) });
@@ -3471,8 +3375,8 @@ describe("talk transport between spawned Bun peers", () => {
   it(
     "keeps two live registrations of one session id apart: each is reachable and withdraws alone",
     async () => {
-      const first = await a.call("register", { sessionId: "twin" });
-      const second = await a.call("register", { sessionId: "twin" });
+      const first = await registerTemp(a, { sessionId: "twin" });
+      const second = await registerTemp(a, { sessionId: "twin" });
       expect(second.instanceId).not.toBe(first.instanceId);
       expect(second.fileName).not.toBe(first.fileName);
       for (const registration of [first, second]) {
@@ -3732,6 +3636,67 @@ process.exit(0);
         closeFake(listener);
         if (entryPath !== "") rmSync(entryPath, { force: true });
         rmSync(path, { force: true });
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+});
+
+describe("talk transport folder recovery between spawned Bun peers", () => {
+  const unixPath = (endpoint: Endpoint | undefined): string =>
+    endpoint?.kind === "unix" ? endpoint.path : "";
+
+  it(
+    "re-creates a removed registry folder, rebinds on POSIX, republishes, and routes from a kept entry",
+    async () => {
+      const built = sharedTalkBuild();
+      expect(built.result.stderr).toBe("");
+      expect(built.result.status).toBe(0);
+      const base = talkTempDir("tt-recovery-");
+      const folder = join(base, "reg");
+      mkdirSync(folder, { mode: 0o700 });
+      if (!WINDOWS) chmodSync(folder, 0o700);
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        DOCKS_KIT_TALK_DIR: folder,
+        TALK_PEER_REPAIR_MS: String(REPAIR_MS),
+      };
+      const a = Peer.start(built.bundlePath, env);
+      const b = Peer.start(built.bundlePath, env);
+      try {
+        await Promise.all([a.ready, b.ready]);
+        const own = await a.call("register", { sessionId: "folder-a" });
+        const other = await b.call("register", { sessionId: "folder-b" });
+        await b.call("list");
+        const before = await a.call("status");
+        rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+        let after = before;
+        await waitFor(async () => {
+          after = await a.call("status");
+          return (
+            existsSync(join(folder, own.fileName)) &&
+            existsSync(join(folder, other.fileName)) &&
+            after.registrations.every((registration) => !registration.stale)
+          );
+        });
+        if (WINDOWS) {
+          expect(after.endpoint).toEqual(before.endpoint);
+        } else {
+          expect(statSync(folder).mode & 0o777).toBe(0o700);
+          expect(unixPath(after.endpoint)).not.toBe(unixPath(before.endpoint));
+          expect(after.closedListeners).toBe(before.closedListeners + 1);
+          expect(readPosixEntry(folder, own.fileName).endpoint).toEqual(after.endpoint);
+        }
+        expect(
+          await b.call("request", { target: targetOf(own), kind: "echo", body: "moved" }),
+        ).toEqual({ echo: "moved", by: "folder-a" });
+        const listing = await b.call("list");
+        expect(listing.peers.map((peer) => peer.sessionId)).toEqual(
+          expect.arrayContaining(["folder-a", "folder-b"]),
+        );
+      } finally {
+        await Promise.all([a.stop(), b.stop()]);
+        removeTalkTempDir(base);
       }
     },
     SPAWN_TIMEOUT_MS,

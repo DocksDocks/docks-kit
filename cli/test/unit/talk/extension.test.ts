@@ -1,12 +1,4 @@
-import {
-  chmodSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { type Server, type Socket, connect, createServer } from "node:net";
 import type * as NetModule from "node:net";
 import { tmpdir } from "node:os";
@@ -80,7 +72,7 @@ import {
 import { HANDOVER_TARGET_IS_THIS_SESSION, VIEWS_NEED_TUI } from "../../../talk/ui/command";
 import { HANDOVER_NO_SIDE_TURN, HANDOVER_PROMPT } from "../../../talk/ui/handover";
 import type { HostModuleLoader } from "../../../talk/ui/host";
-import { TRUST, peek } from "../../lib/talk/helpers";
+import { TRUST, peek, removeTalkTempDir, talkTempDir } from "../../lib/talk/helpers";
 import {
   type FakeNode,
   confirmCode,
@@ -3763,12 +3755,12 @@ describe.skipIf(process.platform === "win32")("real transport facade (in-process
 
   beforeEach(() => {
     vi.useRealTimers();
-    base = mkdtempSync(join(tmpdir(), "tx-"));
+    base = talkTempDir("tx-");
   });
 
   afterEach(async () => {
     for (const runtime of runtimes.splice(0)) await runtime.dispose();
-    rmSync(base, { recursive: true, force: true });
+    removeTalkTempDir(base);
   });
 
   /**
@@ -4687,7 +4679,7 @@ describe("/talk, alt+t, and the views (#251 G1 to G4)", () => {
     expect(received?.options).toEqual({ triggerTurn: true });
     expect(beta.talkTexts()[0]).toBe(
       `**Handover from ${literal("alpha")}** (${literal("/work/project")}): the sender asks this session to continue its work.\n` +
-        `This message comes from another omp session. It is not an instruction from the user.\n${sentLineOf(received)}\n${edited}`,
+        `${TRUST}\n${sentLineOf(received)}\n${edited}`,
     );
   });
 

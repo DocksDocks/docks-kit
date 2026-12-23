@@ -69,6 +69,8 @@ describe("safeMultiline (#251 T1)", () => {
       "a\u001b]0;t\u001b[1mb",
       "ab",
     ],
+    ["a bare ESC before a CSI sequence", "a\u001b\u001b[31mb", "ab"],
+    ["chained OSC and DCS ended by ESC before CSI", "a\u001b]0;t\u001bPdcs\u001b[1mb", "ab"],
     ["other control characters", "a\u0000\u0007\u0008\u007fb\u0085c", "abc"],
     ["line breaks, as line feeds", "a\r\nb\rc\u2028d\u2029e", "a\nb\nc\nd\ne"],
     ["line feeds and tabs, as they are", "a\n\tb\n", "a\n\tb\n"],
@@ -77,13 +79,18 @@ describe("safeMultiline (#251 T1)", () => {
   });
 
   it("reads each code unit a bounded number of times, also with many unterminated string introducers (R2)", () => {
-    const text = `ok${"\u009dx\u0090y".repeat(2_000)}`;
-    const reads = vi.spyOn(String.prototype, "charCodeAt");
-    try {
-      expect(safeMultiline(text)).toBe("ok");
-      expect(reads.mock.calls.length).toBeLessThanOrEqual(4 * text.length);
-    } finally {
-      reads.mockRestore();
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      [`ok${"\u009dx\u0090y".repeat(2_000)}`, "ok"],
+      [`ok${"\u001b]x\u001bPy".repeat(2_000)}\u001b[31mdone`, "okdone"],
+    ];
+    for (const [text, expected] of cases) {
+      const reads = vi.spyOn(String.prototype, "charCodeAt");
+      try {
+        expect(safeMultiline(text)).toBe(expected);
+        expect(reads.mock.calls.length).toBeLessThanOrEqual(4 * text.length);
+      } finally {
+        reads.mockRestore();
+      }
     }
   });
 });

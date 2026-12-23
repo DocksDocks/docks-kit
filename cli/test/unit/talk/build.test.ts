@@ -4,14 +4,11 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -25,6 +22,7 @@ import { packageOfInput, readPackageLicense } from "../../../scripts/bundleLicen
 import { BUN_RUNTIME } from "../../lib/cliEntry";
 import { REPO_DIR } from "../../lib/goldenResources";
 import { BUILD_TALK_SCRIPT, runTalkBuildFunction } from "../../lib/talkBuild";
+import { removeTalkTempDir, talkTempDir } from "../../lib/talk/helpers";
 import {
   type SharedTalkBuild,
   ensureSharedBuildMeta,
@@ -42,7 +40,7 @@ const HOST_LITERAL = 'import("@oh-my-pi/pi-tui/text/width")';
 const tempDirs: Array<string> = [];
 
 function tempDir(label: string): string {
-  const dir = mkdtempSync(join(tmpdir(), `talk-build-${label}-`));
+  const dir = talkTempDir(`talk-build-${label}-`);
   tempDirs.push(dir);
   return dir;
 }
@@ -78,7 +76,7 @@ function tempProject(
 }
 
 afterAll(() => {
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+  removeTalkTempDir(...tempDirs.splice(0));
 });
 
 describe("talk build of cli/talk/index.ts", () => {
@@ -531,46 +529,39 @@ describe("talk build host imports", () => {
     expect(bundle).toContain(String.raw`obj.\u{3b1}import(n)`);
   });
 
-  const rejected: ReadonlyArray<readonly [string, string, string]> = [
+  const rejected: ReadonlyArray<readonly [string, string, ReadonlyArray<string>]> = [
     [
-      "a static import",
-      'import * as tui from "@oh-my-pi/pi-tui";\nexport const t = tui;\n',
-      'import-statement of "@oh-my-pi/pi-tui"',
+      "static import and re-export forms",
+      [
+        'import * as tui from "@oh-my-pi/pi-tui";',
+        'export { width } from "@oh-my-pi/pi-tui/text/width";',
+        'export * from "@oh-my-pi/pi-tui/star";',
+        "export const t = tui;",
+        "",
+      ].join("\n"),
+      [
+        'import-statement of "@oh-my-pi/pi-tui"',
+        'import-statement of "@oh-my-pi/pi-tui/text/width"',
+        'import-statement of "@oh-my-pi/pi-tui/star"',
+      ],
     ],
     [
-      "an export from",
-      'export { width } from "@oh-my-pi/pi-tui/text/width";\n',
-      'import-statement of "@oh-my-pi/pi-tui/text/width"',
-    ],
-    [
-      "an export star from",
-      'export * from "@oh-my-pi/pi-tui";\n',
-      'import-statement of "@oh-my-pi/pi-tui"',
-    ],
-    [
-      "a require call",
-      'export const load = () => require("@oh-my-pi/pi-tui");\n',
-      "require at offset",
-    ],
-    [
-      "an import.meta.require call",
-      'export const load = () => import.meta.require("@oh-my-pi/pi-tui");\n',
-      "require at offset",
-    ],
-    [
-      "a dynamic import of a variable",
-      "export const load = (name) => import(name);\n",
-      "dynamic import without one string literal",
+      "require, import.meta.require, and non-literal dynamic import calls",
+      [
+        'export const load = (name) => [require("@oh-my-pi/pi-tui"), import.meta.require("@oh-my-pi/pi-tui/text/width"), import(name)];',
+        "",
+      ].join("\n"),
+      ["require at offset", "dynamic import without one string literal"],
     ],
   ];
 
-  it.each(rejected)("fails on %s with HostImportError", (label, source, problem) => {
-    const entry = tempProject(label.replaceAll(" ", "-"), source, {});
+  it.each(rejected)("fails on %s with HostImportError", (label, source, problems) => {
+    const entry = tempProject(label.replaceAll(/[^a-z0-9]+/gi, "-"), source, {});
     const outDir = tempDir("rejected-out");
     const result = buildOf(entry, outDir);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("HostImportError");
-    expect(result.stderr).toContain(problem);
+    for (const problem of problems) expect(result.stderr).toContain(problem);
     expect(existsSync(join(outDir, "talk.js"))).toBe(false);
   });
 });
@@ -705,6 +696,21 @@ describe("talk build loader calls", () => {
   });
 
   it.each([
+    [
+      "a require call of a host module",
+      'export const load = () => require("@oh-my-pi/pi-tui");',
+      "require at offset",
+    ],
+    [
+      "an import.meta.require call of a host module",
+      'export const load = () => import.meta.require("@oh-my-pi/pi-tui");',
+      "require at offset",
+    ],
+    [
+      "a dynamic import of a variable",
+      "export const load = (name) => import(name);",
+      "dynamic import without one string literal",
+    ],
     [
       "a dynamic import of a concatenation",
       'export const load = (name) => import("@oh-my-pi/" + name);',
