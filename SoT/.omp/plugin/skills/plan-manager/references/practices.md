@@ -276,15 +276,20 @@ installed, the rules at the end of this section replace the docks skills,
 
 - Under an active grant (the contract's Delegated decisions), a full
   deliberation record replaces a companion skill's user ask for design
-  tradeoffs, fix tiers (such as `fix-workflow`), or prerequisite refactors.
-- Separate domain logic, application orchestration, and IO or infrastructure
-  adapters into clear layers so business rules do not depend on transport,
-  storage, or UI details.
+  tradeoffs, fix tiers, local reproduction proofs (such as in `fix-workflow`),
+  or prerequisite refactors.
+- In code that a step adds or moves, keep domain logic, application
+  orchestration, and IO or infrastructure adapters separated along the
+  repository's existing layering; apply `solid` before introducing a new layer
+  or adapter.
 - Add a cache only at an explicit architectural boundary with one owner, a
   bounded size or expiry, and a clear invalidation or staleness contract; fix
   redundant work or query shape before adding a cache.
-- When a durable change needs a prerequisite refactor, put the refactor first
-  in Steps instead of bolting a workaround onto a broken boundary.
+- When a durable change needs a prerequisite refactor, schedule the refactor
+  before dependent implementation: put it first in Steps before work starts;
+  after work starts, append a planned step or extend an unfinished step
+  without changing frozen fields (the contract's Repairs item 4), rather than
+  bolting a workaround onto a broken boundary.
 
 Do not start `security` or `refactor`. Each one opens
 its own plan. Put that work into the Steps of this plan.
@@ -634,9 +639,11 @@ the stated requirement:
    stated requirement.
 4. Only then, a more complete model of the input or the state.
 
-Option 2 must not trade away the goal's root-cause fix, layer separation, or
-cache correctness. When repeated findings come from a broken boundary, take
-option 4 and fix the boundary.
+Never use option 2 to trade away the goal's root-cause fix, layer separation,
+or cache correctness. When repeated findings come from a broken boundary, take
+the earliest option that repairs the boundary; when options 1 to 3 cannot
+preserve the required invariants, take option 4, where the more complete model
+can be a corrected boundary.
 
 Record the choice in the `Redesigned` entry with the full deliberation record
 (Deliberation record): name the option that you took and, for each earlier

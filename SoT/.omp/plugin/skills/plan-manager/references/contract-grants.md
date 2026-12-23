@@ -141,9 +141,10 @@ The grant answers only these questions:
 - A viable-approach tradeoff of architecture, schema, API, protocol, layering,
   caching, dependency, or convention: choose the durable option and record a
   full deliberation record.
-- A prerequisite refactor needed before the change, and a companion skill's
-  design or fix-tier ask: include the refactor in the plan and record a full
-  deliberation record.
+- A prerequisite refactor needed before the change: include the refactor in the
+  plan and record a full deliberation record.
+- A companion skill's design, fix-tier, or local reproduction-proof ask: choose
+  the durable option and record a full deliberation record.
 
 The grant does not answer these questions; ask each as this contract says:
 
@@ -206,7 +207,7 @@ to the merge question. Every other rule of this contract applies.
 |---|---|
 | Path and Mode | Plan with `Mode: plan-and-implement` |
 | Work that needs more than one landing pull request | A parent and its children (Record and mode). Review the parent first (Plan pass), also an adopted one whose plan review is not done. After its pass, run one child: the first open child in Steps order whose Depends are finished. A later yolo run that names the parent runs the next child |
-| New scope or split advice after work starts | A new child plan (Status, ownership, and frozen state), listed in the run summary; a prerequisite refactor needed to land the current goal stays in the plan as a repair step per the contract's Repairs item 4 |
+| New scope or split advice after work starts | A new child plan (Status, ownership, and frozen state), listed in the run summary; a prerequisite refactor needed to land the current goal stays in the plan by appending a planned step or extending an unfinished step (Repairs item 4), subject to post-pass review rules |
 | Repository hook that blocks the plan (Repository hooks, items 2 and 3) | Record the failure. Set the plan `blocked` with the hook and the failing check. Run Teardown's exit without a merge. List the branch under Kept resources, with `not pushed` when the push failed |
 
 ### Delegation line

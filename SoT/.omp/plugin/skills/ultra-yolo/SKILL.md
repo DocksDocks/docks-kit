@@ -125,7 +125,7 @@ event, and re-verify gates before merging.
 BAD: Merge with `gh pr merge --auto` because the checks passed an hour ago.
 GOOD: Check every gate right before the merge, end with the Verified-grant check, send the REST merge with `sha=<reviewed-head>`, and read its status line.
 
-BAD: Ship a shim or narrowed shortcut on round 7 to pass before the review ceiling and reach an unattended merge.
+BAD: Ship a shim or narrowed shortcut on the last round to pass before the review ceiling and reach an unattended merge.
 GOOD: Fix the broken boundary at the root cause, or block at the ceiling with the redesign record and no merge.
 ```
 

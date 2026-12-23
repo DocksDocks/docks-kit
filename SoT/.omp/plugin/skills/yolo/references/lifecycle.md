@@ -97,10 +97,10 @@ a wrapper is missing, dispatch a fresh read-only agent with the matching
 instructions. Start the task text of each reviewer dispatch, also each panel
 lens and each new dispatch, with the dispatch line of `plan-manager`
 (`skill://plan-manager/references/review-dispatch.md`). When a grant is in
-force, confirm in each `plan-reviewer` dispatch that the grant covers delegated
-architecture, tradeoff, and prerequisite-refactor decisions so the reviewer
-checks their deliberation records instead of returning `blocked` for user
-input.
+force, confirm in each `plan-reviewer` dispatch that the grant covers each
+specific delegated architecture, tradeoff, and prerequisite-refactor decision
+in the plan so the reviewer checks their deliberation records instead of
+returning `blocked` for user input.
 
 Post one comment per round through `docks-kit plan round-comment`, with the
 blocks of the round, its footer line, and the manager response to the previous

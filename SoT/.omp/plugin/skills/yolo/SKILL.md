@@ -40,10 +40,12 @@ treat every published word as public.
 
 <constraint>
 Deliver the most durable solution to the goal behind the request. Fix the root
-cause, keep clean architecture and clear layer boundaries, add caching only at
-an explicit boundary with one owner, bounds, and clear invalidation, and put
-prerequisite refactors first in Steps instead of patching around a broken
-boundary. Move every caller and remove obsolete paths. Do not use a temporary
+cause, keep clean architecture and clear layer boundaries, and add caching only
+at an explicit boundary with one owner, bounds, and clear invalidation. When a
+clean fix needs a prerequisite refactor, do the refactor before dependent
+implementation: put it first in Steps before work starts, or append a planned
+step or extend an unfinished step after work starts, instead of shipping a
+patch or shim. Move every caller and remove obsolete paths. Do not use a temporary
 workaround. Do not reduce scope without a record. When the request has a flaw,
 record a correction, do the durable alternative, and continue. A flaw is a
 wrong premise, a conflict with the repository, a security risk, or a weak
@@ -102,10 +104,10 @@ Yolo: the user delegated every decision except the merge to the agent.
   Engineering standards, including architecture, layering, caching, and
   prerequisite refactors. Settle every question from the codebase, web, or an
   experiment; never ask. Decide delegated questions, including companion-skill
-  tradeoff, fix-tier, and refactor asks, under the contract's Delegated
-  decisions with a full deliberation record, running Grant check before each
-  decision. Open questions holds only a `Blocked:` line and user stall
-  `Accepted limit:` lines (the contract's Delegation line).
+  tradeoff, fix-tier, local reproduction-proof, and refactor asks, under the
+  contract's Delegated decisions with a full deliberation record, running Grant
+  check before each decision. Open questions holds only a `Blocked:` line and
+  user stall `Accepted limit:` lines (the contract's Delegation line).
 - **Implement.** Follow `plan-manager` phase 5 and practices Engineering
   standards, Red baseline, Commits, Checks that fail outside the goal, and
   Delegated work. A wrong spec test follows the grant (Red baseline item 4 and
@@ -154,7 +156,7 @@ BAD: Run the push with `--no-verify` when the pre-push hook fails.
 GOOD: Fix the cause, or record the baseline failure and block, as the contract's Repository hooks says.
 
 BAD: Bolt a special-case patch onto a tangled handler because the existing boundary is awkward.
-GOOD: Put the prerequisite refactor first in Steps and land the change on a clean boundary.
+GOOD: Put the prerequisite refactor before dependent implementation and land the change on a clean boundary.
 
 BAD: Add an unbounded module-level map cache with no expiry or invalidation to hide slow calls.
 GOOD: Fix the redundant work first; if a cache is still needed, put it at one boundary with one owner, bounds, and explicit invalidation.
