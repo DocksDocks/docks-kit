@@ -130,103 +130,52 @@ function producerIds(): string[] {
 
 const DECISION_BATCH_HARNESS = [
   'const fs = require("node:fs");',
-  'const vm = require("node:vm");',
+  'const { availableParallelism } = require("node:os");',
+  'const { Worker } = require("node:worker_threads");',
   'const { command, cases, marker } = JSON.parse(fs.readFileSync(0, "utf8"));',
-  "const script = new vm.Script(command);",
-  "const realEnv = process.env;",
   "const baseEnv = { ...process.env };",
-  "const writeStdout = process.stdout.write.bind(process.stdout);",
-  "class ExitSignal {}",
-  "const toStatus = (code) => {",
-  "  const n = Number(code ?? 0);",
-  '  return process.platform === "win32" ? n >>> 0 : n & 0xff;',
-  "};",
-  "const restoreEnv = () => {",
-  "  if (process.env !== realEnv) process.env = realEnv;",
-  "  for (const key of Object.keys(process.env)) {",
-  "    if (!Object.hasOwn(baseEnv, key)) delete process.env[key];",
+  'const toStatus = (code) => (process.platform === "win32" ? code >>> 0 : code & 0xff);',
+  "const envFor = (overrides) => {",
+  "  const env = { ...baseEnv };",
+  "  for (const [key, value] of overrides) {",
+  "    if (value === null) delete env[key];",
+  "    else env[key] = value;",
   "  }",
-  "  for (const [key, value] of Object.entries(baseEnv)) {",
-  "    if (value === undefined) delete process.env[key];",
-  "    else process.env[key] = value;",
-  "  }",
+  "  return env;",
   "};",
-  "const statuses = [];",
-  "try {",
-  "  for (const caseEnv of cases) {",
-  "    restoreEnv();",
-  "    for (const [key, value] of caseEnv) {",
-  "      if (value === null) delete process.env[key];",
-  "      else process.env[key] = value;",
-  "    }",
-  "    process.exitCode = undefined;",
-  "    let exited = false;",
-  "    let exitStatus = 0;",
-  "    const caseExit = (...args) => {",
-  "      if (exited) throw new ExitSignal();",
-  "      let code;",
-  "      if (args.length === 0) {",
-  "        code = process.exitCode === undefined ? 0 : process.exitCode;",
-  "      } else if (args[0] === undefined || args[0] === null) {",
-  "        code = 0;",
-  "      } else {",
-  "        process.exitCode = args[0];",
-  "        code = process.exitCode;",
+  "const runCase = (overrides) =>",
+  "  new Promise((resolve) => {",
+  "    const worker = new Worker(command, {",
+  "      eval: true,",
+  "      env: envFor(overrides),",
+  "      execArgv: [],",
+  "      stdout: true,",
+  "      stderr: true,",
+  "    });",
+  "    worker.stdout.resume();",
+  "    worker.stderr.resume();",
+  '    worker.on("error", () => {});',
+  '    worker.on("exit", (code) => resolve(toStatus(code)));',
+  "  });",
+  "(async () => {",
+  "  const statuses = new Array(cases.length);",
+  "  const concurrency = Math.max(1, Math.min(8, availableParallelism(), cases.length));",
+  "  let next = 0;",
+  "  await Promise.all(",
+  "    Array.from({ length: concurrency }, async () => {",
+  "      while (next < cases.length) {",
+  "        const index = next++;",
+  "        statuses[index] = await runCase(cases[index]);",
   "      }",
-  "      exited = true;",
-  "      exitStatus = toStatus(code);",
-  "      throw new ExitSignal();",
-  "    };",
-  "    const caseProcess = new Proxy(process, {",
-  "      get(target, prop) {",
-  '        if (prop === "exit") return caseExit;',
-  "        const val = Reflect.get(target, prop, target);",
-  '        return typeof val === "function" ? val.bind(target) : val;',
-  "      },",
-  "      set(target, prop, val) {",
-  "        return Reflect.set(target, prop, val, target);",
-  "      },",
-  "    });",
-  '    const caseRequire = (id) => (id === "process" || id === "node:process" ? caseProcess : require(id));',
-  "    const mod = { exports: {} };",
-  "    const ctx = vm.createContext({",
-  "      process: caseProcess,",
-  "      require: caseRequire,",
-  "      module: mod,",
-  "      exports: mod.exports,",
-  '      __filename: "[eval]",',
-  "      __dirname: process.cwd(),",
-  "      console,",
-  "      Buffer,",
-  "      URL,",
-  "      URLSearchParams,",
-  "      TextEncoder,",
-  "      TextDecoder,",
-  "      AbortController,",
-  "      AbortSignal,",
-  "      setTimeout,",
-  "      clearTimeout,",
-  "      setInterval,",
-  "      clearInterval,",
-  "      queueMicrotask,",
-  "      structuredClone,",
-  "      performance,",
-  "    });",
-  "    let threw = false;",
-  "    try {",
-  "      script.runInContext(ctx);",
-  "    } catch (error) {",
-  "      if (!(error instanceof ExitSignal)) threw = true;",
-  "    }",
-  "    if (exited) statuses.push(exitStatus);",
-  "    else if (threw) statuses.push(1);",
-  "    else statuses.push(process.exitCode === undefined ? 0 : toStatus(process.exitCode));",
-  "  }",
-  "} finally {",
-  "  process.exitCode = 0;",
-  "  restoreEnv();",
-  "}",
-  "writeStdout(`\\n${marker}${JSON.stringify(statuses)}\\n`);",
+  "    }),",
+  "  );",
+  "  process.stdout.write(`\\n${marker}${JSON.stringify(statuses)}\\n`);",
+  "})().catch((error) => {",
+  "  process.stderr.write(",
+  "    `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\\n`,",
+  "  );",
+  "  process.exit(1);",
+  "});",
 ].join("\n");
 
 function runDecisions(
@@ -234,6 +183,7 @@ function runDecisions(
   cases: ReadonlyArray<NodeJS.ProcessEnv>,
 ): ReadonlyArray<number> {
   if (typeof command !== "string") throw new Error("Missing workflow decision");
+  if (cases.length === 0) return [];
   const marker = `DECISION_BATCH_${randomBytes(16).toString("hex")}:`;
   const serializedCases = cases.map((env) =>
     Object.entries(env).map(([key, value]): readonly [string, string | null] => [
@@ -244,8 +194,14 @@ function runDecisions(
   const run = spawnSync(process.execPath, ["-e", DECISION_BATCH_HARNESS], {
     input: JSON.stringify({ command, cases: serializedCases, marker }),
     encoding: "utf8",
+    timeout: SPAWN_TIMEOUT_MS,
   });
-  if (run.error) throw run.error;
+  if (run.error !== undefined) throw run.error;
+  if (run.signal !== null) {
+    throw new Error(
+      `Batched workflow decision terminated by signal ${run.signal}: ${run.stdout}${run.stderr}`,
+    );
+  }
   if (run.status !== 0) {
     throw new Error(
       `Batched workflow decision exited ${String(run.status)}: ${run.stdout}${run.stderr}`,
@@ -543,28 +499,69 @@ describe("on-demand CI", () => {
   it(
     "isolates global state and matches Node exit semantics in batched workflow decisions",
     () => {
+      expect(runDecisions("process.exit(1)", [])).toEqual([]);
+      const expectedOverflow = runDecision("process.exit(256)", {});
+      expect(expectedOverflow).toBe(process.platform === "win32" ? 256 : 0);
       const exitScript = [
         'if (process.env.CASE === "no-arg") { process.exitCode = 2; process.exit(); }',
         'if (process.env.CASE === "undef") { process.exitCode = 2; process.exit(undefined); }',
+        'if (process.env.CASE === "null") { process.exitCode = 2; process.exit(null); }',
         'if (process.env.CASE === "console") { process.exitCode = 2; process.exit(console.error("empty")); }',
         'if (process.env.CASE === "caught-exit") { try { process.exit(0); } catch { process.exit(1); } }',
         'if (process.env.CASE === "invalid-caught") { try { process.exit(false); } catch (e) { process.exit(e.code === "ERR_INVALID_ARG_TYPE" ? 7 : 9); } }',
         'if (process.env.CASE === "invalid-uncaught") { process.exit(false); }',
+        'if (process.env.CASE === "overflow") { process.exit(256); }',
+        'if (process.env.CASE === "global-process") { global.process.exit(0); }',
+        'if (process.env.CASE === "set-immediate") { setImmediate(() => process.exit(0)); }',
+        'if (process.env.CASE === "hrtime-bigint") { process.hrtime.bigint(); process.exit(0); }',
+        'if (process.env.CASE === "require-process") { require("node:process").exit(2); }',
       ].join("\n");
       expect(
         runDecisions(
           exitScript,
-          ["no-arg", "undef", "console", "caught-exit", "invalid-caught", "invalid-uncaught"].map(
-            (name) => ({ CASE: name }),
-          ),
+          [
+            "no-arg",
+            "undef",
+            "null",
+            "console",
+            "caught-exit",
+            "invalid-caught",
+            "invalid-uncaught",
+            "overflow",
+            "global-process",
+            "set-immediate",
+            "hrtime-bigint",
+            "require-process",
+          ].map((name) => ({ CASE: name })),
         ),
-      ).toEqual([2, 0, 0, 0, 7, 1]);
+      ).toEqual([2, 0, 0, 0, 0, 7, 1, expectedOverflow, 0, 0, 0, 2]);
       expect(
-        runDecisions("if (globalThis.__leaked) process.exit(1); globalThis.__leaked = 1;", [
-          {},
-          {},
-        ]),
+        runDecisions(
+          [
+            'const fs = require("node:fs");',
+            "if (globalThis.__leaked || process.__leaked || console.__leaked || fs.__leaked) process.exit(1);",
+            "globalThis.__leaked = 1;",
+            "process.__leaked = 1;",
+            "console.__leaked = 1;",
+            "fs.__leaked = 1;",
+          ].join("\n"),
+          [{}, {}],
+        ),
       ).toEqual([0, 0]);
+      const envKey = "CI_POLICY_BATCH_INHERITED_KEY";
+      const previousEnvValue = process.env[envKey];
+      process.env[envKey] = "present";
+      try {
+        expect(
+          runDecisions(
+            `process.exit(Object.hasOwn(process.env, ${JSON.stringify(envKey)}) ? 0 : 3);`,
+            [{}, { [envKey]: undefined }],
+          ),
+        ).toEqual([0, 3]);
+      } finally {
+        if (previousEnvValue === undefined) delete process.env[envKey];
+        else process.env[envKey] = previousEnvValue;
+      }
     },
     SPAWN_TIMEOUT_MS,
   );
