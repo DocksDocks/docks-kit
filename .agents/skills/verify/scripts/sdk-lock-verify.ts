@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { parseArgs } from "node:util";
 import { isObject, isObjectOrArray } from "effect/Predicate";
@@ -182,6 +182,35 @@ export function runAsync(
             ),
           },
   });
+}
+
+function resolvePackedTarball(tgzDir: string, filename: unknown): string {
+  if (filename === undefined || filename === null) {
+    throw new TypeError("npm pack returned no filename");
+  }
+  if (typeof filename !== "string") {
+    throw new TypeError("npm pack returned a non-string filename");
+  }
+  if (filename.length === 0) {
+    throw new Error("npm pack returned an empty filename");
+  }
+  if (
+    filename === "." ||
+    filename === ".." ||
+    filename.includes("/") ||
+    filename.includes("\\") ||
+    filename.includes("\0") ||
+    isAbsolute(filename) ||
+    /^[a-zA-Z]:/.test(filename)
+  ) {
+    throw new Error(`npm pack returned an unsafe filename: ${JSON.stringify(filename)}`);
+  }
+  const resolvedDir = resolve(tgzDir);
+  const file = resolve(resolvedDir, filename);
+  if (dirname(file) !== resolvedDir || basename(file) !== filename) {
+    throw new Error(`npm pack returned an unsafe filename: ${JSON.stringify(filename)}`);
+  }
+  return file;
 }
 
 function lockEntries(text: string): ReadonlyMap<string, LockEntry> {
@@ -424,9 +453,7 @@ export async function runSdkLockMain(
       if (packed === null) throw new TypeError("npm pack returned null");
       const first = isObjectOrArray(packed) ? packed[0] : undefined;
       const filename = isObject(first) ? first["filename"] : undefined;
-      if (filename !== undefined && filename !== null && typeof filename !== "string")
-        throw new TypeError("npm pack returned a non-string filename");
-      const file = join(tgz, filename ?? "");
+      const file = resolvePackedTarball(tgz, filename);
       const bytes = readFileSync(file);
       const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
       if (integrity !== entry.integrity) return `tarball ${integrity}, lock ${entry.integrity}`;

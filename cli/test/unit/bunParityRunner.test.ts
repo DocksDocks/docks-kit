@@ -844,6 +844,25 @@ describe("bun-parity async runner and settlement", () => {
     },
   );
 
+  it("rejects win32 in runParityMain before installing signal handlers, creating fixtures, or invoking work", async () => {
+    const tmpRoot = tempFolder();
+    const beforeInt = process.listenerCount("SIGINT");
+    const beforeTerm = process.listenerCount("SIGTERM");
+    const controller = new VerifierController();
+    const installSpy = vi.spyOn(controller, "installSignalHandlers");
+    const work = vi.fn(async () => {});
+
+    await expect(runParityMain(work, { platform: "win32", tmpRoot, controller })).rejects.toThrow(
+      /macOS or Linux/,
+    );
+
+    expect(work).not.toHaveBeenCalled();
+    expect(installSpy).not.toHaveBeenCalled();
+    expect(process.listenerCount("SIGINT")).toBe(beforeInt);
+    expect(process.listenerCount("SIGTERM")).toBe(beforeTerm);
+    expect(readdirSync(tmpRoot)).toEqual([]);
+  });
+
   it.skipIf(process.platform === "win32")(
     "retains the parity fixture directory and surfaces an error when child termination cannot be confirmed",
     async () => {

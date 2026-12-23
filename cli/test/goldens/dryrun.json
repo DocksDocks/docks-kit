@@ -40,7 +40,7 @@
       "command": ["docs"],
       "exitCode": 0,
       "fixture": "home-fresh",
-      "output": "docks-kit documentation topics (docks-kit docs <topic>):\n\n  overview       What docks-kit is and how the pieces fit\n  sync-layers    How sync deploys the omp SoT, and its additive-by-default semantics\n  flags          Full flag reference\n  toolchain      Verified-version floors, the doctor table, and the upstream outdated report\n  install        Install paths: repo checkout, bun add -g, POSIX/Windows installers\n  platforms      Platform support: Linux on x64 and arm64, macOS on arm64, Windows on x64\n  omp-models     omp role map and the Artificial Analysis snapshot behind it\n  omp-context    omp compaction trigger, the reserve-based default, and context-window lanes\n  command-guards Deny and allow rules for destructive shell commands in omp\n"
+      "output": "docks-kit documentation topics (docks-kit docs <topic>):\n\n  overview       What docks-kit is and how the pieces fit\n  sync-layers    How sync deploys the omp SoT, and its additive-by-default semantics\n  flags          Full flag reference\n  toolchain      Verified-version floors, the doctor table, and the upstream outdated report\n  install        Install paths: bun add -g, omp plugin install, POSIX/Windows installers, repo checkout\n  platforms      Platform support: Linux on x64 and arm64, macOS on arm64, Windows on x64\n  omp-models     omp role map and the Artificial Analysis snapshot behind it\n  omp-context    omp compaction trigger, the reserve-based default, and context-window lanes\n  command-guards Deny and allow rules for destructive shell commands in omp\n"
     },
     "cli=public fixture=home-fresh cmd=docs constructor": {
       "command": ["docs", "constructor"],

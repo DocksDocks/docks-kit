@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'vitest';
-import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
 import { blindId, main } from '../scripts/score.mjs';
 import {
   gridFixture,
@@ -12,7 +10,7 @@ import {
   put,
   readJson,
   readText,
-  SCRIPTS_DIR,
+  scoreCli,
   scratch,
   tableAfter,
   VERIFIED_OMP,
@@ -74,7 +72,7 @@ test('pairs pairs a security finding with a known defect on its second location 
   };
   put(cases, `${id}.json`, { id, kind: 'code', split: 'dev', known: [known] });
   // `score.mjs findings` on Bun converts the reply of security-reviewer.
-  const findings = spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'findings', ws], { encoding: 'utf8' });
+  const findings = scoreCli('findings', ws);
   assert.equal(findings.status, 0, findings.stderr);
   assert.equal(findings.stdout.trim(), 'findings.json: 2 findings in 1 blocks (0 missing, 0 unreadable)');
   assert.deepEqual(
