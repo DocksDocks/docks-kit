@@ -1045,13 +1045,14 @@ describe("removeTemporaryPaths", () => {
                   return fs.lstat(path);
                 }
                 if (blocked.has(path)) {
-                  blockedCount += 1;
-                  if (blockedCount === blocked.size) {
-                    Deferred.doneUnsafe(allBlockedEntered, Effect.void);
-                  }
-                  return Deferred.await(never).pipe(
-                    Effect.onInterrupt(() => Deferred.succeed(interruptObserved, undefined)),
-                  );
+                  return Effect.uninterruptibleMask((restore) =>
+                    Effect.sync(() => {
+                      blockedCount += 1;
+                      if (blockedCount === blocked.size) {
+                        Deferred.doneUnsafe(allBlockedEntered, Effect.void);
+                      }
+                    }).pipe(Effect.andThen(restore(Deferred.await(never)))),
+                  ).pipe(Effect.onInterrupt(() => Deferred.succeed(interruptObserved, undefined)));
                 }
                 return fs.lstat(path);
               },
@@ -1137,10 +1138,11 @@ describe("removeTemporaryPaths", () => {
               ...fs,
               lstat: (path) => {
                 if (path === second) {
-                  Deferred.doneUnsafe(secondBlocked, Effect.void);
-                  return Deferred.await(never).pipe(
-                    Effect.onInterrupt(() => Deferred.succeed(interruptObserved, undefined)),
-                  );
+                  return Effect.uninterruptibleMask((restore) =>
+                    Deferred.succeed(secondBlocked, undefined).pipe(
+                      Effect.andThen(restore(Deferred.await(never))),
+                    ),
+                  ).pipe(Effect.onInterrupt(() => Deferred.succeed(interruptObserved, undefined)));
                 }
                 if (path === outside) {
                   outsideLstats += 1;
@@ -1166,6 +1168,7 @@ describe("removeTemporaryPaths", () => {
                 }
                 if (path === third) {
                   return Deferred.await(outsideChecked).pipe(
+                    Effect.andThen(Effect.yieldNow),
                     Effect.andThen(fs.remove(path, options)),
                     Effect.tap(() => Deferred.succeed(thirdRemoved, undefined)),
                   );
@@ -1179,22 +1182,28 @@ describe("removeTemporaryPaths", () => {
     );
 
     try {
-      await Effect.runPromise(
-        Effect.all(
-          [
-            Deferred.await(firstEnteredRemove),
-            Deferred.await(secondBlocked),
-            Deferred.await(thirdRemoved),
-          ],
-          { concurrency: "unbounded" },
+      const readiness = await Effect.runPromise(
+        Effect.race(
+          Effect.all(
+            [
+              Deferred.await(firstEnteredRemove),
+              Deferred.await(secondBlocked),
+              Deferred.await(thirdRemoved),
+            ],
+            { concurrency: "unbounded" },
+          ).pipe(Effect.as("ready" as const)),
+          Fiber.await(fiber).pipe(Effect.map((exit) => ({ kind: "exited" as const, exit }))),
         ),
       );
+      expect(readiness).toBe("ready");
       const interrupting = Effect.runPromise(Fiber.interrupt(fiber));
       await Effect.runPromise(Deferred.await(interruptObserved));
       Deferred.doneUnsafe(releaseFirstRemove, Effect.void);
       await interrupting;
       expect(process.exitCode).toBeUndefined();
     } finally {
+      Deferred.doneUnsafe(outsideChecked, Effect.void);
+      Deferred.doneUnsafe(thirdRemoved, Effect.void);
       Deferred.doneUnsafe(releaseFirstRemove, Effect.void);
       await Effect.runPromise(Fiber.interrupt(fiber));
       process.exitCode = previousExitCode;

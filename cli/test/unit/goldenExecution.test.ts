@@ -5,7 +5,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,6 +50,20 @@ import {
 } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
+function removeTempTree(target: string): void {
+  const problem = removeTree(target);
+  if (problem !== undefined) {
+    throw new Error(`failed to remove temporary path ${target}: ${problem}`);
+  }
+}
+
+function removeTempFile(target: string): void {
+  const problem = removeTree(target);
+  if (problem !== undefined) {
+    throw new Error(`failed to remove temporary path ${target}: ${problem}`);
+  }
+}
+
 describe("run home cleanup", () => {
   /**
    * A run home whose nonempty folders a sync left at mode 000, as `run`
@@ -72,7 +85,7 @@ describe("run home cleanup", () => {
       if (existsSync(home)) {
         chmodSync(outer, 0o700);
         chmodSync(inner, 0o700);
-        rmSync(home, { recursive: true, force: true });
+        removeTempTree(home);
       }
     }
   }
@@ -130,10 +143,10 @@ describe("run home cleanup", () => {
       expect(existsSync(liveDir)).toBe(true);
       expect(existsSync(liveMarker)).toBe(true);
     } finally {
-      rmSync(staleDir, { recursive: true, force: true });
-      rmSync(staleMarker, { force: true });
-      rmSync(liveDir, { recursive: true, force: true });
-      rmSync(liveMarker, { force: true });
+      removeTempTree(staleDir);
+      removeTempFile(staleMarker);
+      removeTempTree(liveDir);
+      removeTempFile(liveMarker);
     }
   });
 });
@@ -364,7 +377,7 @@ describe("async golden execution hardening", () => {
           expect(processIsAlive(grandchildPid), `${label} grandchild ${grandchildPid}`).toBe(false);
         }
       } finally {
-        rmSync(dir, { recursive: true, force: true });
+        removeTempTree(dir);
       }
     },
     SPAWN_TIMEOUT_MS,
@@ -396,7 +409,7 @@ describe("async golden execution hardening", () => {
         const childPid = Number(await waitForFile(pidFile, 200));
         expect(processIsAlive(childPid)).toBe(false);
       } finally {
-        rmSync(dir, { recursive: true, force: true });
+        removeTempTree(dir);
       }
     },
     SPAWN_TIMEOUT_MS,
@@ -479,7 +492,7 @@ describe("async golden execution hardening", () => {
         expect(existsSync(unconfirmedHome)).toBe(true);
       } finally {
         releaseRetainedTemporaryDir(unconfirmedHome);
-        rmSync(unconfirmedHome, { recursive: true, force: true });
+        removeTempTree(unconfirmedHome);
       }
     },
     SPAWN_TIMEOUT_MS,
@@ -605,8 +618,8 @@ describe("async golden execution hardening", () => {
         } finally {
           releaseRetainedTemporaryDir(home);
           releaseRetainedTemporaryDir(sharedDir);
-          rmSync(home, { recursive: true, force: true });
-          rmSync(sharedDir, { recursive: true, force: true });
+          removeTempTree(home);
+          removeTempTree(sharedDir);
           resetGoldenInterruption();
         }
       }
@@ -633,7 +646,7 @@ describe("async golden execution hardening", () => {
         expect(existsSync(missingHome)).toBe(false);
       } finally {
         releaseRetainedTemporaryDir(missingHome);
-        rmSync(missingHome, { recursive: true, force: true });
+        removeTempTree(missingHome);
       }
 
       const sleeperCode = [
@@ -680,7 +693,7 @@ describe("async golden execution hardening", () => {
         expect(existsSync(confirmedHome)).toBe(false);
       } finally {
         releaseRetainedTemporaryDir(confirmedHome);
-        rmSync(confirmedHome, { recursive: true, force: true });
+        removeTempTree(confirmedHome);
       }
 
       const unconfirmedHome = temporaryDir(`golden-home-${mode}-post-spawn-unconfirmed-`);
@@ -723,7 +736,7 @@ describe("async golden execution hardening", () => {
         expect(existsSync(unconfirmedHome)).toBe(true);
       } finally {
         releaseRetainedTemporaryDir(unconfirmedHome);
-        rmSync(unconfirmedHome, { recursive: true, force: true });
+        removeTempTree(unconfirmedHome);
         resetGoldenInterruption();
       }
     },
@@ -763,7 +776,7 @@ describe("async golden execution hardening", () => {
         unregisterFail();
         releaseHookRetentions?.();
         releaseRetainedTemporaryDir(sharedDir);
-        rmSync(sharedDir, { recursive: true, force: true });
+        removeTempTree(sharedDir);
         resetGoldenInterruption();
       }
     },
@@ -836,8 +849,8 @@ describe("async golden execution hardening", () => {
         releaseAggregate?.();
         releaseRetainedTemporaryDir(heldDir);
         releaseRetainedExitFile(ownedEntry);
-        rmSync(heldDir, { recursive: true, force: true });
-        rmSync(entryRoot, { recursive: true, force: true });
+        removeTempTree(heldDir);
+        removeTempTree(entryRoot);
         resetGoldenInterruption();
       }
     },
@@ -944,12 +957,12 @@ describe("async golden execution hardening", () => {
           }
         } finally {
           if (recordedPaths !== undefined) {
-            rmSync(recordedPaths.home, { recursive: true, force: true });
-            rmSync(`${recordedPaths.home}.owner-pid`, { force: true });
-            rmSync(recordedPaths.sharedDir, { recursive: true, force: true });
-            rmSync(`${recordedPaths.sharedDir}.owner-pid`, { force: true });
+            removeTempTree(recordedPaths.home);
+            removeTempFile(`${recordedPaths.home}.owner-pid`);
+            removeTempTree(recordedPaths.sharedDir);
+            removeTempFile(`${recordedPaths.sharedDir}.owner-pid`);
           }
-          rmSync(scratch, { recursive: true, force: true });
+          removeTempTree(scratch);
         }
       }
     },
