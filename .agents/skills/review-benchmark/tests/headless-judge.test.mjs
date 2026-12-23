@@ -1028,6 +1028,60 @@ test('judgeReadScope normalizes quoted targets, validates www. URLs, and handles
   }
 });
 
+test('judgeReadScope peels URL selectors, normalizes leading colons, requires ?q= for query stripping, and splits comma before whitespace ignoring quotes', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(viewDir, 'code-1/snapshot/fixtures/sample manifest.json', '{"sample":true}\n');
+  put(viewDir, 'code-1/snapshot/test?q=sample manifest.json', 'literal\n');
+  put(viewDir, 'code-1/snapshot/p.json', '{"a":1,"b":2}\n');
+  const absManifest = path.join(root, 'manifest.json');
+  const absPairs = path.join(root, 'pairs.json');
+  put(root, 'manifest.json', '{"secret":true}\n');
+  put(root, 'pairs.json', '{"cases":[]}\n');
+
+  const allowedReads = [
+    'code-1/snapshot/src/app.mjs,code-1/snapshot/fixtures/sample manifest.json',
+    'code-1/snapshot/test?q=sample manifest.json',
+    'code-1/snapshot/p.json?q=.a, .b',
+    'www.example.com:raw',
+    'https://example.com:raw',
+    'www.example.com:1-5:raw',
+  ];
+
+  for (const readPath of allowedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.deepEqual(result.outside, [], `expected allowed for ${readPath}`);
+  }
+
+  const rejectedReads = [
+    'www.github.com/DocksDocks/docks-kit:raw',
+    'www.example.com:notaport',
+    '"https://github.com/DocksDocks/docks-kit":raw',
+    `code-1/snapshot/src/app.mjs,"x,${absManifest},y"`,
+    'code-1/snapshot/src/app.mjs",../manifest.json,"',
+    "code-1/snapshot/src/app.mjs, it's, ../pairs.json, it's",
+    '"code-1/snapshot/src/app.mjs" "code-1/snapshot/src/app.mjs,../pairs.json"',
+    'code-1/snapshot/src/app.mjs,"x,https://github.com/DocksDocks/docks-kit,y"',
+    ':../pairs.json',
+    ':../pairs.json:raw',
+    `:${absPairs}`,
+    'code-1/snapshot/src/app.mjs;:../pairs.json',
+    'code-1/snapshot/src/app.mjs :../pairs.json',
+    '":../pairs.json"',
+    '@:../pairs.json',
+    'code-1/snapshot/src/app.mjs?,../manifest.json',
+    `code-1/snapshot/src/app.mjs?,${absManifest}`,
+    'code-1/snapshot/src/app.mjs "x ../pairs.json"',
+    '"code-1/snapshot/src/app.mjs" "../pairs.json"',
+  ];
+
+  for (const readPath of rejectedReads) {
+    const result = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(result.outside.length > 0, `expected rejection for ${readPath}`);
+  }
+});
+
 test('packJudgeShards enforces both maxItems and maxFindings caps across per-case chunking and bin-packing', () => {
   const makeBundle = (caseId, idx, weight) => ({
     caseId,

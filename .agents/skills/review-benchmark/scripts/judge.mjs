@@ -20,6 +20,7 @@ import {
   headlessUrlCacheForSession,
   isAllowedHeadlessUrlCacheResult,
   linkedPath,
+  ompReadUrlTarget,
   pairsCommand,
   parseTranscript,
   readWorkspace,
@@ -57,7 +58,7 @@ const FORBIDDEN_JUDGE_FILES = new Set([
 ]);
 const STRIPPED_SNAPSHOT_RESULTS = '.agents/skills/review-benchmark/results.md';
 const STRIPPED_SNAPSHOT_CASES = '.agents/skills/review-benchmark/cases';
-const JSON_QUERY_SUFFIX = /\?.*$/;
+const JSON_QUERY_SUFFIX = /\?q=.*$/s;
 const LINE_HASH_SUFFIX = /#L\d+(?:-L?\d+)?$/i;
 
 const USAGE = [
@@ -344,15 +345,21 @@ function isForbiddenJudgeViewPath(resolvedPath, realRoot) {
 
 function normalizeJudgeTargetInput(raw) {
   let value = raw.trim();
-  if (value.startsWith('@')) value = value.slice(1).trim();
-  while (
-    value.length >= 2 &&
-    ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))
-  ) {
-    value = value.slice(1, -1).trim();
+  for (;;) {
+    let next = value;
+    if (next.startsWith('@')) next = next.slice(1).trim();
+    if (
+      next.length >= 2 &&
+      ((next.startsWith('"') && next.endsWith('"')) || (next.startsWith("'") && next.endsWith("'")))
+    ) {
+      next = next.slice(1, -1).trim();
+    }
+    if (/^:(?=[/\\~]|\.\.?[/\\])/.test(next)) {
+      next = next.slice(1).trim();
+    }
+    if (next === value) return value;
+    value = next;
   }
-  if (value.startsWith('@')) value = value.slice(1).trim();
-  return value;
 }
 
 function stripJudgeReadSelectors(rawPath, toolName) {
@@ -371,7 +378,7 @@ function stripJudgeReadSelectors(rawPath, toolName) {
   return [...forms];
 }
 
-function splitToolPathList(raw) {
+function splitBraceList(raw, isDelimiter) {
   const parts = [];
   let depth = 0;
   let escaped = false;
@@ -388,13 +395,17 @@ function splitToolPathList(raw) {
       depth += 1;
     } else if (ch === '}') {
       depth = Math.max(0, depth - 1);
-    } else if (depth === 0 && ch === ';') {
+    } else if (depth === 0 && isDelimiter(ch)) {
       parts.push(raw.slice(start, index).trim());
       start = index + 1;
     }
   }
   parts.push(raw.slice(start).trim());
-  return parts.filter((item) => item && !item.startsWith('!'));
+  return parts.filter(Boolean);
+}
+
+function splitToolPathList(raw) {
+  return splitBraceList(raw, (ch) => ch === ';').filter((item) => !item.startsWith('!'));
 }
 
 function hasClosingQuote(raw, startIndex, quoteChar) {
@@ -449,15 +460,21 @@ function splitQuotedBraceList(raw, isDelimiter) {
   return parts.filter(Boolean);
 }
 
+function isJudgeUrlTarget(norm) {
+  return /^(?:https?:\/\/|www\.|artifact:\/\/|local:\/\/)/i.test(norm) && !/\s/.test(norm);
+}
+
 function hasExistingLocalTargetInsideRoot(norm, realRoot) {
-  if (!realRoot) return false;
-  for (const candidate of stripJudgeReadSelectors(norm, READ_TOOL)) {
+  if (!realRoot || !norm) return false;
+  const probe = (candidate) => {
     const checkVal = normalizeJudgeTargetInput(candidate);
-    if (!checkVal) continue;
+    if (!checkVal) return false;
     const resolved = path.isAbsolute(checkVal) ? path.resolve(checkVal) : path.resolve(realRoot, checkVal);
-    if (isInsideRoot(resolved, realRoot) && fs.existsSync(resolved)) {
-      return true;
-    }
+    return isInsideRoot(resolved, realRoot) && fs.existsSync(resolved);
+  };
+  if (probe(norm)) return true;
+  for (const candidate of stripJudgeReadSelectors(norm, READ_TOOL)) {
+    if (probe(candidate)) return true;
   }
   return false;
 }
@@ -470,28 +487,36 @@ function expandReadToolPaths(trimmed, realRoot) {
       .map((item) => item.trim())
       .filter(Boolean),
   ]);
-  const isCommaOrSpace = (ch) => ch === ',' || /\s/.test(ch);
+  const isComma = (ch) => ch === ',';
+  const isSpace = (ch) => /\s/.test(ch);
   const expanded = new Set();
   for (const segment of semiParts) {
     const norm = normalizeJudgeTargetInput(segment);
-    if (
-      !/^(?:https?:\/\/|www\.|artifact:\/\/|local:\/\/)/i.test(norm) &&
-      !hasExistingLocalTargetInsideRoot(norm, realRoot)
-    ) {
-      const subParts = splitQuotedBraceList(segment, isCommaOrSpace);
-      if (subParts.length > 1) {
-        for (const part of subParts) expanded.add(part);
-        continue;
-      }
-      if (norm !== segment) {
-        const normParts = splitQuotedBraceList(norm, isCommaOrSpace);
-        if (normParts.length > 1) {
-          for (const part of normParts) expanded.add(part);
-          continue;
+    if (isJudgeUrlTarget(norm) || hasExistingLocalTargetInsideRoot(norm, realRoot)) {
+      expanded.add(segment);
+      continue;
+    }
+    const commaParts = splitBraceList(segment, isComma);
+    if (commaParts.length > 1) {
+      for (const cpart of commaParts) {
+        const cnorm = normalizeJudgeTargetInput(cpart);
+        if (isJudgeUrlTarget(cnorm) || hasExistingLocalTargetInsideRoot(cnorm, realRoot)) {
+          expanded.add(cpart);
+        } else {
+          expanded.add(cpart);
+          for (const piece of splitBraceList(cpart, isSpace)) {
+            expanded.add(piece);
+          }
         }
       }
+      continue;
     }
-    expanded.add(segment);
+    for (const piece of splitBraceList(segment, isSpace)) {
+      expanded.add(piece);
+    }
+    for (const piece of splitQuotedBraceList(segment, isSpace)) {
+      expanded.add(piece);
+    }
   }
   return expanded.size ? [...expanded] : [trimmed];
 }
@@ -564,6 +589,31 @@ function isInsideUrlCache(resolved, urlCache) {
   return reached === null || under(resolved) || under(reached);
 }
 
+function validateJudgeWebUrl(unprefixed, name, rawTarget) {
+  if (unprefixed.includes(';')) return `${name}: ${rawTarget}`;
+  const parseAndCheck = (candidate) => {
+    let parsed;
+    try {
+      parsed = ompReadUrlTarget(candidate);
+    } catch {
+      return { ok: false, kind: null };
+    }
+    if (!parsed) return { ok: false, kind: null };
+    const fullUrl = /^https?:\/\//i.test(parsed.path) ? parsed.path : `https://${parsed.path}`;
+    return { ok: webPageAllowed(fullUrl), kind: parsed.kind };
+  };
+  const direct = parseAndCheck(unprefixed);
+  if (direct.ok) return null;
+  if (direct.kind === 'none') {
+    const stripped = splitSelector(unprefixed);
+    if (stripped.sel !== undefined && stripped.path !== unprefixed) {
+      const probed = parseAndCheck(`${stripped.path}/:${stripped.sel}`);
+      if (probed.ok && probed.kind !== 'none') return null;
+    }
+  }
+  return `${name}: forbidden url ${rawTarget}`;
+}
+
 function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null) {
   const unprefixed = normalizeJudgeTargetInput(rawTarget);
   if (unprefixed === '~' || unprefixed.startsWith('~/')) {
@@ -573,14 +623,12 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null) {
     return `${name}: ${rawTarget}`;
   }
   if (/^www\./i.test(unprefixed)) {
-    if (unprefixed.includes(';')) return `${name}: ${rawTarget}`;
-    return webPageAllowed(`https://${unprefixed}`) ? null : `${name}: forbidden url ${rawTarget}`;
+    return validateJudgeWebUrl(unprefixed, name, rawTarget);
   }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(unprefixed)) {
     if (/^(?:artifact|local):\/\//i.test(unprefixed)) return null;
     if (/^https?:\/\//i.test(unprefixed)) {
-      if (unprefixed.includes(';')) return `${name}: ${rawTarget}`;
-      return webPageAllowed(unprefixed) ? null : `${name}: forbidden url ${rawTarget}`;
+      return validateJudgeWebUrl(unprefixed, name, rawTarget);
     }
     return `${name}: ${rawTarget}`;
   }
@@ -590,6 +638,18 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null) {
     const checkVal = normalizeJudgeTargetInput(candidate);
     if (checkVal === '~' || checkVal.startsWith('~/')) {
       return `${name}: home path ${rawTarget}`;
+    }
+    if (/^https?:\/(?!\/)/i.test(checkVal)) {
+      return `${name}: ${rawTarget}`;
+    }
+    if (/^(?:https?:\/\/|www\.)/i.test(checkVal)) {
+      const urlViolation = validateJudgeWebUrl(checkVal, name, rawTarget);
+      if (urlViolation) return urlViolation;
+      continue;
+    }
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(checkVal)) {
+      if (/^(?:artifact|local):\/\//i.test(checkVal)) continue;
+      return `${name}: ${rawTarget}`;
     }
     if (hasDisallowedBraceBranch(checkVal, realRoot)) {
       return `${name}: disallowed brace path ${rawTarget}`;
