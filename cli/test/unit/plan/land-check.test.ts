@@ -19,9 +19,11 @@ import {
   PLAN_CLI_HOST_SUPPORTED,
   type PlanCliContext,
   type PlanResult,
+  type PlanResultLike,
   planCliContext,
   shellQuote,
 } from "../../lib/plan/harness";
+import { runPlanInProcess } from "../../lib/plan/inProcess";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 // `docks-kit plan land-check` (ultra-yolo runs.md, Merge without the question). Each case lands pull request 7
@@ -1024,7 +1026,9 @@ function landing(goal: string = GOAL, before = "\n\n", cells: PlanCells = {}): L
   context.gitAt(`@${COMMIT_TIME}`, "commit", "--quiet", "--allow-empty", "-m", "land");
   expect(context.git("rev-parse", "HEAD"), "the fixed root commit").toBe(HEAD);
   context.git("remote", "add", "origin", `https://${HOST}/${NWO}.git`);
-  const plan = context.createPlan("Land the helpers", planBody(goal, "Not run.", cells));
+  const plan = context.stubPlan(planBody(goal, "Not run.", cells), "Land the helpers", {
+    labels: ["plan", "plan:drafting"],
+  });
   expect(plan).toBe(PLAN);
   const grant = postUltra(context, plan, "none");
   const event = context.issue(plan).comments?.find((comment) => String(comment.id) === grant);
@@ -1122,11 +1126,10 @@ function setBody(land: Landing, body: string): void {
 
 // Run land-check with git isolated from the host configuration, as the disposition replay needs, in the working folder
 // `cwd`, the scratch checkout by default; a flag set to null is left out.
-function landCheck(
+function landCheckArgs(
   land: Landing,
   flags: Readonly<Record<string, string | null>> = {},
-  cwd?: string,
-): PlanResult {
+): Array<string> {
   writeFileSync(land.checklistFile, land.checklist);
   const filing = filingReply(land);
   land.context.updateState((state) => {
@@ -1147,6 +1150,19 @@ function landCheck(
     "--results": land.resultsFile,
     ...flags,
   };
+  return [
+    "land-check",
+    String(PLAN),
+    ...Object.entries(values).flatMap(([flag, value]) => (value === null ? [] : [flag, value])),
+  ];
+}
+
+function landCheckCli(
+  land: Landing,
+  flags: Readonly<Record<string, string | null>> = {},
+  cwd?: string,
+): PlanResult {
+  const args = landCheckArgs(land, flags);
   const lockBin = join(land.context.scratch, ".git", "gh-lock-bin");
   mkdirSync(lockBin, { recursive: true });
   const lockedGh = join(lockBin, "gh");
@@ -1175,10 +1191,16 @@ function landCheck(
       expectedGh: lockedGh,
       env: { PATH: `${lockBin}${delimiter}${land.context.env["PATH"] ?? ""}` },
     },
-    "land-check",
-    String(PLAN),
-    ...Object.entries(values).flatMap(([flag, value]) => (value === null ? [] : [flag, value])),
+    ...args,
   );
+}
+
+function landCheck(
+  land: Landing,
+  flags: Readonly<Record<string, string | null>> = {},
+  cwd?: string,
+): Promise<PlanResultLike> {
+  return runPlanInProcess(land.context, landCheckArgs(land, flags), { cwd });
 }
 
 // The ok line of each gate, with its number, for a run whose required check ran in `attempt`.
@@ -1240,7 +1262,7 @@ function expectNoMerge(context: PlanCliContext): void {
 // keeps the record of the question path for land-confirm; every other stop leaves no record.
 function expectStop(
   land: Landing,
-  result: PlanResult,
+  result: PlanResultLike,
   gate: number,
   reason: string,
   action: string,
@@ -1261,7 +1283,7 @@ function expectStop(
 }
 
 // A land-check run that refuses its arguments before any read.
-function expectRefusal(land: Landing, result: PlanResult, reason: string): void {
+function expectRefusal(land: Landing, result: PlanResultLike, reason: string): void {
   expect(result.status, result.stderr).toBe(1);
   expect(result.stdout).toBe("");
   expect(result.stderr).toBe(`land-check: refused: ${reason}; ask the merge question\n`);
@@ -1284,10 +1306,10 @@ function stopCase(
 ): void {
   it(
     title,
-    () => {
+    async () => {
       const land = landing();
       const reason = arrange(land);
-      expectStop(land, landCheck(land, flags(land)), gate, reason, action);
+      expectStop(land, await landCheck(land, flags(land)), gate, reason, action);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1309,13 +1331,13 @@ function bodyCase(
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   it(
     "passes gate 6 on a gated plan with a Files path added after the reviewed export",
-    () => {
+    async () => {
       const land = landing();
       // An added Files path needs no plan-review round (contract, Phases and review comments), so the replay takes it.
       land.context.updateIssue(PLAN, (entry) => {
         entry.body = entry.body.replace("| src/parser.mjs |", "| src/parser.mjs, src/format.mjs |");
       });
-      const result = landCheck(land);
+      const result = await landCheck(land);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.split("\n")).toContain(gateLines(land)[5][1]);
     },
@@ -1324,10 +1346,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   it(
     "passes a re-run attempt 2",
-    () => {
+    async () => {
       const land = landing();
       reRun(land);
-      const result = landCheck(land, RERUN_FLAGS);
+      const result = await landCheck(land, RERUN_FLAGS);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toBe(
         [...gateLines(land, 2).map(([, line]) => line), ALL_GATES_HOLD, ""].join("\n"),
@@ -1342,7 +1364,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     "passes all gates and writes the record",
     () => {
       const land = landing();
-      const result = landCheck(land);
+      const result = landCheckCli(land);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stderr).toBe("");
       expect(result.stdout).toBe([...linesBefore(land, 9), ALL_GATES_HOLD, ""].join("\n"));
@@ -1496,10 +1518,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   ];
   it.each(gateCases)(
     "stops at gate %i: %s",
-    (gate, _name, action, arrange) => {
+    async (gate, _name, action, arrange) => {
       const land = landing();
       const reason = arrange(land);
-      expectStop(land, landCheck(land), gate, reason, action);
+      expectStop(land, await landCheck(land), gate, reason, action);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1572,10 +1594,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   // A run that has not finished holds a pending check: the branch goes back to landing.
   it.each(["queued", "in_progress", "waiting", "pending", "requested"])(
     "goes back to landing on a %s run",
-    (status) => {
+    async (status) => {
       const land = landing();
       land.evidence.run = json({ ...workflowRun(), status });
-      expectStop(land, landCheck(land), 2, `run ${RUN} reads ${status}, not completed`, BACK);
+      expectStop(land, await landCheck(land), 2, `run ${RUN} reads ${status}, not completed`, BACK);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1618,14 +1640,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     },
   ])(
     "asks for an earlier failed job $label",
-    ({ change }) => {
+    async ({ change }) => {
       const land = landing();
       reRun(land, (first) => {
         change(first.jobs[1]);
       });
       expectStop(
         land,
-        landCheck(land, RERUN_FLAGS),
+        await landCheck(land, RERUN_FLAGS),
         2,
         `job ${PORTABLE_JOB} ${PORTABLE} of attempt 1 reads cancelled without the no-runner record`,
         ASK,
@@ -1665,14 +1687,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   // Every attempt was started by the actor of the latest ready event, as its actor and as its triggering actor.
   it.each(["actor", "triggering_actor"])(
     "asks for an earlier attempt with another %s",
-    (field) => {
+    async (field) => {
       const land = landing();
       reRun(land, (first) => {
         first.run = { ...first.run, [field]: { login: "someone-else" } };
       });
       expectStop(
         land,
-        landCheck(land, RERUN_FLAGS),
+        await landCheck(land, RERUN_FLAGS),
         2,
         `the ready actor ${ACTOR} did not start attempt 1 of run ${RUN}`,
         ASK,
@@ -1707,7 +1729,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     },
   ])(
     "asks for an earlier Full CI check run with $label",
-    ({ change }) => {
+    async ({ change }) => {
       const land = landing();
       reRun(land);
       const stray = checkRun({ conclusion: "failure" });
@@ -1715,7 +1737,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       land.evidence.checkRuns = json(checkRuns(checkRun({ id: RERUN_CHECK_JOB }), stray));
       expectStop(
         land,
-        landCheck(land, RERUN_FLAGS),
+        await landCheck(land, RERUN_FLAGS),
         2,
         `check run ${CHECK_JOB} is no ${CHECK} job of an earlier attempt of run ${RUN}`,
         ASK,
@@ -1726,10 +1748,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   it(
     "passes a re-run attempt 3",
-    () => {
+    async () => {
       const land = landing();
       reRunThree(land);
-      const result = landCheck(land, { "--attempt": "3" });
+      const result = await landCheck(land, { "--attempt": "3" });
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toBe(
         [...gateLines(land, 3).map(([, line]) => line), ALL_GATES_HOLD, ""].join("\n"),
@@ -1744,12 +1766,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     { label: "the verified attempt", repeated: THIRD_CHECK_JOB, attempt: 3 },
   ])(
     "asks for an attempt 2 that repeats the Full CI job ID of $label",
-    ({ repeated, attempt }) => {
+    async ({ repeated, attempt }) => {
       const land = landing();
       reRunThree(land, repeated);
       expectStop(
         land,
-        landCheck(land, { "--attempt": "3" }),
+        await landCheck(land, { "--attempt": "3" }),
         2,
         `attempt 2 of run ${RUN} repeats ${CHECK} job ${repeated} of attempt ${attempt}`,
         ASK,
@@ -1770,10 +1792,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     { label: "two failed attempts of an earlier run", attempts: 2, change: () => undefined },
   ])(
     "passes a run of the latest ready event beside $label",
-    ({ attempts, change }) => {
+    async ({ attempts, change }) => {
       const land = landing();
       earlierRun(land, change, attempts);
-      const result = landCheck(land);
+      const result = await landCheck(land);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toBe(
         [...gateLines(land).map(([, line]) => line), ALL_GATES_HOLD, ""].join("\n"),
@@ -1940,10 +1962,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   ])
     it(
       `asks for an earlier run that ${label}`,
-      () => {
+      async () => {
         const land = landing();
         earlierRun(land, change);
-        expectStop(land, landCheck(land), 2, `${EARLIER_REFUSAL} ${fact}`, ASK);
+        expectStop(land, await landCheck(land), 2, `${EARLIER_REFUSAL} ${fact}`, ASK);
       },
       SPAWN_TIMEOUT_MS,
     );
@@ -1984,10 +2006,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   ])
     it(
       `asks for an earlier run whose ${label}`,
-      () => {
+      async () => {
         const land = landing();
         earlierRun(land, change, attempts);
-        expectStop(land, landCheck(land), 2, reason, ASK);
+        expectStop(land, await landCheck(land), 2, reason, ASK);
       },
       SPAWN_TIMEOUT_MS,
     );
@@ -1998,7 +2020,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   ])
     it(
       `asks for an earlier-attempt check run with its id ${label}`,
-      () => {
+      async () => {
         const land = landing();
         reRun(land);
         land.evidence.checkRuns = json(
@@ -2009,7 +2031,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
         );
         expectStop(
           land,
-          landCheck(land, RERUN_FLAGS),
+          await landCheck(land, RERUN_FLAGS),
           2,
           `check run ${shown} has no valid id`,
           ASK,
@@ -2025,12 +2047,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   it.each(["queued", "in_progress"])(
     "goes back to landing on an earlier run that reads %s",
-    (status) => {
+    async (status) => {
       const land = landing();
       earlierRun(land, (earlier) => (earlier.run.status = status));
       expectStop(
         land,
-        landCheck(land),
+        await landCheck(land),
         2,
         `${EARLIER_REFUSAL} reads ${status}, not completed`,
         BACK,
@@ -2093,12 +2115,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   ])
     it(
       `asks for a verified run that ${label}`,
-      () => {
+      async () => {
         const land = landing();
         const run: Record<string, unknown> = workflowRun();
         change(run, land);
         land.evidence.run = json(run);
-        expectStop(land, landCheck(land), 2, `run ${RUN} ${fact}`, ASK);
+        expectStop(land, await landCheck(land), 2, `run ${RUN} ${fact}`, ASK);
       },
       SPAWN_TIMEOUT_MS,
     );
@@ -2348,10 +2370,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   ])
     it(
       `asks for ${label}`,
-      () => {
+      async () => {
         const land = landing();
         const reason = arrange(land);
-        expectStop(land, landCheck(land, flags), 2, reason, ASK);
+        expectStop(land, await landCheck(land, flags), 2, reason, ASK);
       },
       SPAWN_TIMEOUT_MS,
     );
@@ -2360,13 +2382,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   // reads open.
   it(
     "keeps the landing files of a merged pull request",
-    () => {
+    async () => {
       const land = landing();
       const folder = join(land.context.scratch, ".git", "docks-review");
       writeFileSync(land.record, recordText("unattended"), { mode: 0o600 });
       writeFileSync(join(folder, `land-${PR}.deviation`), "mark\n", { mode: 0o600 });
       land.evidence.prBranch = json(prBranch({ state: "MERGED" }));
-      const result = landCheck(land);
+      const result = await landCheck(land);
       expect(result.status, result.stderr).toBe(1);
       expect(result.stderr).toBe(
         `land-check: gate 1 branch failed: pull request ${PR} is MERGED, not OPEN; ${BLOCK}\n`,
@@ -2379,12 +2401,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   it(
     "removes the confirmation and the deviation mark of an earlier landing",
-    () => {
+    async () => {
       const land = landing();
       const folder = join(land.context.scratch, ".git", "docks-review");
       for (const kind of ["confirmed", "deviation"])
         writeFileSync(join(folder, `land-${PR}.${kind}`), `${kind}\n`, { mode: 0o600 });
-      const result = landCheck(land);
+      const result = await landCheck(land);
       expect(result.status, result.stderr).toBe(0);
       expect(existsSync(join(folder, `land-${PR}.confirmed`)), "no confirmation").toBe(false);
       expect(existsSync(join(folder, `land-${PR}.deviation`)), "no deviation mark").toBe(false);
@@ -2395,12 +2417,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   it(
     "asks the merge question when a landing file cannot be removed",
-    () => {
+    async () => {
       const land = landing();
       mkdirSync(join(land.context.scratch, ".git", "docks-review", `land-${PR}.confirmed`, "x"), {
         recursive: true,
       });
-      const result = landCheck(land);
+      const result = await landCheck(land);
       expect(result.status, result.stderr).toBe(1);
       expect(result.stdout).toBe("");
       expect(result.stderr).toMatch(
@@ -2415,12 +2437,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   // linked worktree is the one that land-confirm and archive read from any checkout.
   it(
     "writes the record from a linked worktree into the common git folder",
-    () => {
+    async () => {
       const land = landing(UNGATED_GOAL);
       land.context.git("checkout", "--quiet", "--detach");
       const linked = join(land.context.scratch, "linked");
       land.context.git("worktree", "add", "--quiet", linked, BRANCH);
-      const result = landCheck(land, { "--round": null, "--results": null }, linked);
+      const result = await landCheck(land, { "--round": null, "--results": null }, linked);
       expect(result.status, result.stderr).toBe(0);
       expect(readFileSync(land.record, "utf8")).toBe(recordText("unattended"));
       const own = join(land.context.git("rev-parse", "--git-dir"), "worktrees", "linked");
@@ -2586,10 +2608,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   it(
     "passes gate 3 on a first heading with a repository name with an underscore",
-    () => {
+    async () => {
       const land = landing();
       setBody(land, replaceLine(summaryBody(), RUN_HEADING_LINE, UNDERSCORE_HEADING_LINE));
-      const result = landCheck(land);
+      const result = await landCheck(land);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.split("\n")).toContain(gateLines(land)[2][1]);
     },
@@ -2648,12 +2670,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   it(
     "asks when the review folder cannot be made",
-    () => {
+    async () => {
       const land = landing();
       const folder = join(land.context.scratch, ".git", "docks-review");
       rmSync(folder, { recursive: true });
       writeFileSync(folder, "not a folder\n");
-      const result = landCheck(land);
+      const result = await landCheck(land);
       expect(result.status, result.stderr).toBe(1);
       expect(result.stdout).toBe("");
       // The reason names the error of the file system.
@@ -2764,11 +2786,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   it(
     "stops at gate 6 on --results for an ungated plan",
-    () => {
+    async () => {
       const land = landing(UNGATED_GOAL);
       expectStop(
         land,
-        landCheck(land),
+        await landCheck(land),
         6,
         "the reviewed export closes no other issue, so the plan takes no --round or --results",
         NEITHER,
@@ -2802,9 +2824,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   it(
     "passes an ungated plan",
-    () => {
+    async () => {
       const land = landing(UNGATED_GOAL);
-      const result = landCheck(land, { "--round": null, "--results": null });
+      const result = await landCheck(land, { "--round": null, "--results": null });
       expect(result.status, result.stderr).toBe(0);
       expect(result.stderr).toBe("");
       const lines = gateLines(land).map(([gate, line]) =>
@@ -2831,12 +2853,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   it(
     "passes an ungated plan whose tables hold a command code span and an escaped pipe",
-    () => {
+    async () => {
       const land = landing(UNGATED_GOAL, "\n\n", {
         doneWhen: "`bun run lint` exits 0",
         expected: "1 failed \\| 20 passed",
       });
-      const result = landCheck(land, { "--round": null, "--results": null });
+      const result = await landCheck(land, { "--round": null, "--results": null });
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.split("\n")).toContain(
         `gate 6 dispositions: ok ungated, links ${NWO.toLowerCase()}#${PLAN}, no merge queue`,
@@ -2854,7 +2876,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       });
       expectStop(
         land,
-        landCheck(land, { "--round": null, "--results": null }),
+        landCheckCli(land, { "--round": null, "--results": null }),
         1,
         "duplicate section heading: Goal",
         BLOCK,
@@ -2865,11 +2887,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   it(
     "stops at gate 6 on a wrong --export-blob of an ungated plan",
-    () => {
+    async () => {
       const land = landing(UNGATED_GOAL);
       expectStop(
         land,
-        landCheck(land, { "--export-blob": OTHER_BLOB, "--round": null, "--results": null }),
+        await landCheck(land, { "--export-blob": OTHER_BLOB, "--round": null, "--results": null }),
         6,
         `${land.exportFile} has blob ${land.blob}, not ${OTHER_BLOB}`,
         NEITHER,
@@ -2893,11 +2915,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   ])
     it(
       `stops at gate 6 on an ungated-looking plan whose ${label}`,
-      () => {
+      async () => {
         const land = landing(UNGATED_GOAL, "\n\n", { edit });
         expectStop(
           land,
-          landCheck(land, { "--round": null, "--results": null }),
+          await landCheck(land, { "--round": null, "--results": null }),
           6,
           reason,
           NEITHER,
@@ -2938,19 +2960,19 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     },
   ])(
     "stops at gate 6 on a gated plan whose $label",
-    ({ cells, live, reason }) => {
+    async ({ cells, live, reason }) => {
       const land = landing(GOAL, "\n\n", cells);
       land.context.updateIssue(PLAN, (entry) => {
         entry.body = live(entry.body);
       });
-      expectStop(land, landCheck(land), 6, reason, NEITHER);
+      expectStop(land, await landCheck(land), 6, reason, NEITHER);
     },
     SPAWN_TIMEOUT_MS,
   );
 
   it(
     "stops at gate 6 when the live Goal adds a closure on its Mode line",
-    () => {
+    async () => {
       const land = landing(UNGATED_GOAL);
       land.context.updateIssue(PLAN, (entry) => {
         entry.body = entry.body.replace(
@@ -2960,7 +2982,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       });
       expectStop(
         land,
-        landCheck(land, { "--round": null, "--results": null }),
+        await landCheck(land, { "--round": null, "--results": null }),
         6,
         `the live Goal closes ${CLOSES}, not no other issue`,
         NEITHER,
@@ -2972,11 +2994,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   // An older ungated round wrote its receipt right after the last block, so no line of the review is a receipt.
   it(
     "stops at gate 6 on a receipt without a blank line",
-    () => {
+    async () => {
       const land = landing(UNGATED_GOAL, "\n");
       expectStop(
         land,
-        landCheck(land, { "--round": null, "--results": null }),
+        await landCheck(land, { "--round": null, "--results": null }),
         6,
         "plan review round 1 holds 0 Reviewed export lines",
         NEITHER,
@@ -2989,7 +3011,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     "refuses a malformed --base before any read",
     () => {
       const land = landing();
-      expectRefusal(land, landCheck(land, { "--base": BASE.toUpperCase() }), "--base is malformed");
+      expectRefusal(
+        land,
+        landCheckCli(land, { "--base": BASE.toUpperCase() }),
+        "--base is malformed",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -3019,7 +3045,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   // GitHub's canonical casing in the job link, and the two bindings of `env` in the other order.
   it(
     "passes a lowercase job link and reordered env",
-    () => {
+    async () => {
       const land = landing();
       land.evidence.checkRuns = json(
         checkRuns({
@@ -3030,7 +3056,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       const head = "          HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n";
       const base = "          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n";
       land.evidence.workflowFile = json(contents(workflowFile().replace(head + base, base + head)));
-      const result = landCheck(land);
+      const result = await landCheck(land);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain(gateLines(land)[1][1]);
     },
@@ -3093,11 +3119,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   // The receipt directly follows a heading line, so it is an evidence line without the blank line before it.
   it(
     "stops at gate 6 on a receipt after a heading",
-    () => {
+    async () => {
       const land = landing(GOAL, "\n\n### Notes\n");
       const reason =
         "plan review round 1 holds its Reviewed export line without a blank line before it";
-      expectStop(land, landCheck(land), 6, reason, NEITHER);
+      expectStop(land, await landCheck(land), 6, reason, NEITHER);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -3127,7 +3153,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   // `Follow-up issue:` line directly follows its decision field.
   it(
     "passes a filing record",
-    () => {
+    async () => {
       const land = landing();
       const url = `https://${HOST}/${NWO}/issues/9`;
       land.history = [
@@ -3138,7 +3164,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
         historyComment(9102, `Follow-up issue: ${url}\nFor: 9101`),
         historyComment(9103, `Plan pass: item 3, round 3\nFollow-up issue: ${url}`),
       ];
-      const result = landCheck(land);
+      const result = await landCheck(land);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain(gateLines(land)[5][1]);
     },
@@ -3208,7 +3234,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   it(
     "preserves gate 2 first-failure order when workflow, attempt, or check runs fail ahead of later 404 reads",
-    () => {
+    async () => {
       const typoLand = landing();
       typoLand.evidence.reads.push([
         "actions/workflows/typo.yml",
@@ -3216,7 +3242,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       ]);
       expectStop(
         typoLand,
-        landCheck(typoLand, { "--workflow": ".github/workflows/typo.yml" }),
+        await landCheck(typoLand, { "--workflow": ".github/workflows/typo.yml" }),
         2,
         `run ${RUN} has path ${WORKFLOW}, not .github/workflows/typo.yml`,
         ASK,
@@ -3229,7 +3255,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       ]);
       expectStop(
         attemptLand,
-        landCheck(attemptLand, { "--attempt": "3" }),
+        await landCheck(attemptLand, { "--attempt": "3" }),
         2,
         `run ${RUN} has attempt 1, not 3`,
         ASK,
@@ -3242,7 +3268,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       emptyChecksLand.evidence.jobs = { status: 1, stderr: "gh: Not Found (HTTP 404)" };
       expectStop(
         emptyChecksLand,
-        landCheck(emptyChecksLand),
+        await landCheck(emptyChecksLand),
         2,
         `the head has no ${CHECK} check run`,
         BACK,
@@ -3253,7 +3279,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   it(
     "preserves an earlier-job read failure when two earlier check runs share the same job id",
-    () => {
+    async () => {
       for (const failFirst of [true, false]) {
         const land = landing();
         const dupId = 299;
@@ -3298,7 +3324,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
         );
         expectStop(
           land,
-          landCheck(land),
+          await landCheck(land),
           2,
           `cannot read actions/jobs/${dupId}: job read failed`,
           ASK,

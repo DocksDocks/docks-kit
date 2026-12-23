@@ -32,11 +32,7 @@ function setSteps(context: PlanCliContext, number: number, rows: ReadonlyArray<s
 
 // An open, ongoing plan owned by the acting login; a case that archives it as a parent sets its child rows.
 function ongoingParent(context: PlanCliContext, name = "parent plan"): number {
-  const number = context.createPlan(name, body("done"));
-  context.updateIssue(number, (entry) => {
-    entry.labels = ["plan", "plan:ongoing"];
-  });
-  return number;
+  return context.stubPlan(body("done"), name, { labels: ["plan", "plan:ongoing"] });
 }
 
 // A child plan reopens: open, with its phase label back.
@@ -168,7 +164,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
     "new --parent creates a v5 child plan as a sub-issue of the parent through gh issue create --parent",
     () => {
       const context = planCliContext();
-      const parent = context.createPlan("parent plan");
+      const parent = context.stubPlan(body(), "parent plan", { labels: ["plan", "plan:drafting"] });
       const child = context.createChild("child plan", parent);
       expect(context.issue(parent).subIssues).toStrictEqual([child.number]);
       expect(context.issue(child.number).body).toMatch(/^<!-- plan-contract: v5 -->\n/);
@@ -191,7 +187,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
     () => {
       const context = planCliContext();
       // An open plan of the acting login that `new --parent` would accept, so a stray link has a parent to land on.
-      const possibleParent = context.createPlan("possible parent");
+      const possibleParent = context.stubPlan(body(), "possible parent", {
+        labels: ["plan", "plan:drafting"],
+      });
       const expected = context.loadState().nextIssue;
       const result = context.run("new", "--title", "plain plan", "--goal", "Fix the parser");
       expectSuccess(result, "new");
@@ -254,7 +252,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
     "new --parent names the created child when the REST sub-issue link fails",
     () => {
       const context = planCliContext();
-      const parent = context.createPlan("parent plan");
+      const parent = context.stubPlan(body(), "parent plan", { labels: ["plan", "plan:drafting"] });
       context.updateState((state) => {
         state.ghLacksParentFlag = true;
         state.subIssueErrorOnce = "HTTP 403: Resource not accessible";
@@ -282,25 +280,27 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
     "new --parent refuses a parent that is not an open plan of the acting login and creates nothing",
     () => {
       const context = planCliContext();
-      const closed = context.createPlan("closed parent");
-      closeChild(context, closed, "COMPLETED");
-      const foreign = context.createPlan("foreign parent");
-      context.updateIssue(foreign, (entry) => {
-        entry.assignees = ["foreign-agent"];
+      const closed = context.stubPlan(body(), "closed parent", {
+        state: "CLOSED",
+        stateReason: "COMPLETED",
+        labels: ["plan"],
       });
-      const unassigned = context.createPlan("unassigned parent");
-      context.updateIssue(unassigned, (entry) => {
-        entry.assignees = [];
+      const foreign = context.stubPlan(body(), "foreign parent", {
+        labels: ["plan", "plan:drafting"],
+        assignees: ["foreign-agent"],
       });
-      const shared = context.createPlan("shared parent");
-      context.updateIssue(shared, (entry) => {
-        entry.assignees = ["plan-agent", "foreign-agent"];
+      const unassigned = context.stubPlan(body(), "unassigned parent", {
+        labels: ["plan", "plan:drafting"],
+        assignees: [],
       });
-      const notPlan = context.createPlan("issue without a marker", "A bug report.\n");
-      const unlabelled = context.createPlan("unlabelled parent");
-      context.updateIssue(unlabelled, (entry) => {
-        entry.labels = ["plan"];
+      const shared = context.stubPlan(body(), "shared parent", {
+        labels: ["plan", "plan:drafting"],
+        assignees: ["plan-agent", "foreign-agent"],
       });
+      const notPlan = context.stubPlan("A bug report.\n", "issue without a marker", {
+        labels: ["plan", "plan:drafting"],
+      });
+      const unlabelled = context.stubPlan(body(), "unlabelled parent", { labels: ["plan"] });
       const issuesBefore = context.loadState().issues.length;
       for (const parent of [closed, foreign, unassigned, shared, notPlan, unlabelled]) {
         refuse(
@@ -451,7 +451,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
     "archive of a parent needs terminal parent steps and an ongoing parent, but no code review",
     () => {
       const context = planCliContext();
-      const parent = context.createPlan("parent with open step");
+      const parent = context.stubPlan(body(), "parent with open step", {
+        labels: ["plan", "plan:drafting"],
+      });
       const child = context.createChild("child", parent).number;
       closeChild(context, child, "COMPLETED");
       setSteps(context, parent, parentRows([child], "in-flight"));
@@ -514,9 +516,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
     () => {
       const context = planCliContext();
       // A started plan that moved new scope into a child plan still landed its own row through a pull request.
-      const plan = context.createPlan("plan with own work", body("done"));
-      context.updateIssue(plan, (entry) => {
-        entry.labels = ["plan", "plan:ongoing"];
+      const plan = context.stubPlan(body("done"), "plan with own work", {
+        labels: ["plan", "plan:ongoing"],
       });
       const child = context.createChild("child", plan).number;
       closeChild(context, child, "COMPLETED");
@@ -531,7 +532,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
       const ownWork = `archive refused: plan #${plan} has its own landing work; archive it with --pr`;
       const other = context.createChild("second child", plan).number;
       closeChild(context, other, "COMPLETED");
-      const notChild = context.createPlan("not a child");
+      const notChild = context.stubPlan(body(), "not a child", {
+        labels: ["plan", "plan:drafting"],
+      });
       const probe =
         "| 9 | probe_limit | Measure the limit | - | - | probe | done | Results recorded |";
       const ownWorkRows: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
@@ -570,7 +573,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
       const child = context.createChild("finished child", parent).number;
       closeChild(context, child, "COMPLETED");
       setSteps(context, parent, parentRows([child]));
-      const other = context.createPlan("later child");
+      const other = context.stubPlan(body(), "later child", { labels: ["plan", "plan:drafting"] });
       // A new child plan appears after the archive snapshot and before the close.
       context.schedule(parent, {
         afterReads: reads(context, parent) + 1,
@@ -630,8 +633,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
       () => {
         const context = planCliContext();
         const { parent, child } = closableParent(context);
-        const other = context.createPlan("later child");
-        closeChild(context, other, "COMPLETED");
+        const other = context.stubPlan(body(), "later child", {
+          state: "CLOSED",
+          stateReason: "COMPLETED",
+          labels: ["plan"],
+        });
         const [change, reported, status] = during(child, other);
         context.updateState((state) => {
           state.afterCloseOnce = change;
@@ -687,7 +693,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
       const named = context.landedPlan("landed plan whose row names an unlinked issue");
       const finished = context.createChild("finished child", named.number).number;
       closeChild(context, finished, "COMPLETED");
-      const unlinked = context.createPlan("unlinked issue");
+      const unlinked = context.stubPlan(body(), "unlinked issue", {
+        labels: ["plan", "plan:drafting"],
+      });
       setSteps(context, named.number, [
         "| 1 | fix_parser | Fix parser | src/parser.mjs | - | local | done | Records round-trip |",
         `| 2 | note | Note the issue | - | - | local | done | child #${unlinked} finished |`,
@@ -746,7 +754,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
     "a plan archived with its landing pull request gets only the open-child recovery: %s",
     (name, rows, childReason, refusal, closedByGitHub) => {
       const context = planCliContext();
-      const unlinked = context.createPlan("unlinked issue");
+      const unlinked = context.stubPlan(body(), "unlinked issue", {
+        labels: ["plan", "plan:drafting"],
+      });
       const plan = context.landedPlan(`landed plan with ${name}`);
       const child = context.createChild("child", plan.number).number;
       closeChild(context, child, childReason);
@@ -1099,7 +1109,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
         expectSuccess(result, name);
         expect(result.stdout.split("\n").includes(advice), name).toBe(advised);
       }
-      const plain = context.createPlan("plan without children", body("done"));
+      const plain = context.stubPlan(body("done"), "plan without children", {
+        labels: ["plan", "plan:drafting"],
+      });
       const edited = context.edit(plain);
       expectSuccess(edited, "a plan without children");
       expect(edited.stdout).not.toContain("a parent's Acceptance");
@@ -1259,8 +1271,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
       context.updateIssue(parent, (entry) => {
         entry.assignees = [];
       });
-      const other = context.createPlan("later child");
-      closeChild(context, other, "COMPLETED");
+      const other = context.stubPlan(body(), "later child", {
+        state: "CLOSED",
+        stateReason: "COMPLETED",
+        labels: ["plan"],
+      });
       // A closed child is added during the close: only the parent rules count it.
       context.updateState((state) => {
         state.afterCloseOnce = { subIssues: [child, other] };
@@ -1566,8 +1581,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
         `advice: plan is closed as completed but no child finished; ${recovery}`,
       ]);
       // A row that names a finished child that is not linked, beside a linked finished child.
-      const unlinked = context.createPlan("unlinked child");
-      closeChild(context, unlinked, "COMPLETED");
+      const unlinked = context.stubPlan(body(), "unlinked child", {
+        state: "CLOSED",
+        stateReason: "COMPLETED",
+        labels: ["plan"],
+      });
       setSteps(context, parent, parentRows([retired, finished, unlinked]));
       closePlan(context, parent);
       expect(closedAdvice(context, parent)).toStrictEqual([
@@ -1579,7 +1597,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
       closePlan(context, ownWork);
       expect(closedAdvice(context, ownWork)).toStrictEqual([]);
       // A closed plan without children and without steps has nothing open.
-      const empty = context.createPlan("closed plan without steps");
+      const empty = context.stubPlan(body(), "closed plan without steps", {
+        labels: ["plan", "plan:drafting"],
+      });
       setSteps(context, empty, []);
       closePlan(context, empty);
       expect(closedAdvice(context, empty)).toStrictEqual([]);
@@ -1614,12 +1634,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
     "a write moves a v4 plan to v5 only before work starts, and a started v4 plan stays v4",
     () => {
       const context = planCliContext();
-      const unstarted = context.createPlan("unstarted v4", body("planned", 4));
+      const unstarted = context.stubPlan(body("planned", 4), "unstarted v4", {
+        labels: ["plan", "plan:drafting"],
+      });
       expectSuccess(context.run("status", String(unstarted), "ongoing"), "start a v4 plan");
       expect(context.issue(unstarted).body).toMatch(/^<!-- plan-contract: v5 -->\n/);
-      const started = context.createPlan("started v4", body("planned", 4));
-      context.updateIssue(started, (entry) => {
-        entry.labels = ["plan", "plan:ongoing"];
+      const started = context.stubPlan(body("planned", 4), "started v4", {
+        labels: ["plan", "plan:ongoing"],
       });
       expectSuccess(
         context.edit(started, (text) => text.replace("Not run.", "Smoke passed.")),
