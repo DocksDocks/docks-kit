@@ -3,15 +3,15 @@ import { BunServices } from "@effect/platform-bun";
 import { Deferred, Effect, Layer } from "effect";
 import * as childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
+import { windowsBunPath } from "../../src/update/bunSnapshot";
+import { updateCheckout as checkoutUpdate } from "../../src/update/checkout";
+import { updatePackage as packageUpdate } from "../../src/update/package";
 import {
   packageManagerForHome,
   packageUpdateResult,
   resolveGlobalPackageHome,
   samePackageHome,
-  updateCheckout as checkoutUpdate,
-  updatePackage as packageUpdate,
-  windowsBunPath,
-} from "../../src/commands/update";
+} from "../../src/update/packageManager";
 import { VERSION_PROBE_LIMIT_MS } from "../../src/engine-native/deps";
 import {
   HostArgumentRefused,
