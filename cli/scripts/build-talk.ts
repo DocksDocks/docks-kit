@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  duplicatePackageProblems,
   packageOfInput,
   readPackageLicense,
   type ContributingPackage,
@@ -425,9 +426,18 @@ function portedLicenses(): ReadonlyArray<LicenseSection> {
 /** The banner comment: each section's complete text, in the given order. */
 export function licenseBanner(sections: ReadonlyArray<LicenseSection>): string {
   const parts = ["/*", `Licenses of the code in ${TALK_FILE}:`, ""];
+  const seen = new Set<string>();
   for (const { source, text } of sections) {
-    if (text.includes(COMMENT_END)) throw new LicenseTextError(source);
-    parts.push(`== ${source} ==`, "", text.endsWith("\n") ? text.slice(0, -1) : text, "");
+    if (seen.has(source)) throw new BundleError(`duplicate license section for ${source}`);
+    seen.add(source);
+    const normalized = text.replaceAll("\r\n", "\n");
+    if (normalized.includes(COMMENT_END)) throw new LicenseTextError(source);
+    parts.push(
+      `== ${source} ==`,
+      "",
+      normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized,
+      "",
+    );
   }
   parts.push(COMMENT_END);
   return `${parts.join("\n")}\n`;
@@ -465,6 +475,8 @@ export async function buildTalk({
   if (problems.length > 0) throw new HostImportError(problems);
 
   const packages = contributingPackages(outputs[0]?.inputs ?? {}, process.cwd());
+  const duplicates = duplicatePackageProblems(packages);
+  if (duplicates.length > 0) throw new BundleError(duplicates.join("; "));
   const banner = licenseBanner([
     ...portedLicenses(),
     ...packages.map((found) => ({

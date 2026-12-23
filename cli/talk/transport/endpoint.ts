@@ -121,7 +121,13 @@ const listen = (
     server.once("listening", onListening);
     server.listen(options);
     return Effect.sync(() => {
-      if (server.listening) server.close();
+      server.off("error", onError);
+      server.off("listening", onListening);
+      server.on("error", () => undefined);
+      server.once("listening", () => {
+        server.close(() => undefined);
+      });
+      server.close(() => undefined);
     });
   });
 

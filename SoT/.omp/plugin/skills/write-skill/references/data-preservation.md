@@ -2,7 +2,7 @@
 
 Read this when authoring or editing a skill that **moves, splits, migrates, or rewrites existing content** (root → nodes, `CLAUDE.md` → `AGENTS.md`, `SKILL.md` → `references/`, code refactors). These skills can drop content with no error. The discipline below is the kit standard.
 
-This file is **author-facing** — you read it while writing a skill, inside the docks-kit repository. The runtime check (the bash in Template C) is **copied into each skill's own body or `references/`**, never linked from here at runtime. A shared reference file is another case: inside the kit plugin tree it has one owner, and another skill links it with a relative path, because the plugin ships every skill together.
+This file is **author-facing**. You read it while writing a skill, inside the docks-kit repository. The runtime check in Template C is **copied into each skill's own body or `references/`**, never linked from here at runtime. A shared reference file is another case: inside the kit plugin tree it has one owner, and another skill links it with `skill://<skill>/<path>` such as `skill://write-skill/references/durable-anchors.md`, because omp opens files in another skill through `skill://`.
 
 ## Why a byte-percentage floor is the WRONG primary check
 

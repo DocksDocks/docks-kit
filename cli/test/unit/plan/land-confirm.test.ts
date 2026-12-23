@@ -14,7 +14,7 @@ import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import { VERSION_PROBE_LIMIT_MS } from "../../../src/toolchain/deps";
-import { requireGit, runGit } from "../../../src/plan/gateGit";
+import { requireGit, runGit } from "../../../src/plan/git";
 import { LANDING_READ_DEADLINE_MS, PlanProcess } from "../../../src/plan/services";
 
 import {
@@ -180,7 +180,7 @@ it("plan Git version reads have a deadline outside publication windows", async (
       Effect.gen(function* () {
         const processes = yield* PlanProcess;
         const version = requireGit(31, "land-confirm", "land-confirm: refused: ");
-        const head = runGit(["rev-parse", "HEAD"]);
+        const head = runGit(["rev-parse", "HEAD"], { prefix: "" });
         const error = yield* Effect.flip(version);
         yield* head;
         yield* processes.setDeadline(shortDeadline);
