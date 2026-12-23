@@ -1,5 +1,5 @@
-import { createHash, randomBytes } from "node:crypto";
-import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { createHash } from "node:crypto";
+import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -10,7 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -128,112 +128,43 @@ function producerIds(): string[] {
   return jobs.items.map(({ key }) => String(key)).filter((key) => key !== "gate");
 }
 
-const DECISION_BATCH_HARNESS = [
-  'const fs = require("node:fs");',
-  'const { availableParallelism } = require("node:os");',
-  'const { Worker } = require("node:worker_threads");',
-  'const { command, cases, marker } = JSON.parse(fs.readFileSync(0, "utf8"));',
-  "const baseEnv = { ...process.env };",
-  'const toStatus = (code) => (process.platform === "win32" ? code >>> 0 : code & 0xff);',
-  "const envFor = (overrides) => {",
-  "  const env = { ...baseEnv };",
-  "  for (const [key, value] of overrides) {",
-  "    if (value === null) delete env[key];",
-  "    else env[key] = value;",
-  "  }",
-  "  return env;",
-  "};",
-  "const runCase = (overrides) =>",
-  "  new Promise((resolve) => {",
-  "    const worker = new Worker(command, {",
-  "      eval: true,",
-  "      env: envFor(overrides),",
-  "      execArgv: [],",
-  "      stdout: true,",
-  "      stderr: true,",
-  "    });",
-  "    worker.stdout.resume();",
-  "    worker.stderr.resume();",
-  '    worker.on("error", () => {});',
-  '    worker.on("exit", (code) => resolve(toStatus(code)));',
-  "  });",
-  "(async () => {",
-  "  const statuses = new Array(cases.length);",
-  "  const concurrency = Math.max(1, Math.min(8, availableParallelism(), cases.length));",
-  "  let next = 0;",
-  "  await Promise.all(",
-  "    Array.from({ length: concurrency }, async () => {",
-  "      while (next < cases.length) {",
-  "        const index = next++;",
-  "        statuses[index] = await runCase(cases[index]);",
-  "      }",
-  "    }),",
-  "  );",
-  "  process.stdout.write(`\\n${marker}${JSON.stringify(statuses)}\\n`);",
-  "})().catch((error) => {",
-  "  process.stderr.write(",
-  "    `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\\n`,",
-  "  );",
-  "  process.exit(1);",
-  "});",
-].join("\n");
-
-function runDecisions(
+async function runDecisions(
   command: unknown,
   cases: ReadonlyArray<NodeJS.ProcessEnv>,
-): ReadonlyArray<number> {
+): Promise<ReadonlyArray<number | null>> {
   if (typeof command !== "string") throw new Error("Missing workflow decision");
   if (cases.length === 0) return [];
-  const marker = `DECISION_BATCH_${randomBytes(16).toString("hex")}:`;
-  const serializedCases = cases.map((env) =>
-    Object.entries(env).map(([key, value]): readonly [string, string | null] => [
-      key,
-      value === undefined ? null : value,
-    ]),
+  const statuses = Array.from<number | null>({ length: cases.length });
+  let next = 0;
+  const concurrency = Math.max(1, Math.min(8, availableParallelism(), cases.length));
+  const runOne = (overrides: NodeJS.ProcessEnv): Promise<number | null> =>
+    new Promise((resolve, reject) => {
+      const env: NodeJS.ProcessEnv = { ...process.env };
+      for (const [key, value] of Object.entries(overrides)) {
+        if (value === undefined) delete env[key];
+        else env[key] = value;
+      }
+      const child = spawn(process.execPath, ["-e", command], {
+        env,
+        stdio: "ignore",
+        timeout: SPAWN_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+      });
+      child.on("error", reject);
+      child.on("close", (code, signal) => {
+        if (signal !== null) reject(new Error(`Workflow decision ended by signal ${signal}`));
+        else resolve(code);
+      });
+    });
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (next < cases.length) {
+        const index = next++;
+        statuses[index] = await runOne(cases[index]);
+      }
+    }),
   );
-  const run = spawnSync(process.execPath, ["-e", DECISION_BATCH_HARNESS], {
-    input: JSON.stringify({ command, cases: serializedCases, marker }),
-    encoding: "utf8",
-    timeout: SPAWN_TIMEOUT_MS,
-  });
-  if (run.error !== undefined) throw run.error;
-  if (run.signal !== null) {
-    throw new Error(
-      `Batched workflow decision terminated by signal ${run.signal}: ${run.stdout}${run.stderr}`,
-    );
-  }
-  if (run.status !== 0) {
-    throw new Error(
-      `Batched workflow decision exited ${String(run.status)}: ${run.stdout}${run.stderr}`,
-    );
-  }
-  const line = run.stdout
-    .split(/\r?\n/)
-    .filter((entry) => entry.startsWith(marker))
-    .at(-1);
-  if (line === undefined) {
-    throw new Error(`Missing batched workflow decision marker: ${run.stdout}${run.stderr}`);
-  }
-  const statuses: unknown = JSON.parse(line.slice(marker.length));
-  if (
-    !Array.isArray(statuses) ||
-    statuses.length !== cases.length ||
-    !statuses.every((status): status is number => typeof status === "number")
-  ) {
-    throw new Error(`Invalid batched workflow decision output: ${line.slice(marker.length)}`);
-  }
   return statuses;
-}
-
-function runDecision(command: unknown, env: NodeJS.ProcessEnv): number | null {
-  if (typeof command !== "string") throw new Error("Missing workflow decision");
-  const run = spawnSync(process.execPath, ["-e", command], { env: { ...process.env, ...env } });
-  if (run.error) throw run.error;
-  return run.status;
-}
-
-function decide(needs: Readonly<Record<string, { readonly result?: string }>>, attempt: string) {
-  return runDecision(gateCommand, { RESULTS: JSON.stringify(needs), GITHUB_RUN_ATTEMPT: attempt });
 }
 
 function decideBatch(
@@ -241,7 +172,7 @@ function decideBatch(
     readonly needs: Readonly<Record<string, { readonly result?: string }>>;
     readonly attempt: string;
   }>,
-): ReadonlyArray<number> {
+): Promise<ReadonlyArray<number | null>> {
   return runDecisions(
     gateCommand,
     cases.map(({ needs, attempt }) => ({
@@ -426,12 +357,10 @@ describe("on-demand CI", () => {
 
   it(
     "passes any attempt only when every required job passed",
-    () => {
+    async () => {
       expectRequiredStep(ci.getIn(fullCiStep, true));
       expect(ci.getIn([...fullCiStep, "shell"])).toBe("node {0}");
       expect(ci.getIn([...fullCiStep, "env", "RESULTS"])).toBe("${{ toJSON(needs) }}");
-      expect(decide(complete, "1")).toBe(0);
-      expect(decide({ ...complete, portable: { result: "failure" } }, "2")).toBe(1);
       const cases: Array<{
         readonly needs: Readonly<Record<string, { readonly result?: string }>>;
         readonly attempt: string;
@@ -469,7 +398,7 @@ describe("on-demand CI", () => {
           label: "extra failure, attempt 2",
         },
       ];
-      const statuses = decideBatch(cases);
+      const statuses = await decideBatch(cases);
       for (const [index, entry] of cases.entries()) {
         expect(statuses[index], entry.label).toBe(entry.expected);
       }
@@ -477,91 +406,53 @@ describe("on-demand CI", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it("rejects empty and option-like probe filters before installing dependencies", () => {
-    const validation = ["jobs", "probe", "steps", 0];
-    expect(probe.getIn([...validation, "shell"])).toBe("node {0}");
-    const command = probe.getIn([...validation, "run"]);
-    expect(runDecision(command, { PROBE_TESTS: "--help" })).toBe(2);
-    expect(runDecision(command, { PROBE_TESTS: "cli/test/unit/bundle.test.ts" })).toBe(0);
-    const cases: ReadonlyArray<{ readonly filter: string; readonly expected: number }> = [
-      ...["", "  ", "--help", " --help", "-t"].map((filter) => ({ filter, expected: 2 })),
-      { filter: "cli/test/unit/bundle.test.ts", expected: 0 },
-    ];
-    const statuses = runDecisions(
-      command,
-      cases.map(({ filter }) => ({ PROBE_TESTS: filter })),
-    );
-    for (const [index, entry] of cases.entries()) {
-      expect(statuses[index], JSON.stringify(entry.filter)).toBe(entry.expected);
-    }
-  });
+  it(
+    "rejects empty and option-like probe filters before installing dependencies",
+    async () => {
+      const validation = ["jobs", "probe", "steps", 0];
+      expect(probe.getIn([...validation, "shell"])).toBe("node {0}");
+      const command = probe.getIn([...validation, "run"]);
+      const cases: ReadonlyArray<{ readonly filter: string; readonly expected: number }> = [
+        ...["", "  ", "--help", " --help", "-t"].map((filter) => ({ filter, expected: 2 })),
+        { filter: "cli/test/unit/bundle.test.ts", expected: 0 },
+      ];
+      const statuses = await runDecisions(
+        command,
+        cases.map(({ filter }) => ({ PROBE_TESTS: filter })),
+      );
+      for (const [index, entry] of cases.entries()) {
+        expect(statuses[index], JSON.stringify(entry.filter)).toBe(entry.expected);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 
   it(
-    "isolates global state and matches Node exit semantics in batched workflow decisions",
-    () => {
-      expect(runDecisions("process.exit(1)", [])).toEqual([]);
-      const expectedOverflow = runDecision("process.exit(256)", {});
-      expect(expectedOverflow).toBe(process.platform === "win32" ? 256 : 0);
-      const exitScript = [
-        'if (process.env.CASE === "no-arg") { process.exitCode = 2; process.exit(); }',
-        'if (process.env.CASE === "undef") { process.exitCode = 2; process.exit(undefined); }',
-        'if (process.env.CASE === "null") { process.exitCode = 2; process.exit(null); }',
-        'if (process.env.CASE === "console") { process.exitCode = 2; process.exit(console.error("empty")); }',
-        'if (process.env.CASE === "caught-exit") { try { process.exit(0); } catch { process.exit(1); } }',
-        'if (process.env.CASE === "invalid-caught") { try { process.exit(false); } catch (e) { process.exit(e.code === "ERR_INVALID_ARG_TYPE" ? 7 : 9); } }',
-        'if (process.env.CASE === "invalid-uncaught") { process.exit(false); }',
-        'if (process.env.CASE === "overflow") { process.exit(256); }',
-        'if (process.env.CASE === "global-process") { global.process.exit(0); }',
-        'if (process.env.CASE === "set-immediate") { setImmediate(() => process.exit(0)); }',
-        'if (process.env.CASE === "hrtime-bigint") { process.hrtime.bigint(); process.exit(0); }',
-        'if (process.env.CASE === "require-process") { require("node:process").exit(2); }',
-      ].join("\n");
+    "preserves order and deletes undefined environment variables in concurrent workflow decisions",
+    async () => {
+      expect(await runDecisions("process.exit(0)", [])).toEqual([]);
       expect(
-        runDecisions(
-          exitScript,
-          [
-            "no-arg",
-            "undef",
-            "null",
-            "console",
-            "caught-exit",
-            "invalid-caught",
-            "invalid-uncaught",
-            "overflow",
-            "global-process",
-            "set-immediate",
-            "hrtime-bigint",
-            "require-process",
-          ].map((name) => ({ CASE: name })),
+        await runDecisions(
+          'if (process.env.DELAY_MS === "120") setTimeout(() => process.exit(0), 120); else process.exit(1);',
+          [{ DELAY_MS: "120" }, { DELAY_MS: "0" }],
         ),
-      ).toEqual([2, 0, 0, 0, 0, 7, 1, expectedOverflow, 0, 0, 0, 2]);
-      expect(
-        runDecisions(
-          [
-            'const fs = require("node:fs");',
-            "if (globalThis.__leaked || process.__leaked || console.__leaked || fs.__leaked) process.exit(1);",
-            "globalThis.__leaked = 1;",
-            "process.__leaked = 1;",
-            "console.__leaked = 1;",
-            "fs.__leaked = 1;",
-          ].join("\n"),
-          [{}, {}],
-        ),
-      ).toEqual([0, 0]);
-      const envKey = "CI_POLICY_BATCH_INHERITED_KEY";
-      const previousEnvValue = process.env[envKey];
-      process.env[envKey] = "present";
+      ).toEqual([0, 1]);
+      const previousEnvValue = process.env.__CI_POLICY_UNSET_TEST;
+      process.env.__CI_POLICY_UNSET_TEST = "present";
       try {
         expect(
-          runDecisions(
-            `process.exit(Object.hasOwn(process.env, ${JSON.stringify(envKey)}) ? 0 : 3);`,
-            [{}, { [envKey]: undefined }],
+          await runDecisions(
+            'process.exit(Object.hasOwn(process.env, "__CI_POLICY_UNSET_TEST") ? 0 : 1);',
+            [{}, { __CI_POLICY_UNSET_TEST: undefined }],
           ),
-        ).toEqual([0, 3]);
+        ).toEqual([0, 1]);
       } finally {
-        if (previousEnvValue === undefined) delete process.env[envKey];
-        else process.env[envKey] = previousEnvValue;
+        if (previousEnvValue === undefined) delete process.env.__CI_POLICY_UNSET_TEST;
+        else process.env.__CI_POLICY_UNSET_TEST = previousEnvValue;
       }
+      await expect(runDecisions('process.kill(process.pid, "SIGKILL");', [{}])).rejects.toThrow(
+        /SIGKILL/,
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -725,95 +616,98 @@ function expectCheckout(steps: ReadonlyArray<unknown>, fullHistory: boolean): vo
   );
 }
 
-it("Full CI requires each Linux and Windows shard on the first attempt and on retries", () => {
-  const legacy = successes([...OTHER_PRODUCERS, "portable-linux-unit", "portable-windows-unit"]);
-  expect(decide(legacy, "1"), "only aggregate results, attempt 1").toBe(1);
-  const cases: Array<{
-    readonly needs: Readonly<Record<string, { readonly result?: string }>>;
-    readonly attempt: string;
-    readonly label: string;
-  }> = [
-    ...["1", "2"].flatMap((attempt) => [
-      { needs: legacy, attempt, label: `only aggregate results, attempt ${attempt}` },
-      ...SHARD_IDS.map((id) => {
-        const { [id]: _omitted, ...incomplete } = complete;
-        return {
-          needs: { ...legacy, ...incomplete },
-          attempt,
-          label: `without ${id}, attempt ${attempt}`,
-        };
-      }),
-    ]),
-    ...SHARD_IDS.flatMap((id) =>
-      ["failure", "skipped", "cancelled"].map((result) => ({
-        needs: { ...complete, [id]: { result } },
-        attempt: "1",
-        label: `${id} ${result}, attempt 1`,
-      })),
-    ),
-  ];
-  const statuses = decideBatch(cases);
-  for (const [index, entry] of cases.entries()) {
-    expect(statuses[index], entry.label).toBe(1);
-  }
-
-  const producers = workflowJobs("parity.yml", ci);
-  const units = producers.flatMap(({ job, steps }) =>
-    steps.filter((step) => /\btest:unit\b/.test(stepField(step, ["run"]))).map(() => job),
-  );
-  expect(units.sort()).toEqual([...SHARD_IDS, ...DEDICATED_PROJECT_IDS].sort());
-  expect(ci.get("defaults")).toBeUndefined();
-  for (const { id, fraction, first, os, runner, timeout } of UNIT_SHARDS) {
-    const job = ["jobs", id];
-    expect(ci.getIn([...job, "strategy"]), id).toBeUndefined();
-    expect(ci.getIn([...job, "defaults"]), id).toBeUndefined();
-    expect(ci.getIn([...job, "name"]), id).toBe(`portable (${runner}) unit ${fraction}`);
-    expect(ci.getIn([...job, "runs-on"]), id).toBe(runner);
-    expect(ci.getIn([...job, "timeout-minutes"]), id).toBe(timeout);
-    expect(ci.getIn([...job, "env", "SHARD"]), id).toBe(fraction);
-    const steps = producers.find((producer) => producer.job === id)?.steps ?? [];
-    expect(steps, id).toHaveLength(3);
-    if (!first) {
-      const shared = producers.find((producer) => producer.job === `portable-${os}-unit-1`);
-      expect(steps, id).toBe(shared?.steps);
+it(
+  "Full CI requires each Linux and Windows shard on the first attempt and on retries",
+  async () => {
+    const legacy = successes([...OTHER_PRODUCERS, "portable-linux-unit", "portable-windows-unit"]);
+    const cases: Array<{
+      readonly needs: Readonly<Record<string, { readonly result?: string }>>;
+      readonly attempt: string;
+      readonly label: string;
+    }> = [
+      ...["1", "2"].flatMap((attempt) => [
+        { needs: legacy, attempt, label: `only aggregate results, attempt ${attempt}` },
+        ...SHARD_IDS.map((id) => {
+          const { [id]: _omitted, ...incomplete } = complete;
+          return {
+            needs: { ...legacy, ...incomplete },
+            attempt,
+            label: `without ${id}, attempt ${attempt}`,
+          };
+        }),
+      ]),
+      ...SHARD_IDS.flatMap((id) =>
+        ["failure", "skipped", "cancelled"].map((result) => ({
+          needs: { ...complete, [id]: { result } },
+          attempt: "1",
+          label: `${id} ${result}, attempt 1`,
+        })),
+      ),
+    ];
+    const statuses = await decideBatch(cases);
+    for (const [index, entry] of cases.entries()) {
+      expect(statuses[index], entry.label).toBe(1);
     }
-    expectCheckout(steps, false);
-    const [source, setup, unit] = steps;
-    expect(stepField(source, ["with", "fetch-depth"]), id).toBe("1");
-    expectRequiredStep(setup);
-    expect(stepField(setup, ["uses"]), id).toBe(CI_SETUP_ACTION);
-    expectRequiredStep(unit);
-    expect(stepField(unit, ["shell"]), id).toBe("");
-    expect(stepField(unit, ["working-directory"]), id).toBe("");
-    expect(stepField(unit, ["env"]), id).toBe("");
-    expect(stepField(unit, ["run"]), id).toBe(
-      "bun run test:unit --project unit --shard=${{ env.SHARD }}",
+
+    const producers = workflowJobs("parity.yml", ci);
+    const units = producers.flatMap(({ job, steps }) =>
+      steps.filter((step) => /\btest:unit\b/.test(stepField(step, ["run"]))).map(() => job),
     );
-  }
-  for (const { id, name, runner, timeout, fullHistory, project } of DEDICATED_PROJECT_JOBS) {
-    const job = ["jobs", id];
-    expect(ci.getIn([...job, "strategy"]), id).toBeUndefined();
-    expect(ci.getIn([...job, "defaults"]), id).toBeUndefined();
-    expect(ci.getIn([...job, "name"]), id).toBe(name);
-    expect(ci.getIn([...job, "runs-on"]), id).toBe(runner);
-    expect(ci.getIn([...job, "timeout-minutes"]), id).toBe(timeout);
-    const steps = producers.find((producer) => producer.job === id)?.steps ?? [];
-    expect(steps, id).toHaveLength(3);
-    expectCheckout(steps, fullHistory);
-    const [source, setup, runStep] = steps;
-    if (!fullHistory) expect(stepField(source, ["with", "fetch-depth"]), id).toBe("1");
-    expectRequiredStep(setup);
-    expect(stepField(setup, ["uses"]), id).toBe(CI_SETUP_ACTION);
-    expectRequiredStep(runStep);
-    expect(stepField(runStep, ["shell"]), id).toBe("");
-    expect(stepField(runStep, ["working-directory"]), id).toBe("");
-    expect(stepField(runStep, ["env"]), id).toBe("");
-    expect(stepField(runStep, ["run"]), id).toBe(`bun run test:unit --project ${project}`);
-  }
-  const diagnostic = workflowJobs("probe.yml", probe).find(({ job: id }) => id === "probe");
-  expectCheckout(diagnostic?.steps ?? [], true);
-  expect(probe.getIn(["jobs", "probe", "name"]) ?? "probe").not.toBe("Full CI");
-});
+    expect(units.sort()).toEqual([...SHARD_IDS, ...DEDICATED_PROJECT_IDS].sort());
+    expect(ci.get("defaults")).toBeUndefined();
+    for (const { id, fraction, first, os, runner, timeout } of UNIT_SHARDS) {
+      const job = ["jobs", id];
+      expect(ci.getIn([...job, "strategy"]), id).toBeUndefined();
+      expect(ci.getIn([...job, "defaults"]), id).toBeUndefined();
+      expect(ci.getIn([...job, "name"]), id).toBe(`portable (${runner}) unit ${fraction}`);
+      expect(ci.getIn([...job, "runs-on"]), id).toBe(runner);
+      expect(ci.getIn([...job, "timeout-minutes"]), id).toBe(timeout);
+      expect(ci.getIn([...job, "env", "SHARD"]), id).toBe(fraction);
+      const steps = producers.find((producer) => producer.job === id)?.steps ?? [];
+      expect(steps, id).toHaveLength(3);
+      if (!first) {
+        const shared = producers.find((producer) => producer.job === `portable-${os}-unit-1`);
+        expect(steps, id).toBe(shared?.steps);
+      }
+      expectCheckout(steps, false);
+      const [source, setup, unit] = steps;
+      expect(stepField(source, ["with", "fetch-depth"]), id).toBe("1");
+      expectRequiredStep(setup);
+      expect(stepField(setup, ["uses"]), id).toBe(CI_SETUP_ACTION);
+      expectRequiredStep(unit);
+      expect(stepField(unit, ["shell"]), id).toBe("");
+      expect(stepField(unit, ["working-directory"]), id).toBe("");
+      expect(stepField(unit, ["env"]), id).toBe("");
+      expect(stepField(unit, ["run"]), id).toBe(
+        "bun run test:unit --project unit --shard=${{ env.SHARD }}",
+      );
+    }
+    for (const { id, name, runner, timeout, fullHistory, project } of DEDICATED_PROJECT_JOBS) {
+      const job = ["jobs", id];
+      expect(ci.getIn([...job, "strategy"]), id).toBeUndefined();
+      expect(ci.getIn([...job, "defaults"]), id).toBeUndefined();
+      expect(ci.getIn([...job, "name"]), id).toBe(name);
+      expect(ci.getIn([...job, "runs-on"]), id).toBe(runner);
+      expect(ci.getIn([...job, "timeout-minutes"]), id).toBe(timeout);
+      const steps = producers.find((producer) => producer.job === id)?.steps ?? [];
+      expect(steps, id).toHaveLength(3);
+      expectCheckout(steps, fullHistory);
+      const [source, setup, runStep] = steps;
+      if (!fullHistory) expect(stepField(source, ["with", "fetch-depth"]), id).toBe("1");
+      expectRequiredStep(setup);
+      expect(stepField(setup, ["uses"]), id).toBe(CI_SETUP_ACTION);
+      expectRequiredStep(runStep);
+      expect(stepField(runStep, ["shell"]), id).toBe("");
+      expect(stepField(runStep, ["working-directory"]), id).toBe("");
+      expect(stepField(runStep, ["env"]), id).toBe("");
+      expect(stepField(runStep, ["run"]), id).toBe(`bun run test:unit --project ${project}`);
+    }
+    const diagnostic = workflowJobs("probe.yml", probe).find(({ job: id }) => id === "probe");
+    expectCheckout(diagnostic?.steps ?? [], true);
+    expect(probe.getIn(["jobs", "probe", "name"]) ?? "probe").not.toBe("Full CI");
+  },
+  SPAWN_TIMEOUT_MS,
+);
 
 it("checks generated files on Windows only through prepack in portable-windows-checks", () => {
   const steps = ci.getIn(["jobs", "portable-windows-checks", "steps"], true);
