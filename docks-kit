@@ -152,7 +152,8 @@ if needs_install; then
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  if ! lock_snapshot="$(mktemp)"; then
+  mkdir -p "$REPO_DIR/node_modules"
+  if ! lock_snapshot="$(mktemp "$REPO_DIR/node_modules/.docks-kit-bun.lock.XXXXXX")"; then
     echo "[docks-kit] Could not create a temporary file for the lockfile snapshot." >&2
     exit 1
   fi

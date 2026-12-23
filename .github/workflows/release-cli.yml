@@ -81,12 +81,13 @@ jobs:
       # would resolve a same-named branch ahead of the tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # A dispatch builds the release from the branch, so the lockfile, the
-      # build and proof scripts, the pinned Bun setup and the Bun pin of
-      # SoT/toolchain.json that it reads, and the SDK check
-      # (cli/sdk-check and cli/scripts/sdk-check.ts, which test:ci runs) must
-      # match the tag before the job installs or builds anything. A tag push
-      # checks out the tag, so only the tree can drift there.
+      # A dispatch builds the release from the branch, so the lockfile,
+      # package.json, the build and proof scripts and the source helpers they
+      # import, the pinned Bun setup and the Bun pin of SoT/toolchain.json that
+      # it reads, and the SDK check (cli/sdk-check and cli/scripts/sdk-check.ts,
+      # which test:ci runs) must match the tag before the job installs or builds
+      # anything. A tag push checks out the tag, so only the tree can drift
+      # there.
       - name: Prove the release build inputs are the tag's content
         env:
           RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
@@ -95,8 +96,16 @@ jobs:
           git fetch --no-tags --depth=1 origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
           build_inputs=(
             bun.lock
+            package.json
             cli/scripts/build-bundle.ts
+            cli/scripts/bundleLicenses.ts
+            cli/src/omp/ompRemovals.ts
+            cli/src/omp/ompYaml.ts
+            cli/src/payload.ts
             cli/src/payloadSource.ts
+            cli/src/runtime/errorText.ts
+            cli/src/runtime/jq.ts
+            cli/src/runtime/sharedTypes.d.ts
             cli/scripts/build-talk.ts
             cli/scripts/release-build.sh
             cli/scripts/tarball-proof.sh
@@ -223,6 +232,7 @@ jobs:
           # through a process substitution would turn a transient API failure
           # into a silently empty "nothing is published yet".
           present="$(mktemp)"
+          trap 'rm -f "$present"' EXIT
           if ! gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > "$present"; then
             echo "::error::could not list existing assets for $RELEASE_TAG"
             exit 1
