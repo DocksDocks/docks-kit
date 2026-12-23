@@ -2,11 +2,11 @@ import { join } from "node:path";
 
 import { Effect, Option } from "effect";
 
-import { runBounded } from "../../engine-native/boundedPool";
-import { readTextKeepingBom } from "../../engine-native/fileText";
-import { parseJson } from "../../engine-native/jq";
-import { rawPlatform } from "../../engine-native/os";
-import { isSameOrInside } from "../../engine-native/scratch";
+import { runBounded } from "../../runtime/boundedPool";
+import { readTextKeepingBom } from "../../runtime/fileText";
+import { parseJson } from "../../runtime/jq";
+import { rawPlatform } from "../../runtime/os";
+import { isSameOrInside } from "../../scratch/scratch";
 import { lstatOrUndefined, sortedEntries } from "../fs";
 import {
   defaultBranchRef,

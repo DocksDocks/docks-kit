@@ -2,8 +2,8 @@ import { dirname, join, resolve } from "node:path";
 import { Effect, Predicate, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
-import { errnoCode, errorMessage } from "./engine-native/errorText";
-import { nodeError, pathExists, readTextKeepingBom } from "./engine-native/fileText";
+import { errnoCode, errorMessage } from "./runtime/errorText";
+import { nodeError, pathExists, readTextKeepingBom } from "./runtime/fileText";
 
 export class KitHomeInvalid extends Schema.TaggedError<
   KitHomeInvalid,

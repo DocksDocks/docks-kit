@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
-import { p } from "../../src/engine-native/pathJoin";
+import { p } from "../../src/runtime/pathJoin";
 import { KIT_VERSION } from "../../src/kitVersion";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { childEnv, cleanupTemporaryDirs, makeStubDir } from "../lib/goldenResources";

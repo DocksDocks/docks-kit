@@ -9,14 +9,14 @@ import {
   isLiveTemporaryFile,
   replaceFileTarget,
   sweepStaleTemporariesForFiles,
-} from "./atomicWrite";
-import type { Ctx } from "./engineCtx";
-import { errnoCode, failureText } from "./errorText";
-import { pathExists, pathMissing, readBytesIfExists, readTextIfExists } from "./fileText";
-import { isObject, parseJson } from "./jq";
+} from "../runtime/atomicWrite";
+import type { Ctx } from "../engine/engineCtx";
+import { errnoCode, failureText } from "../runtime/errorText";
+import { pathExists, pathMissing, readBytesIfExists, readTextIfExists } from "../runtime/fileText";
+import { isObject, parseJson } from "../runtime/jq";
 import { OmpTargetRefused } from "./ompFileDeploy";
-import { p } from "./pathJoin";
-import { mutationRegion } from "./signalGuard";
+import { p } from "../runtime/pathJoin";
+import { mutationRegion } from "../runtime/signalGuard";
 
 export const KIT_PLUGIN_NAME = "docks-kit-omp";
 

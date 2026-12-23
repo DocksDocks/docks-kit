@@ -1,15 +1,15 @@
 import { Effect, FileSystem } from "effect";
 
-import { errnoCode } from "../engine-native/errorText";
+import { errnoCode } from "../runtime/errorText";
 import {
   HostProcess,
   refusalAsResult,
   type ProcessResult,
   type ProcessStopFailed,
-} from "../engine-native/exec";
-import { nodeError } from "../engine-native/fileText";
-import { rawPlatform } from "../engine-native/os";
-import { processExited } from "../engine-native/processes";
+} from "../runtime/exec";
+import { nodeError } from "../runtime/fileText";
+import { rawPlatform } from "../runtime/os";
+import { processExited } from "../runtime/processes";
 import {
   commandName,
   CWD_READ_CONCURRENCY,

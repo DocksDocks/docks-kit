@@ -1,7 +1,7 @@
 import { Clock, Effect } from "effect";
 
-import { engineHome } from "../engine-native/home";
-import { dispatchCosts, type DispatchCost } from "../engine-native/reviewTelemetry";
+import { engineHome } from "../runtime/home";
+import { dispatchCosts, type DispatchCost } from "../telemetry/reviewTelemetry";
 import { parseIssueNumber, parseOptions, type FlagRules } from "./args";
 import { DAY_MS, parseCalendarDate } from "./core";
 import {

@@ -1,9 +1,9 @@
 import { Context, type Deferred, Effect, Schema } from "effect";
 
 import { kitHome } from "../kitHome";
-import type { ProcessStopFailed } from "./exec";
-import { engineHome } from "./home";
-import type { LoggerWriteFailed } from "./logger";
+import type { ProcessStopFailed } from "../runtime/exec";
+import { engineHome } from "../runtime/home";
+import type { LoggerWriteFailed } from "../runtime/logger";
 import type { EngineServices } from "./services";
 
 export type BunRuntimeState =

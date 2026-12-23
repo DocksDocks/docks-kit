@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hasExited } from "../../../SoT/.omp/plugin/extensions/hygiene-core.ts";
-import { processExited } from "../../src/engine-native/processes";
+import { processExited } from "../../src/runtime/processes";
 
 const ESRCH = (): never => {
   throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });

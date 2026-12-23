@@ -10,7 +10,7 @@ import { Effect, Result } from "effect";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-import { mergeOmpConfig } from "../../src/engine-native/ompYaml";
+import { mergeOmpConfig } from "../../src/omp/ompYaml";
 import { kitHome } from "../../src/kitHome";
 
 type Approval = "allow" | "prompt" | "deny";

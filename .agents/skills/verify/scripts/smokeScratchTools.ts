@@ -6,7 +6,7 @@
  */
 import { mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
-import { errorMessage } from "../../../../cli/src/engine-native/errorText.ts";
+import { errorMessage } from "../../../../cli/src/runtime/errorText.ts";
 import { LAUNCHER_NAME, shellQuote } from "./smokeLauncher.ts";
 import { isObject, type JsonObject, objects, toolResultText } from "./smokeTalkTurns.ts";
 

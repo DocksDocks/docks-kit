@@ -99,7 +99,7 @@ import {
 } from './omp.mjs';
 import { baseBlobSync } from '../../../../cli/src/plan/checkout.ts';
 import { parentRowChildren, parsePlan } from '../../../../cli/src/plan/records.ts';
-import { belowFloor, isNewer } from '../../../../cli/src/engine-native/toolchain.ts';
+import { belowFloor, isNewer } from '../../../../cli/src/toolchain/toolchain.ts';
 
 const SCRIPT_PATH = fs.realpathSync(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.dirname(path.dirname(SCRIPT_PATH));

@@ -1,6 +1,6 @@
 import { type Document, isMap, isScalar, parseDocument, type YAMLError } from "yaml";
 
-import { errorMessage } from "../engine-native/errorText";
+import { errorMessage } from "../runtime/errorText";
 
 export type FrontmatterMapping = { readonly [key: string]: unknown };
 

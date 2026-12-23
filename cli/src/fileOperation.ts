@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 
-import { errnoCode, errorMessage } from "./engine-native/errorText";
+import { errnoCode, errorMessage } from "./runtime/errorText";
 
 export class FileError extends Schema.TaggedError<FileError, { readonly brand: unique symbol }>()(
   "FileError",

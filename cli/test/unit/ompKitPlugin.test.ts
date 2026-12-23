@@ -19,12 +19,12 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, FileSystem, Layer, Predicate } from "effect";
 import { systemError } from "effect/PlatformError";
 
-import type { Ctx } from "../../src/engine-native";
-import { DEPENDENCIES } from "../../src/engine-native/deps";
-import { p } from "../../src/engine-native/pathJoin";
-import { makeLogger } from "../../src/engine-native/logger";
-import { KIT_PLUGIN_NAME, kitPluginDir, syncKitPlugin } from "../../src/engine-native/ompKitPlugin";
-import { makePlatform, type EngineServices } from "../../src/engine-native/services";
+import type { Ctx } from "../../src/engine/index";
+import { DEPENDENCIES } from "../../src/toolchain/deps";
+import { p } from "../../src/runtime/pathJoin";
+import { makeLogger } from "../../src/runtime/logger";
+import { KIT_PLUGIN_NAME, kitPluginDir, syncKitPlugin } from "../../src/omp/ompKitPlugin";
+import { makePlatform, type EngineServices } from "../../src/engine/services";
 import { KIT_VERSION } from "../../src/kitVersion";
 import { kitHome } from "../../src/kitHome";
 

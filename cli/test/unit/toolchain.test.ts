@@ -15,17 +15,13 @@ import { Effect, Fiber, Layer } from "effect";
 import { Command } from "effect/cli";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { toolchainCommand } from "../../src/commands/toolchain";
-import type { Ctx } from "../../src/engine-native";
-import type { ProbeResult, ToolId } from "../../src/engine-native/deps";
-import { EngineContext } from "../../src/engine-native/engineCtx";
-import { HostProcess } from "../../src/engine-native/exec";
-import {
-  MANAGED_TOOLS,
-  modeToolchain,
-  type ToolchainOperation,
-} from "../../src/engine-native/modes";
-import { makeEngineServices, type DependencyManager } from "../../src/engine-native/services";
-import { report } from "../../src/engine-native/toolchain";
+import type { Ctx } from "../../src/engine/index";
+import type { ProbeResult, ToolId } from "../../src/toolchain/deps";
+import { EngineContext } from "../../src/engine/engineCtx";
+import { HostProcess } from "../../src/runtime/exec";
+import { MANAGED_TOOLS, modeToolchain, type ToolchainOperation } from "../../src/engine/modes";
+import { makeEngineServices, type DependencyManager } from "../../src/engine/services";
+import { report } from "../../src/toolchain/toolchain";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { runPublicCli } from "../lib/goldenExecution";
 import { cleanupTemporaryDirs, makeStubDir, temporaryDir } from "../lib/goldenResources";
@@ -230,7 +226,7 @@ describe("engine toolchain version report", () => {
     vi.doMock("../../src/payload", () => ({ payloadText: () => manifest }));
     try {
       const { report: reportWithPins } = await vi.importActual<{ report: typeof report }>(
-        "../../src/engine-native/toolchain",
+        "../../src/toolchain/toolchain",
       );
       for (const [tool, installed, status] of [
         ["bun", "1.5.0-rc.1", "below-floor"],

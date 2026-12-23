@@ -3,11 +3,16 @@ import { Effect, FileSystem, Option, Schema, type Result } from "effect";
 
 import { payloadDisplayPath, payloadText } from "../payload";
 import { CONFIG_IS_STABLE, CONFIG_PATH, type PayloadPath } from "../payloadSource";
-import { replaceFile, replaceFileKeepingOwner } from "./atomicWrite";
-import type { Ctx } from "./engineCtx";
-import { decodeUtf8KeepingBom, pathExists, readBytesIfExists, sameBytes } from "./fileText";
+import { replaceFile, replaceFileKeepingOwner } from "../runtime/atomicWrite";
+import type { Ctx } from "../engine/engineCtx";
+import {
+  decodeUtf8KeepingBom,
+  pathExists,
+  readBytesIfExists,
+  sameBytes,
+} from "../runtime/fileText";
 import { prepareConfig, type OmpYamlInvalid } from "./ompYaml";
-import { mutationRegion } from "./signalGuard";
+import { mutationRegion } from "../runtime/signalGuard";
 
 export type OmpTextPayloadPath = Extract<PayloadPath, `SoT/.omp/${string}`>;
 

@@ -11,7 +11,7 @@ const noSync = Flag.Boolean("no-sync").pipe(
 export const updateCommand = Command.make("update", { noSync }, (config) =>
   Effect.gen(function* () {
     const [{ isKitCheckout, kitHome }, { HostProcess }] = yield* Effect.promise(() =>
-      Promise.all([import("../kitHome"), import("../engine-native/exec")]),
+      Promise.all([import("../kitHome"), import("../runtime/exec")]),
     );
     const run = Effect.gen(function* () {
       const home = yield* kitHome().pipe(

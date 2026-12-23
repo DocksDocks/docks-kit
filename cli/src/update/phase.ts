@@ -1,8 +1,8 @@
 import { Console, Effect } from "effect";
 import { isAbsolute } from "node:path";
 
-import type { ProcessOptions } from "../engine-native/exec";
-import type { HostOs } from "../engine-native/os";
+import type { ProcessOptions } from "../runtime/exec";
+import type { HostOs } from "../runtime/os";
 import { loadExecModule, loadOsModule, loadPostUpdateModules } from "./loaders";
 
 type UpdateRetry = "docks-kit update" | "docks-kit update --no-sync";
@@ -57,12 +57,12 @@ export const movedSyncAdvice = (home: string) =>
   `Set DOCKS_KIT_HOME to ${home}. Put this package's docks-kit launcher first on PATH. Run: docks-kit sync`;
 
 export const activeTargetHasFullSync = Effect.gen(function* () {
-  const [{ engineHome }, { hasOmpFullSync }, { ompPaths }] =
-    yield* Effect.promise(loadPostUpdateModules);
+  const [[{ engineHome }, { hasOmpFullSync }, { ompPaths }], { rawPlatform }] =
+    yield* Effect.promise(() => Promise.all([loadPostUpdateModules(), loadOsModule()]));
   return yield* ompPaths({
     home: engineHome(),
     env: process.env,
-    platform: process.platform,
+    platform: rawPlatform(),
   }).pipe(Effect.flatMap(hasOmpFullSync));
 });
 

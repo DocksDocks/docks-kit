@@ -2,9 +2,9 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { Effect, Schema } from "effect";
 
-import { compareCodepoints } from "./jq";
-import { lockFailure, scopedKitLock } from "./kitLock";
-import { folderSyncLockPath, syncLockPath } from "./cachePaths";
+import { compareCodepoints } from "../runtime/jq";
+import { lockFailure, scopedKitLock } from "../runtime/kitLock";
+import { folderSyncLockPath, syncLockPath } from "../runtime/cachePaths";
 
 const SYNC_LOCK_WAIT_MS = 120_000;
 const SYNC_LOCK_WAIT_ERROR = "DOCKS_KIT_SYNC_LOCK_WAIT_MS must be a non-negative safe integer";

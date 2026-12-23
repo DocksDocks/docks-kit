@@ -1,9 +1,9 @@
 import { Cause, Effect, Exit, type FileSystem, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
-import { errnoCode, errorMessage } from "../engine-native/errorText";
-import type { ProcessStopFailed } from "../engine-native/exec";
-import { nodeError } from "../engine-native/fileText";
+import { errnoCode, errorMessage } from "../runtime/errorText";
+import type { ProcessStopFailed } from "../runtime/exec";
+import { nodeError } from "../runtime/fileText";
 
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;

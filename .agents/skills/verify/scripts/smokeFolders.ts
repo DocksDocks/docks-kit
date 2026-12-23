@@ -8,7 +8,7 @@ import { lstat as lstatAsync } from "node:fs/promises";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import { Effect } from "effect";
-import { allowedRemovalRoots, removalRootOf } from "../../../../cli/src/engine-native/scratch.ts";
+import { allowedRemovalRoots, removalRootOf } from "../../../../cli/src/scratch/scratch.ts";
 import { socketFileName, sunPathFault } from "../../../../cli/talk/transport/endpoint.ts";
 
 /** The name prefix of a private talk registry folder, as the V6 driver makes it when it runs alone. */

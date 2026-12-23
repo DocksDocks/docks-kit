@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
-import { rawPlatform } from "./os";
+import { rawPlatform } from "../runtime/os";
 
 const SQLITE_BUSY = 5;
 const SQLITE_CANTOPEN = 14;

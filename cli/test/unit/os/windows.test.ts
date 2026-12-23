@@ -1,6 +1,6 @@
 import { Result } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { hostOs, platformName } from "../../../src/engine-native/os";
+import { hostOs, platformName } from "../../../src/runtime/os";
 
 /** Stubbed, never inherited: a Windows runner exports its own ComSpec. */
 const commandInterpreter = "C:\\Windows\\System32\\cmd.exe";

@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { kitDbFile, MIGRATIONS } from "../../src/engine-native/kitDb";
+import { kitDbFile, MIGRATIONS } from "../../src/telemetry/kitDb";
 
 export function createV1Store(home: string): void {
   mkdirSync(dirname(kitDbFile(home)), { recursive: true });

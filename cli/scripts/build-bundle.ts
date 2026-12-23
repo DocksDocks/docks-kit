@@ -9,7 +9,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { Result } from "effect";
 import * as YAML from "yaml";
-import { prepareConfig } from "../src/engine-native/ompYaml";
+import { prepareConfig } from "../src/omp/ompYaml";
 import {
   CONFIG_PATH,
   PLUGIN_SOURCE_PREFIX,

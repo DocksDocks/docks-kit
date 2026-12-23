@@ -17,8 +17,8 @@ import {
 import { delimiter, isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { errnoCode } from "../../src/engine-native/errorText";
-import { hostOs } from "../../src/engine-native/os";
+import { errnoCode } from "../../src/runtime/errorText";
+import { hostOs } from "../../src/runtime/os";
 
 import { BUN_RUNTIME, GOLDEN_ENGINE_SOURCE, cliEntry, testEntry } from "./cliEntry";
 import {

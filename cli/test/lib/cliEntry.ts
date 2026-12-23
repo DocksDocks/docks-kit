@@ -38,7 +38,7 @@ import {
 } from "node:fs";
 import { basename, delimiter, join, resolve } from "node:path";
 
-import { hostOs } from "../../src/engine-native/os";
+import { hostOs } from "../../src/runtime/os";
 import { REPO_DIR, isExitFileRetained, processIsAlive, removeAtExit } from "./goldenResources";
 
 /** Env var naming the entry to spawn; set by the shared build, or by hand. */

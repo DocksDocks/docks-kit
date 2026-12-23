@@ -26,13 +26,13 @@ import {
   telemetryEnabledSince,
   telemetryEnabledSinceAsync,
 } from "../../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
-import { kitDbFile, MIGRATIONS } from "../../../src/engine-native/kitDb";
+import { kitDbFile, MIGRATIONS } from "../../../src/telemetry/kitDb";
 import {
   CODE_LENSES,
   PLAN_LENSES,
   parseDispatchRow,
   REASONS,
-} from "../../../src/engine-native/reviewTelemetry";
+} from "../../../src/telemetry/reviewTelemetry";
 import { BUN_RUNTIME, cliEntry } from "../../lib/cliEntry";
 import {
   EXTENSIONS_DIR,

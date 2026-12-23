@@ -32,7 +32,7 @@ vi.mock("../../src/payload", () => ({
   // The kit plugin files are covered by ompKitPlugin.test.ts.
   payloadPaths: () => [],
 }));
-vi.mock("../../src/engine-native/bun", async () => {
+vi.mock("../../src/toolchain/bun", async () => {
   // The hoisted factory runs before the static imports of this file.
   const { Effect } = await import("effect");
   return { bunBootstrap: () => Effect.succeed({ kind: "ready", executable: "bun" }) };
@@ -40,22 +40,13 @@ vi.mock("../../src/engine-native/bun", async () => {
 
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
-import type { Ctx } from "../../src/engine-native";
-import { EngineContext } from "../../src/engine-native/engineCtx";
-import { HostArgumentRefused, HostProcess, type ProcessResult } from "../../src/engine-native/exec";
-import { piIntercomNotice, syncPlugins } from "../../src/engine-native/ompPlugins";
-import {
-  ompSummary,
-  ompSync,
-  ompWriteFolders,
-  type OmpState,
-} from "../../src/engine-native/ompSync";
-import {
-  makeDependencyManager,
-  makeEngineServices,
-  makePlatform,
-} from "../../src/engine-native/services";
-import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
+import type { Ctx } from "../../src/engine/index";
+import { EngineContext } from "../../src/engine/engineCtx";
+import { HostArgumentRefused, HostProcess, type ProcessResult } from "../../src/runtime/exec";
+import { piIntercomNotice, syncPlugins } from "../../src/omp/ompPlugins";
+import { ompSummary, ompSync, ompWriteFolders, type OmpState } from "../../src/omp/ompSync";
+import { makeDependencyManager, makeEngineServices, makePlatform } from "../../src/engine/services";
+import { OMP_PATH_ENV_KEYS } from "../../src/omp/ompPaths";
 
 /** The fixed part of the pi-intercom notice, after the store and the version. */
 const NOTICE_TAIL =

@@ -1,12 +1,12 @@
 import { Context, Effect, Layer } from "effect";
-import { HostProcess } from "./engine-native/exec";
-import type { Logger } from "./engine-native/logger";
+import { HostProcess } from "./runtime/exec";
+import type { Logger } from "./runtime/logger";
 import {
   makeEngineServices,
   type DependencyManager,
   type EngineServices,
   type Platform,
-} from "./engine-native/services";
+} from "./engine/services";
 
 export class LoggerService extends Context.Service<LoggerService, Logger>()("docks-kit/Logger") {}
 

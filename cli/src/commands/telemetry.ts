@@ -2,7 +2,7 @@ import { Argument, Command } from "effect/cli";
 import { Clock, Console, Effect } from "effect";
 
 import { bail } from "../bail";
-import type { TelemetryState } from "../engine-native/reviewTelemetry";
+import type { TelemetryState } from "../telemetry/reviewTelemetry";
 
 const action = Argument.String("action").pipe(
   Argument.withDescription(
@@ -19,10 +19,10 @@ export const telemetryCommand = Command.make("telemetry", { action }, (config) =
       { parseDispatchRow, recordDispatch, setTelemetry, telemetryState },
     ] = yield* Effect.promise(() =>
       Promise.all([
-        import("../engine-native/errorText"),
-        import("../engine-native/home"),
-        import("../engine-native/kitDb"),
-        import("../engine-native/reviewTelemetry"),
+        import("../runtime/errorText"),
+        import("../runtime/home"),
+        import("../telemetry/kitDb"),
+        import("../telemetry/reviewTelemetry"),
       ]),
     );
 

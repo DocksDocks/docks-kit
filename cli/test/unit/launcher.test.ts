@@ -16,7 +16,7 @@ import { delimiter, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import manifest from "../../../package.json" with { type: "json" };
-import { hostOs } from "../../src/engine-native/os/index";
+import { hostOs } from "../../src/runtime/os/index";
 import { stubFolderProblem } from "../lib/goldenResources";
 import { floorVersion } from "../lib/toolchainManifest";
 

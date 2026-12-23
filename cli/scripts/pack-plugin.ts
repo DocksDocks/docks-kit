@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { isObject, parseJson } from "../src/engine-native/jq";
-import type { JsonObject } from "../src/engine-native/sharedTypes";
+import { isObject, parseJson } from "../src/runtime/jq";
+import type { JsonObject } from "../src/runtime/sharedTypes";
 import { payloadBytes, payloadPaths, payloadText } from "../src/payload";
 import { PLUGIN_SOURCE_PREFIX } from "../src/payloadSource";
 

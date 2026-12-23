@@ -26,10 +26,10 @@ import { systemError } from "effect/PlatformError";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { runTidy } from "../../src/commands/tidy";
-import { errnoCode } from "../../src/engine-native/errorText";
-import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
-import { kitCacheDir, tidyApplyLockPath } from "../../src/engine-native/cachePaths";
-import { scratchRoot } from "../../src/engine-native/scratch";
+import { errnoCode } from "../../src/runtime/errorText";
+import { releaseKitLock, tryAcquireKitLock } from "../../src/runtime/kitLock";
+import { kitCacheDir, tidyApplyLockPath } from "../../src/runtime/cachePaths";
+import { scratchRoot } from "../../src/scratch/scratch";
 import { applyTidy } from "../../src/tidy/apply";
 import { isLocalDockerEndpoint } from "../../src/tidy/docker";
 import { tidyLogPath } from "../../src/tidy/fs";
@@ -48,7 +48,7 @@ import {
   type TidyPlan,
   type TidyProcess,
 } from "../../src/tidy/types";
-import { HostProcess } from "../../src/engine-native/exec";
+import { HostProcess } from "../../src/runtime/exec";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { git as runGit } from "../lib/gitFixture";
 import { ageAdminFiles, createGitSandbox, type GitSandbox } from "../lib/gitSandbox";

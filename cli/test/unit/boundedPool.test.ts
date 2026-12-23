@@ -1,7 +1,7 @@
 import { Cause, Deferred, Effect, Exit, Fiber, Scheduler } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { runBounded, type PoolTask } from "../../src/engine-native/boundedPool";
+import { runBounded, type PoolTask } from "../../src/runtime/boundedPool";
 
 /**
  * A task that records its start, waits for its gate, and then fails with

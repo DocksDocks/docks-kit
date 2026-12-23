@@ -2,7 +2,7 @@ import fs from "node:fs";
 
 import { Context, Effect, Layer, Predicate } from "effect";
 
-import { errnoCode } from "../engine-native/errorText";
+import { errnoCode } from "../runtime/errorText";
 import { FileError } from "../fileOperation";
 
 export interface SkillFolderEntry {

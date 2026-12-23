@@ -12,28 +12,24 @@ import {
   resolveGlobalPackageHome,
   samePackageHome,
 } from "../../src/update/packageManager";
-import { VERSION_PROBE_LIMIT_MS } from "../../src/engine-native/deps";
+import { VERSION_PROBE_LIMIT_MS } from "../../src/toolchain/deps";
 import {
   HostArgumentRefused,
   HostProcess,
   liveHostProcess,
   type ProcessOptions,
   type ProcessResult,
-} from "../../src/engine-native/exec";
-import { hostOs } from "../../src/engine-native/os";
-import * as os from "../../src/engine-native/os";
-import type { Ctx } from "../../src/engine-native";
+} from "../../src/runtime/exec";
+import { hostOs } from "../../src/runtime/os";
+import * as os from "../../src/runtime/os";
+import type { Ctx } from "../../src/engine/index";
 import {
   EngineContext,
   type BunBootstrapFailure,
   type BunRuntimeState,
-} from "../../src/engine-native/engineCtx";
-import { ompSync, ompWriteFolders } from "../../src/engine-native/ompSync";
-import {
-  makeDependencyManager,
-  makeEngineServices,
-  makePlatform,
-} from "../../src/engine-native/services";
+} from "../../src/engine/engineCtx";
+import { ompSync, ompWriteFolders } from "../../src/omp/ompSync";
+import { makeDependencyManager, makeEngineServices, makePlatform } from "../../src/engine/services";
 import {
   chmodSync,
   cpSync,
@@ -51,7 +47,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, win32 } from "node:path";
-import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
+import { OMP_PATH_ENV_KEYS } from "../../src/omp/ompPaths";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
@@ -2618,8 +2614,8 @@ describe("checkout update", () => {
       runGit(checkout, ["push", "-u", "origin", "main"]);
 
       runGit(sandbox, ["clone", remote, pusher]);
-      rmSync(join(pusher, "cli", "src", "engine-native", "ompFullSync.ts"));
-      rmSync(join(pusher, "cli", "src", "engine-native", "ompKitPlugin.ts"));
+      rmSync(join(pusher, "cli", "src", "omp", "ompFullSync.ts"));
+      rmSync(join(pusher, "cli", "src", "omp", "ompKitPlugin.ts"));
       runGit(pusher, ["add", "-A"]);
       runGit(pusher, ["commit", "-m", "remove lazy updater modules"]);
       runGit(pusher, ["push", "origin", "main"]);
@@ -2652,9 +2648,7 @@ describe("checkout update", () => {
 
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
       expect(result.stdout).toContain("omp plugin upgrade docks-kit-omp");
-      expect(existsSync(join(checkout, "cli", "src", "engine-native", "ompFullSync.ts"))).toBe(
-        false,
-      );
+      expect(existsSync(join(checkout, "cli", "src", "omp", "ompFullSync.ts"))).toBe(false);
     },
     SPAWN_TIMEOUT_MS,
   );

@@ -16,8 +16,8 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { payloadTrackingProblems } from "../../scripts/payload-check";
-import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
-import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/cachePaths";
+import { releaseKitLock, tryAcquireKitLock } from "../../src/runtime/kitLock";
+import { folderSyncLockPath, syncLockPath } from "../../src/runtime/cachePaths";
 import { validVersion } from "../../src/kitVersion";
 import { payloadBytes, payloadDisplayPath, payloadText } from "../../src/payload";
 import {

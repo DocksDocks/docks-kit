@@ -21,8 +21,8 @@ import {
   type ProcessOptions,
   type ProcessResult,
   SPAWN_SYNC_MAX_OUTPUT,
-} from "../../src/engine-native/exec";
-import { makeLogger } from "../../src/engine-native/logger";
+} from "../../src/runtime/exec";
+import { makeLogger } from "../../src/runtime/logger";
 import { KIT_VERSION } from "../../src/kitVersion";
 import { runPublicCli } from "../lib/goldenExecution";
 import { makeStubDir } from "../lib/goldenResources";

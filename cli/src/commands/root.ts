@@ -43,12 +43,12 @@ export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (confi
       { homeAndFolderLocks },
     ] = yield* Effect.promise(() =>
       Promise.all([
-        import("../engine-native/errorText"),
-        import("../engine-native/pathJoin"),
-        import("../engine-native/home"),
-        import("../engine-native/ompFastMode"),
-        import("../engine-native/ompPaths"),
-        import("../engine-native/syncLocks"),
+        import("../runtime/errorText"),
+        import("../runtime/pathJoin"),
+        import("../runtime/home"),
+        import("../omp/ompFastMode"),
+        import("../omp/ompPaths"),
+        import("../engine/syncLocks"),
       ]),
     );
     const tierModes = {

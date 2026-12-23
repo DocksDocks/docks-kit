@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 
-import { HostProcess, refusalAsResult, type ProcessOptions } from "./exec";
+import { HostProcess, refusalAsResult, type ProcessOptions } from "../runtime/exec";
 import type { OmpPaths } from "./ompPaths";
 
 export const spawnOmp = Effect.fnUntraced(function* (

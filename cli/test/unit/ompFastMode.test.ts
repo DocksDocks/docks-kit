@@ -25,22 +25,22 @@ import { setTimeout as sleepMs } from "node:timers/promises";
 import { parse } from "yaml";
 
 import { rootCommand } from "../../src/commands/root";
-import { syncLockPath } from "../../src/engine-native/cachePaths";
-import { errorMessage } from "../../src/engine-native/errorText";
-import { releaseKitLock, tryAcquireKitLock, type KitLock } from "../../src/engine-native/kitLock";
+import { syncLockPath } from "../../src/runtime/cachePaths";
+import { errorMessage } from "../../src/runtime/errorText";
+import { releaseKitLock, tryAcquireKitLock, type KitLock } from "../../src/runtime/kitLock";
 import {
   FAST_ON_TIER,
   requireDeployedConfig,
   toggleDeployedOpenAiTier,
   toggleOpenAiTier,
   type OpenAiOnTier,
-} from "../../src/engine-native/ompFastMode";
-import { mergeOmpConfig } from "../../src/engine-native/ompYaml";
-import { OmpYamlReader, YamlReadFailure } from "../../src/engine-native/ompYamlReader";
+} from "../../src/omp/ompFastMode";
+import { mergeOmpConfig } from "../../src/omp/ompYaml";
+import { OmpYamlReader, YamlReadFailure } from "../../src/omp/ompYamlReader";
 import { payloadText } from "../../src/payload";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { isolatedHomeEnv } from "../lib/goldenResources";
-import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
+import { OMP_PATH_ENV_KEYS } from "../../src/omp/ompPaths";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const roots: Array<string> = [];

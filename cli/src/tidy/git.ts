@@ -2,9 +2,9 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { Cause, Effect, type FileSystem, Option } from "effect";
 
-import type { ProcessStopFailed } from "../engine-native/exec";
-import { readTextKeepingBom } from "../engine-native/fileText";
-import { isSameOrInside } from "../engine-native/scratch";
+import type { ProcessStopFailed } from "../runtime/exec";
+import { readTextKeepingBom } from "../runtime/fileText";
+import { isSameOrInside } from "../scratch/scratch";
 import {
   agentRoots,
   inUseReason,

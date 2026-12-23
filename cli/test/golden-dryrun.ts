@@ -12,7 +12,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { hostOs } from "../src/engine-native/os";
+import { hostOs } from "../src/runtime/os";
 import { banner, labelSelected, parseArgs } from "./lib/goldenCli";
 import {
   GOLDEN_CONCURRENCY,
