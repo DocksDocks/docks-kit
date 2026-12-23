@@ -76,7 +76,7 @@ const verificationEdit = (text: string): string => text.replace("Not run.", "Smo
 
 // A plan whose latest trusted review is a plan-review pass, so that `plan edit` advises on each edit after it.
 function passedPlan(context: PlanCliContext, text = body(), response = passResponse(1)): number {
-  const plan = context.createPlan("passed plan", text);
+  const plan = context.stubPlan(text, "passed plan", { labels: ["plan", "plan:drafting"] });
   context.addIssueComment(plan, PLAN_PASS);
   if (response !== "") context.addIssueComment(plan, response);
   return plan;
@@ -641,8 +641,8 @@ describe("plan reviews", () => {
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
     "show reports only trusted reviews, and an older timestamp cannot override a newer verdict",
     () => {
-      const { run, updateIssue, addIssueComment, createPlan } = planCliContext();
-      const reviews = createPlan("trusted reviews");
+      const { run, updateIssue, addIssueComment, stubPlan } = planCliContext();
+      const reviews = stubPlan(body(), "trusted reviews", { labels: ["plan", "plan:drafting"] });
       addIssueComment(reviews, "## Plan review (round 2)\n\nplan-review: pass");
       addIssueComment(reviews, "## Plan review\n\nplan-review: blocked", "foreign-agent");
       addIssueComment(reviews, "## Code review\n\ncode-review: pass\nHIGH: Data loss.");
@@ -665,8 +665,10 @@ describe("plan reviews", () => {
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
     "show reads reviews beyond the first comment page and fails closed when a comment page fails",
     () => {
-      const { run, updateState, addIssueComment, createPlan } = planCliContext();
-      const pagedReviews = createPlan("reviews beyond first page");
+      const { run, updateState, addIssueComment, stubPlan } = planCliContext();
+      const pagedReviews = stubPlan(body(), "reviews beyond first page", {
+        labels: ["plan", "plan:drafting"],
+      });
       // One kind's verdict sits only on the first comment page and the other kind's only on the second (#213, R16).
       addIssueComment(pagedReviews, "## Plan review\n\nplan-review: pass");
       updateState((state) => {
@@ -704,11 +706,12 @@ describe("plan reviews", () => {
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
     "status planned or ongoing requires research that replaces the placeholder (#78)",
     () => {
-      const { run, issue, createPlan } = planCliContext();
+      const { run, issue, stubPlan } = planCliContext();
       // A drafted plan enters planned or ongoing only after research replaces the placeholder (#78).
-      const unresearched = createPlan(
-        "unresearched plan",
+      const unresearched = stubPlan(
         body().replace("The parser loses mixed-case records.", "_Not researched yet._"),
+        "unresearched plan",
+        { labels: ["plan", "plan:drafting"] },
       );
       refuse(
         run("status", String(unresearched), "planned"),
@@ -726,20 +729,22 @@ describe("plan reviews", () => {
         run("status", String(unresearched), "blocked", "--reason", "Waiting for research"),
         "an unresearched plan can still block",
       );
-      const emptyResearch = createPlan(
-        "empty research",
+      const emptyResearch = stubPlan(
         body().replace("The parser loses mixed-case records.", ""),
+        "empty research",
+        { labels: ["plan", "plan:drafting"] },
       );
       refuse(
         run("status", String(emptyResearch), "planned"),
         "status planned requires a filled Research section",
       );
-      const quotedPlaceholder = createPlan(
-        "research quotes the placeholder",
+      const quotedPlaceholder = stubPlan(
         body().replace(
           "The parser loses mixed-case records.",
           "A new plan holds `_Not researched yet._` until research is published.",
         ),
+        "research quotes the placeholder",
+        { labels: ["plan", "plan:drafting"] },
       );
       const quotedStatus = run("status", String(quotedPlaceholder), "planned");
       expectSuccess(quotedStatus, "research prose may quote the placeholder");
@@ -1078,7 +1083,9 @@ describe("plan reviews", () => {
     "plan edit advises a plan-review round for the scope edit only, beside an Acceptance edit, and stays quiet before a pass",
     () => {
       const context = planCliContext();
-      const draft = context.createPlan("draft plan", HARD_BREAK_BODY);
+      const draft = context.stubPlan(HARD_BREAK_BODY, "draft plan", {
+        labels: ["plan", "plan:drafting"],
+      });
       const beforePass = context.edit(draft, researchCorrection);
       expectSuccess(beforePass, "edit the lists of a plan without a plan pass");
       expect(advice(beforePass)).toStrictEqual([]);
@@ -1160,7 +1167,7 @@ describe("plan reviews", () => {
     "plan edit advises no round for a parent edit that keeps its Goal, Acceptance, and Do not touch",
     () => {
       const context = planCliContext();
-      const parent = context.createPlan("parent plan");
+      const parent = context.stubPlan(body(), "parent plan", { labels: ["plan", "plan:drafting"] });
       const first = context.createChild("first child", parent).number;
       context.updateIssue(parent, (entry) => {
         entry.body = body().replace(FIX_PARSER_ROW, childRow(1, first, "local"));
@@ -1424,8 +1431,8 @@ describe("plan reviews", () => {
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
     "edit names the line to keep when the Goal has more than one delegation line, or says to remove them",
     () => {
-      const { addIssueComment, createPlan, edit, issue, loadState } = planCliContext();
-      const plan = createPlan("two lines");
+      const { addIssueComment, stubPlan, edit, issue, loadState } = planCliContext();
+      const plan = stubPlan(body(), "two lines", { labels: ["plan", "plan:drafting"] });
       const twoLines = edit(plan, (text) =>
         text.replace("Fix the parser.\n", `Fix the parser.\n\n${ultra}\n${delegation}\n`),
       );

@@ -6,7 +6,6 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { followUpStatesQuery, planFollowUps } from "../../../src/plan/followUps";
 import { PlanServicesLive } from "../../../src/plan/services";
-import { timelineBatchQuery } from "../../../src/plan/timelineTrust";
 import {
   body,
   expectSuccess,
@@ -15,12 +14,17 @@ import {
   type PlanCliContext,
   planCliContext,
 } from "../../lib/plan/harness";
+import {
+  TIMELINE_HOST as HOST,
+  TIMELINE_OWNER as OWNER,
+  TIMELINE_REPO as NAME,
+  type TimelineBatchEntry,
+  issueCommentNode,
+  timelineBatchReply,
+  timelineIssueNode,
+} from "../../lib/plan/timelineFixtures";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
-const HOST = "github.com";
-const OWNER = "DocksDocks";
-const NAME = "fixture";
-const AGENT = "plan-agent";
 const HEAD = "a1".repeat(20);
 const START = Date.parse("2026-08-21T00:00:00Z");
 const NO_LINK = "no link found in the scanned scope";
@@ -63,46 +67,21 @@ const passWithLine = (phase: "plan" | "code", round: number, url: string): strin
 
 const receipt = (url: string, id: number): string => `Follow-up issue: ${url}\nFor: ${id}\n`;
 
-function timelineEntry(number: number, comments: ReadonlyArray<Comment>) {
-  const nodes = comments.map((entry, index) => ({
-    __typename: "IssueComment",
-    fullDatabaseId: String(index + 1),
-    author: { login: entry.author ?? AGENT },
-    createdAt: new Date(START + (index + 1) * 60_000).toISOString(),
-    lastEditedAt: entry.edited === true ? new Date(START).toISOString() : null,
-    body: entry.text,
-  }));
-  return {
-    number,
-    node: {
-      url: issue(number),
-      assignedActors: { totalCount: 1, nodes: [{ login: AGENT }] },
-      timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes },
-    },
-  };
+function timelineEntry(number: number, comments: ReadonlyArray<Comment>): TimelineBatchEntry {
+  const nodes = comments.map((entry, index) =>
+    issueCommentNode({
+      id: index + 1,
+      body: entry.text,
+      author: entry.author,
+      createdAt: new Date(START + (index + 1) * 60_000).toISOString(),
+      lastEditedAt: entry.edited === true ? new Date(START).toISOString() : null,
+    }),
+  );
+  return { number, node: timelineIssueNode({ number, nodes }) };
 }
 
-function timelinesReply(entries: ReadonlyArray<ReturnType<typeof timelineEntry>>) {
-  const ordered = [...entries].sort((a, b) => a.number - b.number);
-  return {
-    args: [
-      "api",
-      "graphql",
-      "--hostname",
-      HOST,
-      "-f",
-      `owner=${OWNER}`,
-      "-f",
-      `repo=${NAME}`,
-      "-f",
-      `query=${timelineBatchQuery(ordered.map((entry) => ({ number: entry.number })))}`,
-    ],
-    stdout: `${JSON.stringify({
-      data: {
-        repository: Object.fromEntries(ordered.map((entry) => [`i${entry.number}`, entry.node])),
-      },
-    })}\n`,
-  };
+function timelinesReply(entries: ReadonlyArray<TimelineBatchEntry>) {
+  return timelineBatchReply(entries);
 }
 
 function statesReply(states: Readonly<Record<number, "OPEN" | "CLOSED">>) {
@@ -134,7 +113,7 @@ function statesReply(states: Readonly<Record<number, "OPEN" | "CLOSED">>) {
 
 function record(
   context: PlanCliContext,
-  replies: ReadonlyArray<{ readonly args: Array<string>; readonly stdout: string }>,
+  replies: ReadonlyArray<{ readonly args: Array<string>; readonly stdout?: string }>,
 ): void {
   context.updateState((state) => {
     state.recorded = [...(state.recorded ?? []), ...replies];
@@ -311,35 +290,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-ups", () => {
       ];
       context.updateState((state) => {
         state.recorded = [
-          {
-            args: [
-              "api",
-              "graphql",
-              "--hostname",
-              HOST,
-              "-f",
-              `owner=${OWNER}`,
-              "-f",
-              `repo=${NAME}`,
-              "-f",
-              `query=${timelineBatchQuery(entries.map((entry) => ({ number: entry.number })))}`,
-            ],
+          timelineBatchReply(entries, {
             status: 1,
             stderr: "gh: author failed",
-            stdout: `${JSON.stringify({
-              data: {
-                repository: Object.fromEntries(
-                  entries.map((entry) => [`i${entry.number}`, entry.node]),
-                ),
+            errors: [
+              {
+                path: ["repository", `i${first}`, "timelineItems", "nodes", 0, "author"],
+                message: "Could not resolve author",
               },
-              errors: [
-                {
-                  path: ["repository", `i${first}`, "timelineItems", "nodes", 0, "author"],
-                  message: "Could not resolve author",
-                },
-              ],
-            })}\n`,
-          },
+            ],
+          }),
         ];
       });
       const result = context.run("follow-ups");

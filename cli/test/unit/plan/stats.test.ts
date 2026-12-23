@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
 import { namedPlansQuery } from "../../../src/plan/planListing";
-import { timelineBatchQuery } from "../../../src/plan/timelineTrust";
 import { BUN_RUNTIME, cliEntry } from "../../lib/cliEntry";
 import { tempDir } from "../../lib/extensions/harness";
 import { childEnv } from "../../lib/goldenResources";
@@ -13,13 +12,20 @@ import {
   type PlanCliContext,
   planCliContext,
 } from "../../lib/plan/harness";
+import {
+  TIMELINE_HOST as HOST,
+  TIMELINE_OWNER as OWNER,
+  TIMELINE_REPO as NAME,
+  TIMELINE_VIEWER as AGENT,
+  type TimelineBatchEntry,
+  type TimelineNode,
+  issueCommentNode,
+  recordTimelineBatch,
+  timelineIssueNode,
+} from "../../lib/plan/timelineFixtures";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
-const HOST = "github.com";
-const OWNER = "DocksDocks";
-const NAME = "fixture";
 const NWO = `${OWNER}/${NAME}`;
-const AGENT = "plan-agent";
 const START = Date.parse("2026-08-21T00:00:00Z");
 const MINUTE = 60_000;
 const HEAD_1 = "a1".repeat(20);
@@ -27,13 +33,6 @@ const HEAD_2 = "a2".repeat(20);
 const HEAD_3 = "a3".repeat(20);
 const BASE_1 = "b1".repeat(20);
 const BASE_2 = "b2".repeat(20);
-
-type TimelineNode = Readonly<Record<string, unknown>>;
-
-interface TimelineEntry {
-  readonly number: number;
-  readonly issue: Readonly<Record<string, unknown>>;
-}
 
 const time = (minutes: number, start = START): string =>
   new Date(start + minutes * MINUTE).toISOString();
@@ -43,14 +42,13 @@ function comment(
   text: string,
   options: { readonly author?: string; readonly at?: string; readonly edited?: boolean } = {},
 ): TimelineNode {
-  return {
-    __typename: "IssueComment",
-    fullDatabaseId: String(id),
-    author: { login: options.author ?? AGENT },
+  return issueCommentNode({
+    id,
+    body: text,
+    author: options.author,
     createdAt: options.at ?? time(id),
     lastEditedAt: options.edited === true ? time(id + 1) : null,
-    body: text,
-  };
+  });
 }
 
 const comments = (texts: ReadonlyArray<string>, start = START): Array<TimelineNode> =>
@@ -60,44 +58,16 @@ function timeline(
   number: number,
   nodes: ReadonlyArray<TimelineNode>,
   assignees: ReadonlyArray<string> = [AGENT],
-): TimelineEntry {
-  return {
-    number,
-    issue: {
-      url: `https://${HOST}/${NWO}/issues/${number}`,
-      assignedActors: {
-        totalCount: assignees.length,
-        nodes: assignees.map((login) => ({ login })),
-      },
-      timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes },
-    },
-  };
+): TimelineBatchEntry {
+  return { number, node: timelineIssueNode({ number, nodes, assignees }) };
 }
 
-function record(context: PlanCliContext, entries: ReadonlyArray<TimelineEntry>, runs = 1): void {
-  const ordered = [...entries].sort((a, b) => a.number - b.number);
-  const reply = {
-    args: [
-      "api",
-      "graphql",
-      "--hostname",
-      HOST,
-      "-f",
-      `owner=${OWNER}`,
-      "-f",
-      `repo=${NAME}`,
-      "-f",
-      `query=${timelineBatchQuery(ordered.map((entry) => ({ number: entry.number })))}`,
-    ],
-    stdout: `${JSON.stringify({
-      data: {
-        repository: Object.fromEntries(ordered.map((entry) => [`i${entry.number}`, entry.issue])),
-      },
-    })}\n`,
-  };
-  context.updateState((state) => {
-    state.recorded = [...(state.recorded ?? []), ...Array.from({ length: runs }, () => reply)];
-  });
+function record(
+  context: PlanCliContext,
+  entries: ReadonlyArray<TimelineBatchEntry>,
+  runs = 1,
+): void {
+  recordTimelineBatch(context, entries, { runs });
 }
 
 function recordNamed(context: PlanCliContext, numbers: ReadonlyArray<number>): void {

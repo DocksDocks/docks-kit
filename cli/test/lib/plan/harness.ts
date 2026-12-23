@@ -29,6 +29,8 @@ import { expect, onTestFinished } from "vitest";
 
 import {
   type StubChange,
+  type StubComment,
+  type StubEvent,
   type StubIssue,
   type StubReference,
   type StubState,
@@ -198,11 +200,13 @@ const PLAN_LABELS = ["plan", "plan:drafting", "plan:planned", "plan:ongoing", "p
 const MERGED_AT = "2026-08-21T00:00:00Z";
 const CLOSED_AT = "2026-08-21T00:00:02Z";
 
-export function expectSuccess(result: PlanResult, label: string): void {
+export type PlanResultLike = Pick<PlanResult, "status" | "stdout" | "stderr">;
+
+export function expectSuccess(result: Pick<PlanResult, "status" | "stderr">, label: string): void {
   expect(result.status, `${label}: ${result.stderr}`).toBe(0);
 }
 
-export function refuse(result: PlanResult, message: string): void {
+export function refuse(result: Pick<PlanResult, "status" | "stderr">, message: string): void {
   expect(result.status, message).toBe(1);
   expect(result.stderr).toBe(`${message}\n`);
 }
@@ -309,6 +313,15 @@ const isolatedGitEnv = (base: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEn
 const git = (cwd: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv): string =>
   runGit(cwd, args, env).trim();
 
+type StubPlanOptions = {
+  readonly labels?: ReadonlyArray<string>;
+  readonly state?: string;
+  readonly stateReason?: string | null;
+  readonly assignees?: ReadonlyArray<string>;
+  readonly comments?: ReadonlyArray<StubComment>;
+  readonly events?: ReadonlyArray<StubEvent>;
+};
+
 export type LandedPlanOptions = {
   readonly status?: string;
   readonly base?: string;
@@ -377,7 +390,7 @@ export type PlanCliContext = {
    * A plan issue that the fake gh stores directly, without a `new` run: open, labelled `plan` and `plan:planned`, and
    * assigned to the viewer, with the body `text`.
    */
-  readonly stubPlan: (text?: string, title?: string) => number;
+  readonly stubPlan: (text?: string, title?: string, overrides?: StubPlanOptions) => number;
   readonly createChild: (
     name: string,
     parent: number,
@@ -573,7 +586,7 @@ export function planCliContext(): PlanCliContext {
     return number;
   }
 
-  function stubPlan(text = body(), title?: string): number {
+  function stubPlan(text = body(), title?: string, overrides: StubPlanOptions = {}): number {
     let number = 0;
     updateState((state) => {
       number = state.nextIssue++;
@@ -582,15 +595,17 @@ export function planCliContext(): PlanCliContext {
         number,
         title: title ?? `plan ${number}`,
         body: text,
-        state: "OPEN",
-        stateReason: null,
-        labels: ["plan", "plan:planned"],
-        assignees: [state.viewerLogin ?? "plan-agent"],
+        state: overrides.state ?? "OPEN",
+        stateReason: overrides.stateReason ?? null,
+        labels: overrides.labels ? [...overrides.labels] : ["plan", "plan:planned"],
+        assignees: overrides.assignees
+          ? [...overrides.assignees]
+          : [state.viewerLogin ?? "plan-agent"],
         url: `https://github.com/${state.repo.nameWithOwner}/issues/${number}`,
         createdAt: now,
         updatedAt: now,
-        comments: [],
-        events: [],
+        comments: overrides.comments ? [...overrides.comments] : [],
+        events: overrides.events ? [...overrides.events] : [],
       });
     });
     return number;

@@ -11,12 +11,19 @@ import {
   planCliContext,
   refuse,
 } from "../../lib/plan/harness";
+import {
+  TIMELINE_HOST as HOST,
+  TIMELINE_OWNER as OWNER,
+  TIMELINE_REPO as NAME,
+  TIMELINE_VIEWER as VIEWER,
+  type TimelineBatchEntry,
+  issueCommentNode,
+  recordTimelineBatch,
+  timelineBatchReply,
+  timelineIssueNode,
+} from "../../lib/plan/timelineFixtures";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
-const HOST = "github.com";
-const OWNER = "DocksDocks";
-const NAME = "fixture";
-const VIEWER = "plan-agent";
 const DAY_MS = 86_400_000;
 const PAUSE = '"paused: <what>; waits on <who>; review <YYYY-MM-DD>"';
 
@@ -35,42 +42,34 @@ interface Timeline {
 const timelineNode = (
   context: PlanCliContext,
   { number, assignees = [VIEWER], comments }: Timeline,
-): { readonly labeledEvents: boolean; readonly node: Readonly<Record<string, unknown>> } => {
+): TimelineBatchEntry => {
   const stored = context.issue(number);
   const blocked = stored.labels.some((label) => label.toLowerCase() === "plan:blocked");
   return {
+    number,
     labeledEvents: blocked,
-    node: {
-      url: `https://${HOST}/${OWNER}/${NAME}/issues/${number}`,
-      assignedActors: {
-        totalCount: assignees.length,
-        nodes: assignees.map((login) => ({ login })),
-      },
-      timelineItems: {
-        pageInfo: { hasNextPage: false, endCursor: null },
-        nodes: comments.map((comment, index) => ({
-          __typename: "IssueComment",
-          fullDatabaseId: String(number * 100 + index),
-          author: { login: comment.author },
+    node: timelineIssueNode({
+      number,
+      assignees,
+      nodes: comments.map((comment, index) =>
+        issueCommentNode({
+          id: number * 100 + index,
+          author: comment.author,
           createdAt: comment.createdAt,
-          lastEditedAt: null,
           body: "Work continues.",
-        })),
-      },
+        }),
+      ),
       ...(blocked
         ? {
-            labeledEvents: {
-              pageInfo: { hasNextPage: false, endCursor: null },
-              nodes: (stored.events ?? [])
-                .filter((event) => event.event === "labeled")
-                .map((event) => ({
-                  createdAt: event.createdAt ?? stored.updatedAt,
-                  label: event.label ? { name: event.label.name } : null,
-                })),
-            },
+            labeledEvents: (stored.events ?? [])
+              .filter((event) => event.event === "labeled")
+              .map((event) => ({
+                createdAt: event.createdAt ?? stored.updatedAt,
+                label: event.label ? { name: event.label.name } : null,
+              })),
           }
         : {}),
-    },
+    }),
   };
 };
 
@@ -79,33 +78,11 @@ function recordTimelines(
   timelines: ReadonlyArray<Timeline>,
   runs = 1,
 ): void {
-  const ordered = [...timelines].sort((a, b) => a.number - b.number);
-  const built = ordered.map((entry) => ({
-    number: entry.number,
-    ...timelineNode(context, entry),
-  }));
-  const reply = {
-    args: [
-      "api",
-      "graphql",
-      "--hostname",
-      HOST,
-      "-f",
-      `owner=${OWNER}`,
-      "-f",
-      `repo=${NAME}`,
-      "-f",
-      `query=${timelineBatchQuery(built.map(({ number, labeledEvents }) => ({ number, labeledEvents })))}`,
-    ],
-    stdout: `${JSON.stringify({
-      data: {
-        repository: Object.fromEntries(built.map(({ number, node }) => [`i${number}`, node])),
-      },
-    })}\n`,
-  };
-  context.updateState((state) => {
-    state.recorded = Array.from({ length: runs }, () => reply);
-  });
+  recordTimelineBatch(
+    context,
+    timelines.map((entry) => timelineNode(context, entry)),
+    { runs, replace: true },
+  );
 }
 
 const openQuestions = (text: string): string =>
@@ -535,52 +512,33 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan list and status keep their bytes
       const a3 = plan(contextA, body("active"), (entry) => {
         entry.labels = ["plan", "plan:ongoing"];
       });
-      const builtA = [a1, a2, a3].map((number) => ({
-        number,
-        ...timelineNode(contextA, {
+      const builtA = [a1, a2, a3].map((number) =>
+        timelineNode(contextA, {
           number,
           comments: [{ author: VIEWER, createdAt: recent }],
         }),
-      }));
+      );
       contextA.updateState((state) => {
         state.recorded = [
-          {
-            args: [
-              "api",
-              "graphql",
-              "--hostname",
-              HOST,
-              "-f",
-              `owner=${OWNER}`,
-              "-f",
-              `repo=${NAME}`,
-              "-f",
-              `query=${timelineBatchQuery(builtA.map(({ number, labeledEvents }) => ({ number, labeledEvents })))}`,
-            ],
+          timelineBatchReply(builtA, {
             status: 1,
             stderr: "gh: labeledEvents failed",
-            stdout: `${JSON.stringify({
-              data: {
-                repository: {
-                  [`i${a1}`]: {
-                    ...builtA[0]?.node,
-                    labeledEvents: {
-                      pageInfo: { hasNextPage: false, endCursor: null },
-                      nodes: [null],
-                    },
-                  },
-                  [`i${a2}`]: builtA[1]?.node,
-                  [`i${a3}`]: builtA[2]?.node,
+            overrides: {
+              [`i${a1}`]: {
+                ...builtA[0]?.node,
+                labeledEvents: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [null],
                 },
               },
-              errors: [
-                {
-                  path: ["repository", `i${a1}`, "labeledEvents", "nodes", 0, "label"],
-                  message: "Could not resolve label",
-                },
-              ],
-            })}\n`,
-          },
+            },
+            errors: [
+              {
+                path: ["repository", `i${a1}`, "labeledEvents", "nodes", 0, "label"],
+                message: "Could not resolve label",
+              },
+            ],
+          }),
         ];
       });
       const resA = contextA.run("list", "--stale", "14");
@@ -599,58 +557,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan list and status keep their bytes
       const b3 = plan(contextB, body("active"), (entry) => {
         entry.labels = ["plan", "plan:ongoing"];
       });
-      const builtB = [b1, b2, b3].map((number) => ({
-        number,
-        ...timelineNode(contextB, {
+      const builtB = [b1, b2, b3].map((number) =>
+        timelineNode(contextB, {
           number,
           comments: [{ author: VIEWER, createdAt: recent }],
         }),
-      }));
-      const retryNodeB1 = {
-        url: `https://${HOST}/${OWNER}/${NAME}/issues/${b1}`,
-        assignedActors: { totalCount: 1, nodes: [{ login: VIEWER }] },
-        timelineItems: {
-          pageInfo: { hasNextPage: false, endCursor: null },
-          nodes: [
-            {
-              __typename: "IssueComment",
-              fullDatabaseId: String(b1 * 100),
-              author: { login: VIEWER },
-              createdAt: recent,
-              lastEditedAt: null,
-              body: "Work continues.",
-            },
-          ],
-        },
-      };
+      );
+      const retryNodeB1 = timelineIssueNode({
+        number: b1,
+        nodes: [issueCommentNode({ id: b1 * 100, createdAt: recent, body: "Work continues." })],
+      });
       contextB.updateState((state) => {
         state.recorded = [
-          {
-            args: [
-              "api",
-              "graphql",
-              "--hostname",
-              HOST,
-              "-f",
-              `owner=${OWNER}`,
-              "-f",
-              `repo=${NAME}`,
-              "-f",
-              `query=${timelineBatchQuery(builtB.map(({ number, labeledEvents }) => ({ number, labeledEvents })))}`,
-            ],
+          timelineBatchReply(builtB, {
             status: 1,
             stderr: "gh: label error",
-            stdout: `${JSON.stringify({
-              data: {
-                repository: {
-                  [`i${b1}`]: null,
-                  [`i${b2}`]: builtB[1]?.node,
-                  [`i${b3}`]: builtB[2]?.node,
-                },
-              },
-              errors: [{ path: ["repository", `i${b1}`], message: "Could not resolve label" }],
-            })}\n`,
-          },
+            overrides: { [`i${b1}`]: null },
+            errors: [{ path: ["repository", `i${b1}`], message: "Could not resolve label" }],
+          }),
           {
             args: [
               "api",
@@ -685,46 +609,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan list and status keep their bytes
       const c3 = plan(contextC, body("active"), (entry) => {
         entry.labels = ["plan", "plan:ongoing"];
       });
-      const builtC = [c1, c2, c3].map((number) => ({
-        number,
-        ...timelineNode(contextC, {
+      const builtC = [c1, c2, c3].map((number) =>
+        timelineNode(contextC, {
           number,
           comments: [{ author: VIEWER, createdAt: recent }],
         }),
-      }));
+      );
       contextC.updateState((state) => {
         state.recorded = [
-          {
-            args: [
-              "api",
-              "graphql",
-              "--hostname",
-              HOST,
-              "-f",
-              `owner=${OWNER}`,
-              "-f",
-              `repo=${NAME}`,
-              "-f",
-              `query=${timelineBatchQuery(builtC.map(({ number, labeledEvents }) => ({ number, labeledEvents })))}`,
-            ],
+          timelineBatchReply(builtC, {
             status: 1,
             stderr: "gh: author failed",
-            stdout: `${JSON.stringify({
-              data: {
-                repository: {
-                  [`i${c1}`]: builtC[0]?.node,
-                  [`i${c2}`]: builtC[1]?.node,
-                  [`i${c3}`]: builtC[2]?.node,
-                },
+            errors: [
+              {
+                path: ["repository", `i${c1}`, "timelineItems", "nodes", 0, "author"],
+                message: "Could not resolve author",
               },
-              errors: [
-                {
-                  path: ["repository", `i${c1}`, "timelineItems", "nodes", 0, "author"],
-                  message: "Could not resolve author",
-                },
-              ],
-            })}\n`,
-          },
+            ],
+          }),
         ];
       });
       const resC = contextC.run("list", "--stale", "14");

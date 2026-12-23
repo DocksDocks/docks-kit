@@ -24,10 +24,12 @@ import {
   type LandedPlan,
   type PlanCliContext,
   type PlanResult,
+  type PlanResultLike,
   expectSuccess,
   planCliContext,
   refuse,
 } from "../../lib/plan/harness";
+import { runPlanInProcess } from "../../lib/plan/inProcess";
 import { landedReplies, olderGit, recordedReads } from "../../lib/plan/landConfirm";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
@@ -114,8 +116,13 @@ const landedWith = (
   files: LandingFiles,
 ): LandedPlan => landWith(context, context.landedPlan("landing files"), parents, files);
 
-const archive = (context: PlanCliContext, plan: LandedPlan): PlanResult =>
+const archiveCli = (context: PlanCliContext, plan: LandedPlan): PlanResult =>
   context.runSkippingWaits("archive", String(plan.number), "--pr", String(plan.pr));
+
+const archive = (context: PlanCliContext, plan: LandedPlan): Promise<PlanResultLike> =>
+  runPlanInProcess(context, ["archive", String(plan.number), "--pr", String(plan.pr)], {
+    skipWaits: true,
+  });
 
 const rerun = (pr: number, base = BASE, head = HEAD): string =>
   `land-confirm --pr ${pr} --merge ${MERGE} --base ${base} --head ${head}`;
@@ -180,8 +187,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
     ["no merge commit", () => null],
   ])(
     "archive refuses a pull request merged indirectly through %s and writes nothing",
-    (_label, mergeCommit) => {
-      const { run, issue, updateState, landedPlan, writes } = planCliContext();
+    async (_label, mergeCommit) => {
+      const context = planCliContext();
+      const { issue, updateState, landedPlan, writes } = context;
       const { number, pr } = landedPlan("indirect merge");
       updateState((state) => {
         const entry = state.prs.find((candidate) => candidate.number === pr);
@@ -199,7 +207,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         });
       });
       refuse(
-        run("archive", String(number), "--pr", String(pr)),
+        await runPlanInProcess(context, ["archive", String(number), "--pr", String(pr)]),
         `pull request #${pr} did not land by its own merge: its merge commit is missing, is its head commit, or belongs to another pull request`,
       );
       expect(issue(number).state).toBe("OPEN");
@@ -292,10 +300,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
     readonly message: (pr: number) => string;
   }>)(
     "archive refuses $label",
-    ({ parents, files, message }) => {
+    async ({ parents, files, message }) => {
       const context = planCliContext();
       const plan = landedWith(context, parents, files);
-      refuse(archive(context, plan), message(plan.pr));
+      refuse(await archive(context, plan), message(plan.pr));
       expect(context.issue(plan.number).state).toBe("OPEN");
       expect(context.writes()).toStrictEqual([]);
     },
@@ -304,11 +312,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
 
   it(
     "archive refuses an unreadable landing record",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = landedWith(context, TWO, {});
       mkdirSync(join(landingFolder(context), `land-${plan.pr}.record`));
-      const result = archive(context, plan);
+      const result = await archive(context, plan);
       expect(result.status, result.stderr).toBe(1);
       expect(result.stderr).toMatch(
         /^archive refused: cannot read the landing record: .+; repair the docks-review folder of the common git folder, then run archive again\n$/,
@@ -326,7 +334,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
     { label: "parent", mergeCommit: { oid: MERGE, parents: [BASE, FORGED] } },
   ])(
     "archive refuses a malformed $label without echoing it",
-    ({ mergeCommit }) => {
+    async ({ mergeCommit }) => {
       const context = planCliContext();
       const plan = landedWith(context, TWO, { path: "unattended", deviation: true });
       context.updateState((state) => {
@@ -338,7 +346,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
             parents: [...mergeCommit.parents],
           };
       });
-      const result = archive(context, plan);
+      const result = await archive(context, plan);
       refuse(result, "gh api graphql returned malformed pull request");
       expect(result.stderr).not.toContain("forged");
       expect(context.writes()).toStrictEqual([]);
@@ -369,12 +377,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
   // The proof comes before the first plan read, which can reopen a closed plan whose child shows open work.
   it(
     "archive refuses a landing deviation of a closed plan with an open child before any write",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = landedWith(context, TWO, { path: "unattended", deviation: true });
-      context.createChild("open child", plan.number);
+      const child = context.stubPlan(undefined, "open child", {
+        labels: ["plan", "plan:drafting"],
+      });
       // GitHub closed the plan for the merge while its child is still open.
       context.updateIssue(plan.number, (entry) => {
+        entry.subIssues = [child];
         entry.state = "CLOSED";
         entry.stateReason = "COMPLETED";
         entry.timelineItems = [{ __typename: "ClosedEvent", closer: plan.closer }];
@@ -382,7 +393,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       context.updateState((state) => {
         state.calls = [];
       });
-      refuse(archive(context, plan), DEVIATION(plan.pr));
+      refuse(await archive(context, plan), DEVIATION(plan.pr));
       expect(context.issue(plan.number).state).toBe("CLOSED");
       expect(context.writes()).toStrictEqual([]);
     },
@@ -423,14 +434,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       const mark = join(landingFolder(context), `land-${plan.pr}.deviation`);
       expect(landConfirm(context, plan.pr, "OPEN").status).toBe(1);
       expect(existsSync(mark), "the refused run leaves a mark").toBe(true);
-      refuse(archive(context, plan), DEVIATION(plan.pr));
+      refuse(archiveCli(context, plan), DEVIATION(plan.pr));
       const again = landConfirm(context, plan.pr, "MERGED");
       expectSuccess(again, "land-confirm");
       expect(again.stdout.endsWith("land-confirm: the landing holds (unattended path)\n")).toBe(
         true,
       );
       expect(existsSync(mark), "the run that holds removes the mark").toBe(false);
-      const result = archive(context, plan);
+      const result = archiveCli(context, plan);
       expectSuccess(result, "archive");
       expect(result.stdout).toBe(`plan #${plan.number} finished (closed by ${plan.closer.url})\n`);
     },
@@ -454,10 +465,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
     readonly files: LandingFiles;
   }>)(
     "archive archives $label",
-    ({ parents, files }) => {
+    async ({ parents, files }) => {
       const context = planCliContext();
       const plan = landedWith(context, parents, files);
-      const result = archive(context, plan);
+      const result = await archive(context, plan);
       expectSuccess(result, "archive");
       expect(result.stdout).toBe(`plan #${plan.number} finished (closed by ${plan.closer.url})\n`);
       expect(context.issue(plan.number).state).toBe("CLOSED");
@@ -507,7 +518,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
     readonly [string, (body: string) => StubChange, (number: number) => string, number]
   >)(
     "archive catches %s before closing 101 finished children",
-    (label, makeChange, expectedMessage, expectedReads) => {
+    async (label, makeChange, expectedMessage, expectedReads) => {
       const context = planCliContext();
       const plan = landedWith(context, TWO, { path: "unattended", confirmed: {} });
       const childNumbers: Array<number> = [];
@@ -540,7 +551,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         afterReads: baseReads + 70,
         ...makeChange(context.issue(plan.number).body),
       });
-      refuse(archive(context, plan), expectedMessage(plan.number));
+      refuse(await archive(context, plan), expectedMessage(plan.number));
       expect(context.issue(plan.number).state, label).toBe("OPEN");
       expect(context.writes(), label).toStrictEqual([]);
       expect(context.issue(plan.number).graphqlReads, label).toBe(baseReads + expectedReads);
@@ -608,7 +619,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
     readonly [string, ReadonlyArray<string>, number, StubChange, (number: number) => string, number]
   >)(
     "archive refuses before closing on %s",
-    (label, initialLabels, afterOffset, change, expectedMessage, expectedReads) => {
+    async (label, initialLabels, afterOffset, change, expectedMessage, expectedReads) => {
       const context = planCliContext();
       const plan = landedWith(context, TWO, { path: "unattended", confirmed: {} });
       context.updateIssue(plan.number, (entry) => {
@@ -617,7 +628,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       });
       const baseReads = context.issue(plan.number).graphqlReads ?? 0;
       context.schedule(plan.number, { afterReads: baseReads + afterOffset, ...change });
-      refuse(archive(context, plan), expectedMessage(plan.number));
+      refuse(await archive(context, plan), expectedMessage(plan.number));
       expect(context.issue(plan.number).state, label).toBe("OPEN");
       expect(context.writes(), label).toStrictEqual([]);
       expect(context.issue(plan.number).pendingChanges ?? [], label).toStrictEqual([]);
@@ -634,14 +645,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
 
   it(
     "archive succeeds cleanly on an unchanged 101-label plan without gh issue view",
-    () => {
+    async () => {
       const context = planCliContext();
       const plan = landedWith(context, TWO, { path: "unattended", confirmed: {} });
       context.updateIssue(plan.number, (entry) => {
         entry.labels = ["plan", ...EXTRA_LABELS, "plan:ongoing"];
         entry.assignees = ["plan-agent"];
       });
-      const result = archive(context, plan);
+      const result = await archive(context, plan);
       expectSuccess(result, "archive unchanged 101-label plan");
       expect(result.stdout).toBe(`plan #${plan.number} finished (closed by ${plan.closer.url})\n`);
       expect(context.issue(plan.number).state).toBe("CLOSED");
@@ -655,7 +666,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
 
   it(
     "archive on a closed plan and compensating reopen with an open child skip nested associatedPullRequests reads when page 2 fails",
-    () => {
+    async () => {
       const closingOid = "c0ffee0000000000000000000000000000000201";
       const page2Failure = {
         args: commitAssociatedPrsPageArgs(closingOid),
@@ -696,7 +707,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
           },
         ];
       });
-      const closedResult = archive(closedCtx, closedPlan);
+      const closedResult = await archive(closedCtx, closedPlan);
       expectSuccess(closedResult, "archive closed plan with 101-PR commit closer");
       expect(closedResult.stdout).toBe(
         `plan #${closedPlan.number} finished (closed by ${closedPlan.closer.url})\n`,
@@ -739,7 +750,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         ];
       });
       refuse(
-        archive(openChildCtx, openChildPlan),
+        await archive(openChildCtx, openChildPlan),
         `archive refused: child #${openChildNumber} is ongoing`,
       );
       expect(openChildCtx.issue(openChildPlan.number).state).toBe("OPEN");
@@ -785,7 +796,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         entry.subIssues = [reopenedChildNumber];
       });
       refuse(
-        archive(postCloseCtx, postClosePlan),
+        await archive(postCloseCtx, postClosePlan),
         `archive refused: child #${reopenedChildNumber} is ongoing`,
       );
       expect(postCloseCtx.issue(postClosePlan.number).state).toBe("OPEN");
@@ -798,7 +809,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
 
   it.each(["before the settle read", "before the pre-write read"] as const)(
     "archive compensation with an open child skips commit associatedPullRequests and ignores mutable PR metadata %s",
-    (timing) => {
+    async (timing) => {
       const closingOid = "c0ffee0000000000000000000000000000000202";
       const archiveIssueFields = [
         "number title body state stateReason url createdAt updatedAt",
@@ -848,7 +859,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         entry.subIssues = [commitChildNumber];
       });
       refuse(
-        archive(commitContext, commitPlan),
+        await archive(commitContext, commitPlan),
         `archive refused: child #${commitChildNumber} is ongoing`,
       );
       expect(commitContext.issue(commitPlan.number).state, timing).toBe("OPEN");
@@ -964,7 +975,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         entry.assignees = ["plan-agent"];
         entry.subIssues = [prChildNumber];
       });
-      refuse(archive(prContext, prPlan), `archive refused: child #${prChildNumber} is ongoing`);
+      refuse(
+        await archive(prContext, prPlan),
+        `archive refused: child #${prChildNumber} is ongoing`,
+      );
       expect(prContext.issue(prPlan.number).state, timing).toBe("OPEN");
       expect(prContext.issue(prPlan.number).stateReason, timing).toBe("REOPENED");
       expect(prContext.issue(prPlan.number).comments?.at(-1)?.body, timing).toBe(
