@@ -25,6 +25,7 @@ import {
   type SendOptions,
   type SessionMode,
   TALK_MESSAGE_TYPE,
+  type TalkClock,
   type TalkHost,
   type TalkMessage,
   decodeTalkMessage,
@@ -2251,5 +2252,139 @@ describe("group thread (#505)", () => {
       kind: "ask",
       thread: { id: THREAD, members: [member(1, "a"), member(2, "b")] },
     });
+  });
+});
+
+describe("timer cleanup", () => {
+  it("cancels active watches, aside watches, and mid-flight transition holds on a single dispose", async () => {
+    const activeTimers = new Set<number>();
+    let nextTimerId = 1;
+    let firedAfterDispose = 0;
+    let disposed = false;
+    const baseClock = systemClock(() => undefined);
+    const trackedClock: TalkClock = {
+      now: () => baseClock.now(),
+      elapsed: () => baseClock.elapsed(),
+      schedule: (delayMs, callback) => {
+        const id = nextTimerId;
+        nextTimerId += 1;
+        activeTimers.add(id);
+        const cancel = baseClock.schedule(delayMs, () => {
+          activeTimers.delete(id);
+          if (disposed) firedAfterDispose += 1;
+          callback();
+        });
+        return () => {
+          activeTimers.delete(id);
+          cancel();
+        };
+      },
+    };
+    const { fake, host } = makeFakeHost();
+    fake.holdAppends = true;
+    const delivery = makeDelivery({
+      host,
+      clock: trackedClock,
+      retain: async () => true,
+    });
+    delivery.attach(REG_A);
+    const first = delivery.deliver(REG_A, sendBody());
+    await flushMicrotasks();
+    fake.idle = false;
+    const aside = delivery.deliver(REG_A, sendBody());
+    await flushMicrotasks();
+    const hold = delivery.beforeTransition({ kind: "tree" });
+    await flushMicrotasks();
+    expect(delivery.gateOpen).toBe(false);
+    expect(activeTimers.size).toBeGreaterThan(0);
+    disposed = true;
+    delivery.dispose();
+    expect(await first).toMatchObject({ outcome: "submitted" });
+    expect(await aside).toMatchObject({ outcome: "submitted" });
+    await hold;
+    expect(delivery.gateOpen).toBe(true);
+    expect(activeTimers.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(HOLD_MS + WATCH_LIMIT_MS);
+    expect(firedAfterDispose).toBe(0);
+  });
+
+  it("preserves an active transition hold across detach alone until afterTransition or dispose", async () => {
+    const activeTimers = new Set<number>();
+    let nextTimerId = 1;
+    const baseClock = systemClock(() => undefined);
+    const trackedClock: TalkClock = {
+      now: () => baseClock.now(),
+      elapsed: () => baseClock.elapsed(),
+      schedule: (delayMs, callback) => {
+        const id = nextTimerId;
+        nextTimerId += 1;
+        activeTimers.add(id);
+        const cancel = baseClock.schedule(delayMs, () => {
+          activeTimers.delete(id);
+          callback();
+        });
+        return () => {
+          activeTimers.delete(id);
+          cancel();
+        };
+      },
+    };
+    const { host } = makeFakeHost();
+    const delivery = makeDelivery({
+      host,
+      clock: trackedClock,
+      retain: async () => true,
+    });
+    delivery.attach(REG_A);
+    await delivery.beforeTransition({ kind: "tree" });
+    expect(delivery.gateOpen).toBe(false);
+    expect(activeTimers.size).toBe(1);
+    delivery.detach();
+    expect(delivery.registration).toBeUndefined();
+    expect(delivery.gateOpen).toBe(false);
+    expect(activeTimers.size).toBe(1);
+    delivery.dispose();
+    expect(delivery.gateOpen).toBe(true);
+    expect(activeTimers.size).toBe(0);
+  });
+
+  it("does not leave a QUEUE_RETRY_MS timer armed when the last queued message flushes", async () => {
+    const scheduledDelays: Array<{ readonly delayMs: number; cancelled: boolean; fired: boolean }> =
+      [];
+    const baseClock = systemClock(() => undefined);
+    const trackedClock: TalkClock = {
+      now: () => baseClock.now(),
+      elapsed: () => baseClock.elapsed(),
+      schedule: (delayMs, callback) => {
+        const record = { delayMs, cancelled: false, fired: false };
+        scheduledDelays.push(record);
+        const cancel = baseClock.schedule(delayMs, () => {
+          record.fired = true;
+          callback();
+        });
+        return () => {
+          record.cancelled = true;
+          cancel();
+        };
+      },
+    };
+    const { fake, host } = makeFakeHost();
+    fake.idle = false;
+    const delivery = makeDelivery({
+      host,
+      clock: trackedClock,
+      retain: async () => true,
+    });
+    delivery.attach(REG_A);
+    const body = sendBody({ noWake: true });
+    expect((await delivery.deliver(REG_A, body)).outcome).toBe("queued");
+    fake.idle = true;
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS);
+    await flushMicrotasks();
+    expect(fake.sentIds()).toEqual([body.messageId]);
+    const armedRetry = scheduledDelays.filter(
+      (entry) => entry.delayMs === QUEUE_RETRY_MS && !entry.cancelled && !entry.fired,
+    );
+    expect(armedRetry).toEqual([]);
   });
 });

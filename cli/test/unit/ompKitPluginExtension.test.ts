@@ -27,6 +27,7 @@ const faults = vi.hoisted(() => ({
   pending: [] as Array<{ call: string; path: string; code: string; match: "exact" | "prefix" }>,
   /** Each wrapped call and its path, also a call that throws an injected fault. */
   seen: [] as Array<{ call: string; path: string }>,
+  virtualFiles: new Set<string>(),
 }));
 
 vi.mock("node:fs", async () => {
@@ -59,6 +60,13 @@ vi.mock("node:fs", async () => {
     ...actual,
     openSync: faulty("openSync", actual.openSync),
     readFileSync: faulty("readFileSync", actual.readFileSync),
+    statSync: new Proxy(actual.statSync, {
+      apply(wrapped, _self: unknown, args: Array<unknown>): unknown {
+        const target = String(args[0]);
+        if (faults.virtualFiles.has(target)) return { isFile: () => true };
+        return Reflect.apply(wrapped, undefined, args);
+      },
+    }),
     unlinkSync: faulty("unlinkSync", actual.unlinkSync),
   };
 });
@@ -89,20 +97,22 @@ vi.mock("node:child_process", async () => {
 });
 
 import {
-  claimSweep,
   cleanupCommand,
   creationReminder,
   detectResources,
-  matchesTrigger,
-  QUOTED_OR_ESCAPED,
-  splitShellSegments,
   stopReminder,
-  sweepDue,
-  TRIGGER,
-  type DockerTarget,
   type HygieneResource,
 } from "../../../SoT/.omp/plugin/extensions/hygiene-core.ts";
 import {
+  matchesTrigger,
+  QUOTED_OR_ESCAPED,
+  splitShellSegments,
+  TRIGGER,
+  type DockerTarget,
+} from "../../../SoT/.omp/plugin/extensions/hygiene-shell-core.ts";
+import { claimSweep, sweepDue } from "../../../SoT/.omp/plugin/extensions/hygiene-sweep-core.ts";
+import {
+  cliVersionNotice,
   npmInstallVersion,
   resolveDocksKit,
   run,
@@ -118,7 +128,7 @@ import {
 import { createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
-const HYGIENE_CORE = join(EXTENSIONS_DIR, "hygiene-core.ts");
+const HYGIENE_SWEEP_CORE = join(EXTENSIONS_DIR, "hygiene-sweep-core.ts");
 const SOT_DIR = resolve(EXTENSIONS_DIR, "..", "..", "..");
 const NON_PRODUCTION_LISTS = [
   {
@@ -199,6 +209,7 @@ function worktrees(command: string): Array<string> {
 afterEach(() => {
   faults.pending.length = 0;
   faults.seen.length = 0;
+  faults.virtualFiles.clear();
   dockerChecks.answer = undefined;
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -1066,7 +1077,9 @@ describe("sweep scheduling", () => {
     const script = join(sandbox(), "claim-child.mjs");
     writeFileSync(script, CHILD_SOURCE);
     const children = Array.from({ length: count }, () =>
-      spawn(BUN_RUNTIME, [script, HYGIENE_CORE, cacheDir], { stdio: ["pipe", "pipe", "inherit"] }),
+      spawn(BUN_RUNTIME, [script, HYGIENE_SWEEP_CORE, cacheDir], {
+        stdio: ["pipe", "pipe", "inherit"],
+      }),
     );
     try {
       const outputs = children.map(() => "");
@@ -1501,6 +1514,61 @@ describe("subprocesses", () => {
     expect(() => resolveDocksKit({ PATH: "relative" }, "linux")).toThrow(
       "docks-kit is not on PATH; install docks-kit and run docks-kit sync",
     );
+  });
+
+  it("resolves Windows PATH case-insensitively and parses quoted semicolon segments", () => {
+    const quotedExe = "C:\\Program Files;v2\\bin\\docks-kit.exe";
+    const trailingSemicolonExe = "C:\\dir;\\docks-kit.exe";
+    const secondExe = "C:\\tools\\bin\\docks-kit.exe";
+    faults.virtualFiles.add(quotedExe);
+    faults.virtualFiles.add(secondExe);
+
+    expect(
+      resolveDocksKit(
+        { PATH: "", pAtH: '"relative;dir";"C:\\Program Files;v2\\bin";C:\\tools\\bin' },
+        "win32",
+      ),
+    ).toBe(quotedExe);
+
+    faults.virtualFiles.delete(quotedExe);
+    expect(
+      resolveDocksKit({ PATH: "", path: '"C:\\Program Files;v2\\bin";C:\\tools\\bin' }, "win32"),
+    ).toBe(secondExe);
+
+    faults.virtualFiles.clear();
+    faults.virtualFiles.add(trailingSemicolonExe);
+    expect(resolveDocksKit({ Path: '"C:\\dir;";C:\\tools\\bin' }, "win32")).toBe(
+      trailingSemicolonExe,
+    );
+    expect(resolveDocksKit({ Path: '"C:\\dir;"' }, "win32")).toBe(trailingSemicolonExe);
+  });
+
+  it("recovers from unmatched quotes in Windows PATH without hiding subsequent balanced quoted entries", () => {
+    const combined = '"C:\\bad;C:\\good;"C:\\Program Files;v2\\bin";C:\\tail';
+    for (const expected of [
+      "C:\\bad\\docks-kit.exe",
+      "C:\\good\\docks-kit.exe",
+      "C:\\Program Files;v2\\bin\\docks-kit.exe",
+      "C:\\tail\\docks-kit.exe",
+    ]) {
+      faults.virtualFiles.clear();
+      faults.virtualFiles.add(expected);
+      expect(resolveDocksKit({ Path: combined }, "win32"), expected).toBe(expected);
+    }
+
+    for (const [searchPath, expected] of [
+      ['"C:\\bad;C:\\good', "C:\\good\\docks-kit.exe"],
+      ['C:\\first;"C:\\mid;C:\\end', "C:\\mid\\docks-kit.exe"],
+      ['C:\\first;"C:\\mid;C:\\end', "C:\\end\\docks-kit.exe"],
+      ['C:\\first;"C:\\end', "C:\\end\\docks-kit.exe"],
+      ['C:\\first;C:\\end"', "C:\\end\\docks-kit.exe"],
+    ] as const) {
+      faults.virtualFiles.clear();
+      faults.virtualFiles.add(expected);
+      expect(resolveDocksKit({ Path: searchPath }, "win32"), `${searchPath} -> ${expected}`).toBe(
+        expected,
+      );
+    }
   });
 });
 
@@ -2238,6 +2306,205 @@ describe("extension handlers", () => {
       dockerChecks.answer = (respond) => respond("");
       await stopText(handlers);
     });
+
+    it("evicts oldest stashSnapshots entries at the exact 256 cap and refreshes re-inserted keys", async () => {
+      const { handlers } = await load();
+      const repo = repository();
+      const command = "git stash push -q -m agent";
+      for (const toolCallId of ["cap-0", "cap-1", "cap-2"]) {
+        await handlers.get("tool_call")?.(
+          { toolName: "bash", toolCallId, input: { command } },
+          { cwd: repo.main },
+        );
+      }
+
+      const emptyBin = sandbox();
+      vi.stubEnv("PATH", emptyBin);
+      try {
+        for (let index = 3; index < 256; index += 1) {
+          await handlers.get("tool_call")?.(
+            { toolName: "bash", toolCallId: `cap-${index}`, input: { command } },
+            { cwd: repo.main },
+          );
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      for (const toolCallId of ["cap-0", "cap-256"]) {
+        await handlers.get("tool_call")?.(
+          { toolName: "bash", toolCallId, input: { command } },
+          { cwd: repo.main },
+        );
+      }
+
+      writeFileSync(join(repo.main, "README"), "cap test\n");
+      repo.git(repo.main, "stash", "push", "-q", "-m", "agent");
+
+      const evicted = await handlers.get("tool_result")?.(
+        { toolName: "bash", toolCallId: "cap-1", input: { command }, content: [], isError: false },
+        { cwd: repo.main },
+      );
+      expect(evicted).toBeUndefined();
+
+      for (const toolCallId of ["cap-2", "cap-0", "cap-256"]) {
+        const kept = await handlers.get("tool_result")?.(
+          {
+            toolName: "bash",
+            toolCallId,
+            input: { command },
+            content: [],
+            isError: false,
+          },
+          { cwd: repo.main },
+        );
+        expect(additionalContext(kept)).toContain("git stash entry");
+      }
+
+      await stopText(handlers);
+    });
+
+    it("reclaims all four stale path kinds at the 1,024 cap while live path and container entries survive", async () => {
+      const { handlers } = await load();
+      dockerChecks.answer = (respond) => respond("");
+      await stopText(handlers);
+
+      const dir = sandbox();
+      const liveContainerId = "4d".repeat(32);
+      const liveContainerShort = liveContainerId.slice(0, 12);
+      const liveFile = join(dir, "live-0001");
+      const staleWorktree = join(dir, "stale-worktree");
+      const staleScratch = join(dir, "stale-scratch");
+      const staleTempDir = join(dir, "stale-temp-dir");
+      const staleTempFile = join(dir, "stale-temp-file");
+      const fillerFor = (index: number) => join(dir, `filler-${String(index).padStart(4, "0")}`);
+      writeFileSync(liveFile, "");
+
+      await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "ledger-reclaim-container",
+          input: { command: "docker run -d --rm img" },
+          content: [{ type: "text", text: `${liveContainerId}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+
+      await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "ledger-reclaim-live-file",
+          input: { command: "mktemp" },
+          content: [{ type: "text", text: `${liveFile}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+
+      await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "ledger-reclaim-stale-worktree",
+          input: { command: "git worktree add stale-worktree" },
+          content: [],
+          isError: false,
+        },
+        { cwd: dir },
+      );
+
+      await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "ledger-reclaim-stale-scratch",
+          input: { command: "docks-kit scratch new stale" },
+          content: [{ type: "text", text: `${staleScratch}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+
+      await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "ledger-reclaim-stale-tempdir",
+          input: { command: "mktemp -d" },
+          content: [{ type: "text", text: `${staleTempDir}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+
+      await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "ledger-reclaim-stale-tempfile",
+          input: { command: "mktemp" },
+          content: [{ type: "text", text: `${staleTempFile}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+
+      for (let index = 1; index <= 1022; index += 1) {
+        const path = fillerFor(index);
+        writeFileSync(path, "");
+        await handlers.get("tool_result")?.(
+          {
+            toolName: "bash",
+            toolCallId: `ledger-reclaim-filler-${index}`,
+            input: { command: "mktemp" },
+            content: [{ type: "text", text: `${path}\n` }],
+            isError: false,
+          },
+          { cwd: "/w" },
+        );
+      }
+
+      mkdirSync(staleWorktree, { recursive: true });
+      mkdirSync(staleScratch, { recursive: true });
+      mkdirSync(staleTempDir, { recursive: true });
+      writeFileSync(staleTempFile, "");
+
+      dockerChecks.answer = (respond) => respond("present\n");
+      const stop = await stopText(handlers);
+      expect(stop).toContain(liveContainerShort);
+      expect(stop).toContain(liveFile);
+      expect(stop).toContain(fillerFor(1));
+      expect(stop).toContain(fillerFor(1022));
+      expect(stop).not.toContain(staleWorktree);
+      expect(stop).not.toContain(staleScratch);
+      expect(stop).not.toContain(staleTempDir);
+      expect(stop).not.toContain(staleTempFile);
+    });
+
+    it("bounds live pendingLedger entries at 1,024 FIFO when all entries still exist", async () => {
+      const { handlers } = await load();
+      dockerChecks.answer = (respond) => respond("");
+      await stopText(handlers);
+
+      const dir = sandbox();
+      const fileFor = (index: number) => join(dir, `tmp-${String(index).padStart(4, "0")}`);
+      for (let index = 1; index <= 1025; index += 1) {
+        writeFileSync(fileFor(index), "");
+        await handlers.get("tool_result")?.(
+          {
+            toolName: "bash",
+            toolCallId: `ledger-live-${index}`,
+            input: { command: "mktemp" },
+            content: [{ type: "text", text: `${fileFor(index)}\n` }],
+            isError: false,
+          },
+          { cwd: "/w" },
+        );
+      }
+
+      const stop = await stopText(handlers);
+      expect(stop).not.toContain(fileFor(1));
+      for (let index = 2; index <= 1025; index += 1) {
+        expect(stop).toContain(fileFor(index));
+      }
+    });
   });
 
   it.skipIf(process.platform === "win32")(
@@ -2568,7 +2835,13 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
 
   function pluginCopy(root: string, version: string): string {
     mkdirSync(join(root, "extensions"), { recursive: true });
-    for (const file of ["hygiene.ts", "hygiene-core.ts", "docks-kit-cli-core.ts"]) {
+    for (const file of [
+      "hygiene.ts",
+      "hygiene-core.ts",
+      "hygiene-shell-core.ts",
+      "hygiene-sweep-core.ts",
+      "docks-kit-cli-core.ts",
+    ]) {
       writeFileSync(join(root, "extensions", file), readFileSync(join(EXTENSIONS_DIR, file)));
     }
     writeFileSync(
@@ -2769,4 +3042,76 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
       expect(failure.message).not.toContain(absent);
     },
   );
+
+  it("does not let an older before_agent_start clear a newer session_start cliNotice", async () => {
+    homeWithFreshSweep();
+    const bin1 = sandbox();
+    const gate1 = join(bin1, "gate1");
+    const launcher1 = join(bin1, "docks-kit");
+    writeFileSync(
+      launcher1,
+      `#!/bin/sh\nwhile [ -d '${bin1}' ] && [ ! -e '${gate1}' ]; do sleep 0.02; done\nprintf '%s\\n' '1.2.9'\n`,
+    );
+    chmodSync(launcher1, 0o755);
+
+    const bin2 = sandbox();
+    const launcher2 = join(bin2, "docks-kit");
+    writeFileSync(launcher2, "#!/bin/sh\nprintf '%s\\n' '1.10.0'\n");
+    chmodSync(launcher2, 0o755);
+
+    const loaded = await loadFrom(npmInstall());
+    vi.stubEnv("PATH", `${bin1}:/usr/bin:/bin`);
+    await loaded.handlers.get("session_start")?.({}, { cwd: "/w" });
+
+    const firstPrompt = loaded.handlers.get("before_agent_start")?.(PROMPT_EVENT, { cwd: "/w" });
+
+    vi.stubEnv("PATH", `${bin2}:/usr/bin:/bin`);
+    await loaded.handlers.get("session_start")?.({}, { cwd: "/w" });
+    writeFileSync(gate1, "");
+
+    const firstNotice = await versionNotice(loaded, await firstPrompt);
+    expect(firstNotice).toContain(`bun add -g docks-kit@${PLUGIN_VERSION}`);
+
+    const secondNotice = await versionNotice(loaded);
+    expect(secondNotice).toContain("omp plugin upgrade docks-kit-omp");
+
+    expect(
+      await loaded.handlers.get("before_agent_start")?.(PROMPT_EVENT, { cwd: "/w" }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ["0.44.0-rc.2", "0.44.0-rc.1", "bun add -g docks-kit@0.44.0-rc.2"],
+    ["0.44.0-rc.2", "0.44.0-rc.10", "omp plugin upgrade docks-kit-omp"],
+    ["0.44.0-rc.2", "0.44.0-rc.2", undefined],
+    ["0.44.0-alpha", "0.44.0-beta", "omp plugin upgrade docks-kit-omp"],
+    ["0.44.0-alpha.1", "0.44.0-alpha", "bun add -g docks-kit@0.44.0-alpha.1"],
+    ["0.44.0-alpha.beta", "0.44.0-alpha.1", "bun add -g docks-kit@0.44.0-alpha.beta"],
+    ["0.44.0", "0.44.0-rc.1", "bun add -g docks-kit@0.44.0"],
+    ["0.44.0-rc.1", "0.44.0", "omp plugin upgrade docks-kit-omp"],
+    ["1.0.0-rc.1", "1.0.0-rc.01", undefined],
+    ["1.3.0", "1.0.0-rc.01", undefined],
+    ["1.0.0-rc.4", "1.0.0-rc..4", undefined],
+    ["1.3.0", "1.0.0-rc..4", undefined],
+    ["1.0.0-rc.1", "1.0.0-rc_1", undefined],
+    ["1.3.0", "1.0.0-rc_1", undefined],
+  ])(
+    "compares prerelease versions accurately (%s plugin vs %s CLI)",
+    async (pluginVersion, cliVersion, expected) => {
+      cliOnPath(cliVersion);
+      const notice = await cliVersionNotice(pluginVersion);
+      if (expected === undefined) expect(notice).toBeUndefined();
+      else expect(notice).toContain(expected);
+    },
+  );
+
+  it("returns undefined from cliVersionNotice when running the CLI rejects", async () => {
+    const bin = sandbox();
+    const broken = join(bin, "docks-kit");
+    writeFileSync(broken, "#!/nonexistent/docks-kit-interpreter-missing\n");
+    chmodSync(broken, 0o755);
+    vi.stubEnv("PATH", bin);
+
+    await expect(cliVersionNotice(PLUGIN_VERSION)).resolves.toBeUndefined();
+  });
 });

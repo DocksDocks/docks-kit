@@ -1,278 +1,44 @@
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
-  constants,
   copyFileSync,
+  cpSync,
   existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import {
-  delimiter,
-  dirname,
-  isAbsolute,
-  join,
-  posix,
-  relative,
-  resolve,
-  sep,
-  win32,
-} from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { expect, onTestFinished } from "vitest";
 
 import { isObject, parseJson } from "../../src/runtime/jq";
 import type { Json, JsonObject } from "../../src/runtime/sharedTypes";
+import type { QualifyHooks } from "../../scripts/omp-qualify";
+import type { SmokeHooks } from "../../../.agents/skills/verify/scripts/omp-smoke";
 import { shellQuote } from "../../../.agents/skills/verify/scripts/smokeLauncher";
 import { socketFileName } from "../../talk/transport/endpoint";
 import { BUN_RUNTIME } from "./cliEntry";
-import { gitEnv } from "./gitFixture";
 import { REPO_DIR } from "./goldenResources";
 import { registerSuiteCleanup } from "./suiteCleanup";
 
 export const WINDOWS = process.platform === "win32";
 export const SCRIPT = join(REPO_DIR, "cli", "scripts", "omp-qualify.ts");
+const SMOKE_SCRIPT = join(REPO_DIR, ".agents", "skills", "verify", "scripts", "omp-smoke.ts");
+const SCAN_SCRIPT = join(
+  REPO_DIR,
+  ".agents",
+  "skills",
+  "verify",
+  "scripts",
+  "smokeRegistryScan.ts",
+);
+export const REAL_LAUNCHER = join(REPO_DIR, "docks-kit");
 export const PLATFORM_LINE = "omp-qualify.ts runs on Linux and macOS only";
-
-function normalizeReplacementKey(rawKey: string): string {
-  if (rawKey === "" || rawKey.includes("\0")) {
-    throw new Error(`checkoutCopy replacement path is invalid: ${JSON.stringify(rawKey)}`);
-  }
-  if (
-    isAbsolute(rawKey) ||
-    posix.isAbsolute(rawKey) ||
-    rawKey.startsWith("/") ||
-    (WINDOWS && (win32.isAbsolute(rawKey) || rawKey.startsWith("\\") || /^[A-Za-z]:/.test(rawKey)))
-  ) {
-    throw new Error(`checkoutCopy replacement path must be relative: ${rawKey}`);
-  }
-  const candidate = WINDOWS ? rawKey.replaceAll("\\", "/") : rawKey;
-  if (candidate.split("/").includes("..")) {
-    throw new Error(`checkoutCopy replacement path must not contain "..": ${rawKey}`);
-  }
-  const normalized = posix.normalize(candidate);
-  if (
-    normalized === "" ||
-    normalized === "." ||
-    normalized === ".." ||
-    normalized.startsWith("/") ||
-    normalized.startsWith("../") ||
-    normalized.endsWith("/")
-  ) {
-    throw new Error(`checkoutCopy replacement path is invalid: ${rawKey}`);
-  }
-  if (normalized === "node_modules" || normalized.startsWith("node_modules/")) {
-    throw new Error(`checkoutCopy cannot replace inside node_modules: ${rawKey}`);
-  }
-  return normalized;
-}
-
-function normalizeReplacements(
-  replace: Readonly<Record<string, string | null>>,
-): ReadonlyMap<string, string | null> {
-  const normalized = new Map<string, string | null>();
-  for (const [rawKey, value] of Object.entries(replace)) {
-    const key = normalizeReplacementKey(rawKey);
-    if (normalized.has(key)) {
-      throw new Error(`checkoutCopy received duplicate replacement key: ${rawKey} -> ${key}`);
-    }
-    normalized.set(key, value);
-  }
-  return normalized;
-}
-
-function isStrictlyInside(rootReal: string, candidateReal: string): boolean {
-  const rel = relative(rootReal, candidateReal);
-  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
-}
-
-function assertContainedSegments(
-  root: string,
-  rootReal: string,
-  rel: string,
-  side: "source" | "destination",
-  segments: readonly string[],
-  requireDirectory = false,
-): boolean {
-  let current = root;
-  for (let index = 0; index < segments.length; index += 1) {
-    current = join(current, segments[index]);
-    const stat = lstatSync(current, { throwIfNoEntry: false });
-    if (stat === undefined) return false;
-    if (stat.isSymbolicLink()) {
-      throw new Error(`checkoutCopy refuses symlink in ${side}: ${rel}`);
-    }
-    let resolved: string;
-    try {
-      resolved = realpathSync(current);
-    } catch {
-      throw new Error(`checkoutCopy refuses unresolvable path in ${side}: ${rel}`);
-    }
-    if (!isStrictlyInside(rootReal, resolved)) {
-      throw new Error(`checkoutCopy refuses path outside ${side}: ${rel}`);
-    }
-    if (!stat.isDirectory() && (requireDirectory || index < segments.length - 1)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function assertContainedDir(
-  rootReal: string,
-  dirPath: string,
-  rel: string,
-  side: "source" | "destination",
-): void {
-  let resolved: string;
-  try {
-    resolved = realpathSync(dirPath);
-  } catch {
-    throw new Error(`checkoutCopy refuses unresolvable path in ${side}: ${rel}`);
-  }
-  const contained = rel.includes("/")
-    ? isStrictlyInside(rootReal, resolved)
-    : resolved === rootReal;
-  if (!contained) {
-    throw new Error(`checkoutCopy refuses path outside ${side}: ${rel}`);
-  }
-}
-
-export function copyCheckoutTree(
-  sourceRoot: string,
-  destinationRoot: string,
-  replace: Readonly<Record<string, string | null>> = {},
-): string {
-  const normalized = normalizeReplacements(replace);
-  if (destinationRoot.length === 0) {
-    throw new Error("checkoutCopy requires a non-empty destination");
-  }
-  const destination = resolve(destinationRoot);
-  if (lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) {
-    throw new Error(`checkoutCopy refuses symlink in destination: ${destinationRoot}`);
-  }
-  mkdirSync(destination, { recursive: true });
-  const sourceRootReal = realpathSync(sourceRoot);
-  const destinationRootReal = realpathSync(destination);
-  for (const [rel] of normalized) {
-    const segments = rel.split("/");
-    assertContainedSegments(sourceRoot, sourceRootReal, rel, "source", segments);
-    assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
-  }
-  const listed = spawnSync(
-    "git",
-    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-    { cwd: sourceRoot, env: gitEnv(), encoding: "utf8" },
-  );
-  if (listed.error !== undefined) throw listed.error;
-  if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
-  const written = new Set<string>();
-  for (const rawFile of new Set(listed.stdout.split("\0").filter(Boolean))) {
-    const rel = WINDOWS ? rawFile.replaceAll("\\", "/") : rawFile;
-    if (rel === "node_modules" || rel.startsWith("node_modules/")) continue;
-    const segments = rel.split("/");
-    const parentSegments = segments.slice(0, -1);
-    const source = join(sourceRoot, rel);
-    const target = join(destination, rel);
-    const replacement = normalized.get(rel);
-    if (replacement === null) {
-      written.add(rel);
-      continue;
-    }
-    if (replacement !== undefined) {
-      const parentExists = assertContainedSegments(
-        sourceRoot,
-        sourceRootReal,
-        rel,
-        "source",
-        parentSegments,
-        true,
-      );
-      const stat = parentExists ? lstatSync(source, { throwIfNoEntry: false }) : undefined;
-      assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
-      mkdirSync(dirname(target), { recursive: true });
-      assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
-      writeFileSync(target, replacement);
-      if (!WINDOWS && stat !== undefined && stat.isFile()) {
-        chmodSync(target, stat.mode & 0o777);
-      }
-      written.add(rel);
-      continue;
-    }
-    if (!assertContainedSegments(sourceRoot, sourceRootReal, rel, "source", parentSegments, true)) {
-      continue;
-    }
-    if (parentSegments.length > 0) {
-      assertContainedDir(sourceRootReal, dirname(source), rel, "source");
-    }
-    const stat = lstatSync(source, { throwIfNoEntry: false });
-    if (stat === undefined) continue;
-    if (stat.isSymbolicLink()) {
-      let resolved: string;
-      try {
-        resolved = realpathSync(source);
-      } catch {
-        continue;
-      }
-      if (!isStrictlyInside(sourceRootReal, resolved)) continue;
-      const resolvedStat = lstatSync(resolved, { throwIfNoEntry: false });
-      if (resolvedStat === undefined || !resolvedStat.isFile()) continue;
-      assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
-      mkdirSync(dirname(target), { recursive: true });
-      assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
-      try {
-        copyFileSync(resolved, target, constants.COPYFILE_FICLONE);
-      } catch (error) {
-        if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
-        throw error;
-      }
-      if (!WINDOWS) chmodSync(target, resolvedStat.mode & 0o777);
-      continue;
-    }
-    if (!stat.isFile()) continue;
-    let sourceReal: string;
-    try {
-      sourceReal = realpathSync(source);
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
-      throw error;
-    }
-    if (!isStrictlyInside(sourceRootReal, sourceReal)) {
-      throw new Error(`checkoutCopy refuses path outside source: ${rel}`);
-    }
-    assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
-    mkdirSync(dirname(target), { recursive: true });
-    assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
-    try {
-      copyFileSync(sourceReal, target, constants.COPYFILE_FICLONE);
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
-      throw error;
-    }
-    if (!WINDOWS) chmodSync(target, stat.mode & 0o777);
-  }
-  for (const [rel, text] of normalized) {
-    if (text === null || written.has(rel)) continue;
-    const segments = rel.split("/");
-    assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
-    const target = join(destination, rel);
-    mkdirSync(dirname(target), { recursive: true });
-    assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
-    writeFileSync(target, text);
-  }
-  const sourceModules = join(sourceRoot, "node_modules");
-  if (existsSync(sourceModules)) {
-    symlinkSync(sourceModules, join(destination, "node_modules"), WINDOWS ? "junction" : undefined);
-  }
-  return destination;
-}
 
 export const CASE_TIMEOUT_MS = 120_000;
 
@@ -289,6 +55,41 @@ interface QualifyOptions {
   readonly reportPath?: string;
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string>>;
+}
+
+export interface StallLookupHook {
+  readonly marker: string;
+  readonly fragment: string;
+  readonly settled?: number;
+}
+
+export interface QualifyShimOptions {
+  readonly repo?: string;
+  readonly launcher?: string;
+  readonly smokeScript?: string;
+  readonly smokeModes?: QualifyHooks["smokeModes"];
+  readonly smokeTimeoutMs?: number;
+  readonly smokeGraceMs?: number;
+  readonly sweepCutoffMs?: number;
+  readonly launcherTimeoutMs?: number;
+  readonly activeWaitMs?: number;
+  readonly registryPauseDir?: string;
+  readonly rootsProbeFile?: string;
+  readonly stallLookup?: StallLookupHook;
+  readonly extraImports?: readonly string[];
+  readonly runnersExpr?: string;
+}
+
+export interface SmokeShimOptions {
+  readonly launcher?: string;
+  readonly registryTimeoutMs?: SmokeHooks["registryTimeoutMs"];
+  readonly groupPhaseMs?: number;
+  readonly daemonPhaseMs?: number;
+  readonly sweepCutoffMs?: number;
+  readonly cleanupBudgetMs?: number;
+  readonly stallBarrier?: boolean;
+  readonly requireCompletedPoll?: boolean;
+  readonly stallLookup?: StallLookupHook;
 }
 
 function callLog(stub: string): string {
@@ -339,49 +140,34 @@ export function expectSummary(run: Run, line: string, code: number): void {
   expect(run.code).toBe(code);
 }
 
-function registryPause(dir: string): string {
+function stallLookupExpr(stall: StallLookupHook): string {
+  const lookups = JSON.stringify(`${stall.marker}.lookups`);
+  const settled = stall.settled ?? 0;
+  return [
+    "async (targetPath: string) => {",
+    `  if (existsSync(${JSON.stringify(stall.marker)}) && targetPath.includes(${JSON.stringify(stall.fragment)})) {`,
+    `    appendFileSync(${lookups}, \`\${targetPath}\\n\`);`,
+    `    if (readFileSync(${lookups}, "utf8").split("\\n").filter(Boolean).length > ${String(settled)})`,
+    "      return Promise.withResolvers<never>().promise;",
+    "  }",
+    "  return lstatAsync(targetPath);",
+    "}",
+  ].join("\n");
+}
+
+function registryPauseExpr(dir: string): string {
   const paused = JSON.stringify(join(dir, "paused"));
   const release = JSON.stringify(join(dir, "release"));
   return [
+    "async () => {",
     `  writeFileSync(${paused}, "", { flag: "wx" });`,
     `  for (let step = 0; step < ${String(LIFETIME_STEPS)} && lstatSync(${release}, { throwIfNoEntry: false }) === undefined; step += 1) {`,
     "    const pause = Promise.withResolvers<void>();",
     "    setTimeout(pause.resolve, 100);",
     "    await pause.promise;",
     "  }",
-    "",
+    "}",
   ].join("\n");
-}
-
-export function replaceOnce(
-  source: string,
-  pattern: string | RegExp,
-  replacement: (match: string) => string,
-): string {
-  let matches = 0;
-  const copy = source.replaceAll(pattern, (match) => {
-    matches += 1;
-    return replacement(match);
-  });
-  if (matches !== 1)
-    throw new Error(`expected one fixture match for ${String(pattern)}, found ${matches}`);
-  return copy;
-}
-
-function fixtureDeadlines(
-  source: string,
-  times: Readonly<Record<string, string | undefined>>,
-): string {
-  let copy = source;
-  for (const [name, value] of Object.entries(times)) {
-    if (value === undefined) continue;
-    copy = replaceOnce(
-      copy,
-      new RegExp(`^const ${name} = [\\d_]+;$`, "gm"),
-      () => `const ${name} = ${value};`,
-    );
-  }
-  return copy;
 }
 
 export function smokeModes(run: Run): JsonObject[] {
@@ -421,7 +207,13 @@ export function presentLines(run: Run): string[] {
     .filter((line) => typeof line === "string");
 }
 
-export function stubDriver(records: string, extra: readonly string[] = []): string[] {
+export function stubDriver(
+  records: string,
+  extra: readonly string[] = [],
+  launcherPath?: string,
+): string[] {
+  const launcherExpr =
+    launcherPath === undefined ? "`${values.repo}/docks-kit`" : JSON.stringify(launcherPath);
   return [
     'import { appendFileSync, chmodSync, existsSync, writeFileSync } from "node:fs";',
     'import { spawnSync } from "node:child_process";',
@@ -439,7 +231,7 @@ export function stubDriver(records: string, extra: readonly string[] = []): stri
     "let code = 0;",
     ...extra,
     "for (const folder of [scratch, registry]) {",
-    '  spawnSync(`${values.repo}/docks-kit`, ["scratch", "remove", folder]);',
+    `  spawnSync(${launcherExpr}, ["scratch", "remove", folder]);`,
     "  if (existsSync(folder)) {",
     "    console.log(`cleanup: unconfirmed ${folder}: the launcher did not remove it`);",
     "    code = 3;",
@@ -515,6 +307,208 @@ export function createQualifyFixture() {
     writeFileSync(path, `#!/bin/sh\n${body}\n`);
     chmodSync(path, 0o755);
     return path;
+  }
+
+  function wrapLauncher(lines: readonly string[]): string {
+    return writeExecutable(
+      "docks-kit",
+      [...lines, `exec ${shellQuote(REAL_LAUNCHER)} "$@"`].join("\n"),
+    );
+  }
+
+  function miniRepo(
+    options: {
+      readonly config?: string | null;
+      readonly models?: string | null;
+      readonly copyPlugin?: boolean;
+    } = {},
+  ): string {
+    stubCount += 1;
+    const dir = join(root, `${String(stubCount)}-repo`);
+    const ompDir = join(dir, "SoT", ".omp");
+    mkdirSync(ompDir, { recursive: true });
+    const sourceOmp = join(REPO_DIR, "SoT", ".omp");
+    if (options.config !== null) {
+      if (options.config === undefined)
+        copyFileSync(join(sourceOmp, "config.yml"), join(ompDir, "config.yml"));
+      else writeFileSync(join(ompDir, "config.yml"), options.config);
+    }
+    if (options.models !== null) {
+      if (options.models === undefined)
+        copyFileSync(join(sourceOmp, "models.yml"), join(ompDir, "models.yml"));
+      else writeFileSync(join(ompDir, "models.yml"), options.models);
+    }
+    if (options.copyPlugin === true) {
+      cpSync(join(sourceOmp, "plugin"), join(ompDir, "plugin"), { recursive: true });
+    }
+    return dir;
+  }
+
+  function writeStubDriver(lines: readonly string[]): string {
+    stubCount += 1;
+    const path = join(root, `${String(stubCount)}-driver.ts`);
+    writeFileSync(path, `${lines.join("\n")}\n`);
+    return path;
+  }
+
+  function writeSmokeShim(options: SmokeShimOptions = {}): string {
+    let scanShimPath: string | undefined;
+    if (options.requireCompletedPoll === true || options.registryTimeoutMs !== undefined) {
+      stubCount += 1;
+      scanShimPath = join(root, `${String(stubCount)}-scan-shim.ts`);
+      const scanFields: string[] = [];
+      if (options.registryTimeoutMs !== undefined)
+        scanFields.push(`registryTimeoutMs: ${String(options.registryTimeoutMs)}`);
+      if (options.requireCompletedPoll === true) scanFields.push("requireCompletedPoll: true");
+      writeFileSync(
+        scanShimPath,
+        [
+          `import { runScanChild } from ${JSON.stringify(SCAN_SCRIPT)};`,
+          `process.exit(await runScanChild(process.argv[2] ?? "", { ${scanFields.join(", ")} }));`,
+          "",
+        ].join("\n"),
+      );
+    }
+    stubCount += 1;
+    const path = join(root, `${String(stubCount)}-smoke-shim.ts`);
+    const imports = [`import { runSmoke } from ${JSON.stringify(SMOKE_SCRIPT)};`];
+    if (options.stallLookup !== undefined) {
+      imports.push(
+        'import { appendFileSync, existsSync, readFileSync } from "node:fs";',
+        'import { lstat as lstatAsync } from "node:fs/promises";',
+      );
+    }
+    const fields: string[] = [];
+    if (options.launcher !== undefined)
+      fields.push(`launcher: ${JSON.stringify(options.launcher)}`);
+    if (scanShimPath !== undefined) fields.push(`scanChildScript: ${JSON.stringify(scanShimPath)}`);
+    if (options.registryTimeoutMs !== undefined)
+      fields.push(`registryTimeoutMs: ${String(options.registryTimeoutMs)}`);
+    if (options.groupPhaseMs !== undefined)
+      fields.push(`groupPhaseMs: ${String(options.groupPhaseMs)}`);
+    if (options.daemonPhaseMs !== undefined)
+      fields.push(`daemonPhaseMs: ${String(options.daemonPhaseMs)}`);
+    if (options.sweepCutoffMs !== undefined)
+      fields.push(`sweepCutoffMs: ${String(options.sweepCutoffMs)}`);
+    if (options.cleanupBudgetMs !== undefined)
+      fields.push(`cleanupBudgetMs: ${String(options.cleanupBudgetMs)}`);
+    if (options.stallBarrier === true) fields.push("stallBarrier: true");
+    if (options.stallLookup !== undefined)
+      fields.push(`lstat: ${stallLookupExpr(options.stallLookup)}`);
+    writeFileSync(
+      path,
+      [
+        ...imports,
+        `process.exit(await runSmoke(process.argv.slice(2), {`,
+        ...fields.map((field) => `  ${field},`),
+        "}));",
+        "",
+      ].join("\n"),
+    );
+    return path;
+  }
+
+  function writeQualifyShim(options: QualifyShimOptions = {}): string {
+    stubCount += 1;
+    const path = join(root, `${String(stubCount)}-qualify-shim.ts`);
+    const imports = [
+      `import { runQualify } from ${JSON.stringify(SCRIPT)};`,
+      ...(options.extraImports ?? []),
+    ];
+    if (
+      options.registryPauseDir !== undefined ||
+      options.rootsProbeFile !== undefined ||
+      options.stallLookup !== undefined
+    ) {
+      imports.push(
+        'import { appendFileSync, existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";',
+      );
+    }
+    if (options.stallLookup !== undefined) {
+      imports.push('import { lstat as lstatAsync } from "node:fs/promises";');
+    }
+    const fields: string[] = [];
+    if (options.repo !== undefined) fields.push(`repo: ${JSON.stringify(options.repo)}`);
+    if (options.launcher !== undefined)
+      fields.push(`launcher: ${JSON.stringify(options.launcher)}`);
+    if (options.smokeScript !== undefined)
+      fields.push(`smokeScript: ${JSON.stringify(options.smokeScript)}`);
+    if (options.smokeModes !== undefined)
+      fields.push(`smokeModes: ${JSON.stringify(options.smokeModes)}`);
+    if (options.smokeTimeoutMs !== undefined)
+      fields.push(`smokeTimeoutMs: ${String(options.smokeTimeoutMs)}`);
+    if (options.smokeGraceMs !== undefined)
+      fields.push(`smokeGraceMs: ${String(options.smokeGraceMs)}`);
+    if (options.sweepCutoffMs !== undefined)
+      fields.push(`sweepCutoffMs: ${String(options.sweepCutoffMs)}`);
+    if (options.launcherTimeoutMs !== undefined)
+      fields.push(`launcherTimeoutMs: ${String(options.launcherTimeoutMs)}`);
+    if (options.activeWaitMs !== undefined)
+      fields.push(`activeWaitMs: ${String(options.activeWaitMs)}`);
+    if (options.registryPauseDir !== undefined)
+      fields.push(`beforeRegistry: ${registryPauseExpr(options.registryPauseDir)}`);
+    if (options.rootsProbeFile !== undefined)
+      fields.push(
+        `onReadRemovalRoots: () => appendFileSync(${JSON.stringify(options.rootsProbeFile)}, "omp-qualify\\n")`,
+      );
+    if (options.stallLookup !== undefined)
+      fields.push(`lstat: ${stallLookupExpr(options.stallLookup)}`);
+    if (options.runnersExpr !== undefined) fields.push(`runners: ${options.runnersExpr}`);
+    writeFileSync(
+      path,
+      [
+        ...imports,
+        `process.exit(await runQualify(process.argv.slice(2), {`,
+        ...fields.map((field) => `  ${field},`),
+        "}));",
+        "",
+      ].join("\n"),
+    );
+    return path;
+  }
+
+  function smokeShim(
+    options: {
+      readonly deadlineMs?: number;
+      readonly graceMs?: number;
+      readonly modes?: QualifyHooks["smokeModes"];
+      readonly repo?: string;
+      readonly launcher?: string;
+      readonly registryPauseDir?: string;
+      readonly rootsProbeFile?: string;
+      readonly stallBarrier?: boolean;
+      readonly stallQualifyLookup?: StallLookupHook;
+      readonly stallSmokeLookup?: StallLookupHook;
+    },
+    driver?: readonly string[],
+  ): string {
+    expectShortTemporaryRoot();
+    const smokeScriptPath =
+      driver === undefined
+        ? writeSmokeShim({
+            launcher: options.launcher,
+            registryTimeoutMs: 3_000,
+            groupPhaseMs: 3_000,
+            daemonPhaseMs: 6_000,
+            sweepCutoffMs: 8_000,
+            cleanupBudgetMs: 13_000,
+            stallBarrier: options.stallBarrier,
+            requireCompletedPoll: true,
+            stallLookup: options.stallSmokeLookup,
+          })
+        : writeStubDriver(driver);
+    return writeQualifyShim({
+      repo: options.repo,
+      launcher: options.launcher,
+      smokeScript: smokeScriptPath,
+      smokeModes: options.modes,
+      smokeTimeoutMs: options.deadlineMs,
+      smokeGraceMs: options.graceMs,
+      sweepCutoffMs: 2_000,
+      registryPauseDir: options.registryPauseDir,
+      rootsProbeFile: options.rootsProbeFile,
+      stallLookup: options.stallQualifyLookup,
+    });
   }
 
   function stubOmp(commands: {
@@ -611,116 +605,14 @@ export function createQualifyFixture() {
     return release;
   }
 
-  function checkoutCopy(replace: Readonly<Record<string, string | null>>): string {
-    stubCount += 1;
-    return copyCheckoutTree(REPO_DIR, join(root, `${String(stubCount)}-checkout`), replace);
-  }
-
   function removeAfterTest(paths: () => readonly string[]): void {
     onTestFinished(() => {
       for (const path of paths())
         if (existsSync(path))
-          spawnSync(join(REPO_DIR, "docks-kit"), ["scratch", "remove", path], {
+          spawnSync(REAL_LAUNCHER, ["scratch", "remove", path], {
             env: { ...process.env, HOME: home, TMPDIR: temporary },
           });
     }, CASE_TIMEOUT_MS);
-  }
-
-  function smokeCopy(
-    times: {
-      deadline?: string;
-      grace?: string;
-      modes?: readonly string[];
-      registryPause?: string;
-      stallBarrier?: boolean;
-      rootsProbe?: string;
-      stallLookup?: {
-        readonly program: string;
-        readonly marker: string;
-        readonly fragment: string;
-        readonly settled?: number;
-      };
-    },
-    driver?: readonly string[],
-  ): string {
-    expectShortTemporaryRoot();
-    let qualifier = fixtureDeadlines(readFileSync(SCRIPT, "utf8"), {
-      SMOKE_TIMEOUT_MS: times.deadline,
-      SMOKE_GRACE_MS: times.grace,
-      SWEEP_CUTOFF_MS: "2_000",
-    });
-    if (times.modes !== undefined) {
-      qualifier = replaceOnce(
-        qualifier,
-        /^const SMOKE_MODES = \[[^\]]*\] as const;$/gm,
-        () => `const SMOKE_MODES = ${JSON.stringify(times.modes)} as const;`,
-      );
-    }
-    if (times.registryPause !== undefined) {
-      const pause = registryPause(times.registryPause);
-      qualifier = replaceOnce(
-        qualifier,
-        /async function provisionRegistry\(\): Promise<\{ folder\?: string; failure\?: string \}> \{\n/g,
-        (header) => `${header}${pause}`,
-      );
-    }
-    const smokeFile = ".agents/skills/verify/scripts/omp-smoke.ts";
-    const scanFile = ".agents/skills/verify/scripts/smokeRegistryScan.ts";
-    let smoke =
-      driver === undefined
-        ? fixtureDeadlines(readFileSync(join(REPO_DIR, smokeFile), "utf8"), {
-            REGISTRY_TIMEOUT_MS: "3_000",
-            GROUP_PHASE_MS: "3_000",
-            DAEMON_PHASE_MS: "6_000",
-            SWEEP_CUTOFF_MS: "8_000",
-            CLEANUP_BUDGET_MS: "13_000",
-          })
-        : [...driver, ""].join("\n");
-    if (times.stallBarrier)
-      smoke = replaceOnce(
-        smoke,
-        "const pendingScans = new Set<Promise<unknown>>();",
-        () => "const pendingScans = new Set<Promise<unknown>>([new Promise(() => {})]);",
-      );
-    const replaced: Record<string, string> = {
-      "cli/scripts/omp-qualify.ts": qualifier,
-      [smokeFile]: smoke,
-    };
-    if (driver === undefined)
-      replaced[scanFile] = replaceOnce(
-        readFileSync(join(REPO_DIR, scanFile), "utf8"),
-        "for (;;) {\n    if (Date.now() >= stopAt) return undefined;",
-        () => `for (let completedPolls = 0; ; completedPolls++) {
-    if (Date.now() >= stopAt) {
-      if (completedPolls === 0) throw new Error("no completed registry poll");
-      return undefined;
-    }`,
-      );
-    if (times.rootsProbe !== undefined) {
-      const file = "cli/src/scratch/scratch.ts";
-      const source = readFileSync(join(REPO_DIR, file), "utf8");
-      const pattern =
-        /export const allowedRemovalRoots = Effect\.fnUntraced\(function\* \(input: \{[^}]*\}\) \{\n/g;
-      const probe = `  require("node:fs").appendFileSync(${JSON.stringify(times.rootsProbe)}, \`\${process.argv[1]}\\n\`);\n`;
-      replaced[file] = replaceOnce(source, pattern, (header) => `${header}${probe}`);
-    }
-    if (times.stallLookup !== undefined) {
-      const { program, marker, fragment, settled = 0 } = times.stallLookup;
-      const file = ".agents/skills/verify/scripts/smokeFolders.ts";
-      const source = readFileSync(join(REPO_DIR, file), "utf8");
-      const pattern = /export function pathState\([\s\S]*?\): Promise<PathState> \{\n/g;
-      const lookups = JSON.stringify(`${marker}.lookups`);
-      const stall = [
-        `  if (process.argv[1]?.endsWith(${JSON.stringify(program)}) && require("node:fs").existsSync(${JSON.stringify(marker)}) && path.includes(${JSON.stringify(fragment)})) {`,
-        `    require("node:fs").appendFileSync(${lookups}, \`\${path}\\n\`);`,
-        `    if (require("node:fs").readFileSync(${lookups}, "utf8").split("\\n").filter(Boolean).length > ${String(settled)})`,
-        "      lstat = () => Promise.withResolvers<never>().promise;",
-        "  }",
-        "",
-      ].join("\n");
-      replaced[file] = replaceOnce(source, pattern, (header) => `${header}${stall}`);
-    }
-    return checkoutCopy(replaced);
   }
 
   function hangingOmp(records: {
@@ -825,7 +717,6 @@ export function createQualifyFixture() {
         }),
       setups,
       sleepers: () => setups().map((setup) => setup.pid),
-
       folders: () => [
         ...new Set([
           ...fileLines(records.homes).map((path) => dirname(path)),
@@ -838,12 +729,15 @@ export function createQualifyFixture() {
   return {
     prepareFolders,
     writeExecutable,
+    wrapLauncher,
+    miniRepo,
+    writeSmokeShim,
+    writeQualifyShim,
+    smokeShim,
     stubOmp,
     qualify,
     releaseAfterTest,
-    checkoutCopy,
     removeAfterTest,
-    smokeCopy,
     hangingOmp,
     recordingOmp,
     hangingRecords,

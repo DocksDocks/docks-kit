@@ -766,4 +766,102 @@ describe.skipIf(process.platform === "win32")("the review-telemetry extension", 
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "copies spawn patterns defensively, omits routes when parentId is undefined, and clamps endedAt on backward clock steps",
+    async () => {
+      const home = tempDir("review-telemetry-hardening-");
+      cli(home, "on");
+      const enabledSince = telemetryEnabledSince(home);
+      if (enabledSince === undefined) throw new Error("telemetry did not turn on");
+      const shim = recorder(home);
+      const main = await extensionRegistrations<unknown>(EXTENSION);
+      const copySub = await extensionRegistrations<unknown>(EXTENSION);
+      const orphanSub = await extensionRegistrations<unknown>(EXTENSION);
+      const clockSub = await extensionRegistrations<unknown>(EXTENSION);
+
+      const copyCtx = {
+        agent: { kind: "sub", id: "CopySub", name: "code-reviewer", depth: 1, parentId: "CopyP" },
+        sessionManager: { getSessionId: () => "session-copy" },
+      };
+      const orphanCtx = {
+        agent: { kind: "sub", id: "OrphanSub", name: "code-reviewer", depth: 1 },
+        sessionManager: { getSessionId: () => "session-orphan" },
+      };
+      const clockCtx = {
+        agent: { kind: "sub", id: "ClockSub", name: "code-reviewer", depth: 1, parentId: "ClkP" },
+        sessionManager: { getSessionId: () => "session-clock" },
+      };
+
+      await withEnv(shim.env, async () => {
+        const patterns = ["orig/one:high", "orig/two:high"];
+        await handler(main, "before_subagent_spawn")(
+          { agent: "code-reviewer", patterns },
+          { agent: { kind: "main", id: "CopyP", name: "main", depth: 0 } },
+        );
+        patterns.splice(0, patterns.length, "mutated/bad:low");
+
+        await handler(main, "before_subagent_spawn")(
+          { agent: "code-reviewer", patterns: ["bogus/undefined-parent:high"] },
+          { agent: { kind: "main", id: "undefined", name: "main", depth: 0 } },
+        );
+
+        await handler(copySub, "before_agent_start")(
+          { reason: "prompt", prompt: `Review.\n${LINE}\n` },
+          copyCtx,
+        );
+        await handler(orphanSub, "before_agent_start")(
+          { reason: "prompt", prompt: `Review.\n${LINE}\n` },
+          orphanCtx,
+        );
+        const ts = Date.now() + 1;
+        await handler(copySub, "agent_end")(
+          { messages: [{ role: "user", timestamp: ts }, assistant(ts, "gpt-6.2-sol", 100)] },
+          copyCtx,
+        );
+        await handler(orphanSub, "agent_end")(
+          { messages: [{ role: "user", timestamp: ts }, assistant(ts, "gpt-6.2-sol", 100)] },
+          orphanCtx,
+        );
+
+        const startedAt = enabledSince + 500;
+        const nowSpy = vi.spyOn(Date, "now").mockReturnValue(startedAt);
+        try {
+          await handler(clockSub, "before_agent_start")(
+            { reason: "prompt", prompt: `Review.\n${LINE}\n` },
+            clockCtx,
+          );
+          nowSpy.mockReturnValue(startedAt - 400);
+          await handler(clockSub, "agent_end")(
+            {
+              messages: [
+                { role: "user", timestamp: startedAt },
+                assistant(startedAt, "gpt-6.2-sol", 100),
+              ],
+            },
+            clockCtx,
+          );
+        } finally {
+          nowSpy.mockRestore();
+        }
+      });
+
+      await vi.waitFor(() => expect(rows(home)).toHaveLength(3), WAIT);
+      const byKey = new Map(rows(home).map((row) => [row["dispatch_key"], row]));
+      expect(byKey.get("session-copy")).toMatchObject({
+        intended_route: "orig/one:high",
+        fallback_routes: '["orig/two:high"]',
+      });
+      expect(byKey.get("session-orphan")).toMatchObject({
+        intended_route: null,
+        fallback_routes: null,
+      });
+      expect(byKey.get("session-clock")).toMatchObject({
+        started_at: enabledSince + 500,
+        ended_at: enabledSince + 500,
+        duration_ms: 0,
+      });
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

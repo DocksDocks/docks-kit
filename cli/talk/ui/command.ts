@@ -545,10 +545,22 @@ export const makeFlowSlot = (ui: HostUi, options: FlowSlotOptions = {}): FlowSlo
           },
         },
       )
-      .catch((error: unknown) => {
-        // A failed mount ends the flow with its error.
-        settled.reject(error);
-      });
+      .then(
+        () => {
+          if (view.phase._tag === "Building" || view.phase._tag === "Accepting") {
+            view.phase.cancel();
+          } else if (view.phase._tag === "Pending") {
+            view.phase = SETTLED;
+            unobserve(flow, view);
+            controller.abort();
+            settled.resolve(ended);
+          }
+        },
+        (error: unknown) => {
+          // A failed mount ends the flow with its error.
+          settled.reject(error);
+        },
+      );
     return settled.promise;
   };
 

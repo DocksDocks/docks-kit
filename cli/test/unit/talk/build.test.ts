@@ -14,8 +14,14 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { GENERATED_HEADER, lexCode, loaderCallProblems } from "../../../scripts/build-talk";
-import { packageOfInput } from "../../../scripts/bundleLicenses";
+import {
+  BundleError,
+  GENERATED_HEADER,
+  lexCode,
+  licenseBanner,
+  loaderCallProblems,
+} from "../../../scripts/build-talk";
+import { packageOfInput, readPackageLicense } from "../../../scripts/bundleLicenses";
 import { BUN_RUNTIME } from "../../lib/cliEntry";
 import { REPO_DIR } from "../../lib/goldenResources";
 import { BUILD_TALK_SCRIPT, runTalkBuildFunction } from "../../lib/talkBuild";
@@ -224,6 +230,57 @@ describe("talk build license banner", () => {
     expect(result.stderr).toContain("MissingLicenseError: package inner ");
     expect(existsSync(join(outDir, "talk.js"))).toBe(false);
   });
+
+  it("normalizes CRLF license text and rejects duplicate section names in licenseBanner", () => {
+    const banner = licenseBanner([{ source: "pkg", text: "Line 1\r\nLine 2\r\n" }]);
+    expect(banner).not.toContain("\r");
+    expect(banner).toContain("== pkg ==\n\nLine 1\nLine 2\n\n*/\n");
+    expect(() =>
+      licenseBanner([
+        { source: "pkg", text: "MIT\n" },
+        { source: "pkg", text: "MIT\n" },
+      ]),
+    ).toThrow(BundleError);
+  });
+
+  it("rejects duplicate contributing package names in buildTalk", () => {
+    const entry = tempProject(
+      "dup-pkg",
+      [
+        'import { dup } from "dup";',
+        'import { outer } from "outer";',
+        "export const out = [dup(), outer()];",
+        "",
+      ].join("\n"),
+      {
+        dup: { code: 'export const dup = () => "top-" + Math.random();\n', license: "MIT top\n" },
+        outer: {
+          code: 'import { dup } from "dup";\nexport const outer = () => "o-" + dup();\n',
+          license: "MIT outer\n",
+        },
+        "outer/node_modules/dup": {
+          code: 'export const dup = () => "nested-" + Math.random();\n',
+          license: "MIT nested\n",
+        },
+      },
+    );
+    const outDir = tempDir("dup-pkg-out");
+    const result = buildOf(entry, outDir);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("2 copies of dup");
+    expect(existsSync(join(outDir, "talk.js"))).toBe(false);
+  });
+
+  it.each(["license", "Licence.md", "COPYING.txt", "copying"])(
+    "reads case-insensitive license filename variant %s",
+    (fileName) => {
+      const dir = tempDir(`lic-${fileName.replaceAll(".", "-")}`);
+      writeFileSync(join(dir, fileName), "Custom license text\n");
+      expect(readPackageLicense({ name: "variant-pkg", dir }, "talk.js")).toBe(
+        "Custom license text\n",
+      );
+    },
+  );
 });
 
 describe("talk build package of a metafile input", () => {

@@ -1307,4 +1307,33 @@ describe("a buffered escape right after a view-changing key (round 8)", () => {
     expect(h.tui.key("alt+t")).toBe(true);
     await flow;
   });
+
+  it("settles the flow slot when ctx.ui.custom resolves without calling factory or done", async () => {
+    const h = await harness();
+    const silentNoFactory: FlowUi = {
+      custom: async () => undefined,
+      notify: (text, level) => h.tui.ui.notify(text, level),
+    };
+    const endedNoFactory = await h.slot.run(silentNoFactory, h.services, {
+      _tag: "List",
+    });
+    expect(endedNoFactory).toEqual({ _tag: "Cancelled" });
+    expect(h.slot.isOpen()).toBe(false);
+
+    const silentNoDone: FlowUi = {
+      custom: async (factory) => {
+        factory(
+          { terminal: { columns: 80, rows: 30 } },
+          { symbols: { preset: "unicode" } },
+          {},
+          () => undefined,
+        );
+        return undefined;
+      },
+      notify: (text, level) => h.tui.ui.notify(text, level),
+    };
+    const endedNoDone = await h.slot.run(silentNoDone, h.services, { _tag: "List" });
+    expect(endedNoDone).toEqual({ _tag: "Cancelled" });
+    expect(h.slot.isOpen()).toBe(false);
+  });
 });

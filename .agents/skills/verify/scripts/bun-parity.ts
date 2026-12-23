@@ -905,8 +905,15 @@ export async function runParityMain(
     readonly tmpRoot?: string;
     readonly controller?: VerifierController;
     readonly removeFixture?: (path: string) => void;
+    readonly platform?: NodeJS.Platform;
   } = {},
 ): Promise<number> {
+  const platform = options.platform ?? process.platform;
+  if (platform === "win32") {
+    throw new Error(
+      "bun-parity requires macOS or Linux (POSIX shell fixtures are unsupported on Windows)",
+    );
+  }
   const controller = options.controller ?? new VerifierController();
   const removeFixture =
     options.removeFixture ?? ((dir: string) => rmSync(dir, { recursive: true, force: true }));

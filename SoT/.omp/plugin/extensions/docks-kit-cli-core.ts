@@ -7,6 +7,7 @@ const NOT_ON_PATH = "docks-kit is not on PATH; install docks-kit and run docks-k
 const UNRELEASED_VERSION = "0.0.0";
 const VERSION_CHECK_TIMEOUT_MS = 10_000;
 const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$/;
+const PRERELEASE_IDENTIFIER = /^(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)$/;
 
 class DocksKitNotOnPath extends Error {
   constructor() {
@@ -58,15 +59,50 @@ export function run(
   return promise;
 }
 
+function envSearchPath(env: NodeJS.ProcessEnv, windows: boolean): string {
+  if (!windows) return env["PATH"] ?? "";
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === "path" && value !== undefined && value !== "") return value;
+  }
+  return "";
+}
+
+function windowsPathEntries(searchPath: string): Array<string> {
+  const entries: Array<string> = [];
+  let index = 0;
+  while (index <= searchPath.length) {
+    if (searchPath[index] === '"') {
+      const close = searchPath.indexOf('"', index + 1);
+      if (close !== -1 && (close + 1 === searchPath.length || searchPath[close + 1] === ";")) {
+        entries.push(searchPath.slice(index + 1, close));
+        if (close + 1 === searchPath.length) break;
+        index = close + 2;
+        continue;
+      }
+    }
+    const next = searchPath.indexOf(";", index);
+    if (next === -1) {
+      entries.push(searchPath.slice(index).replaceAll('"', ""));
+      break;
+    }
+    entries.push(searchPath.slice(index, next).replaceAll('"', ""));
+    index = next + 1;
+  }
+  return entries;
+}
+
+function pathEntries(searchPath: string, windows: boolean): ReadonlyArray<string> {
+  return windows ? windowsPathEntries(searchPath) : searchPath.split(":");
+}
+
 export function resolveDocksKit(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): string {
   const windows = platform === "win32";
   const paths = windows ? win32 : posix;
-  const searchPath = env["PATH"] ?? env["Path"] ?? "";
-  for (const entry of searchPath.split(windows ? ";" : ":")) {
-    const directory = entry.replace(/^"(.*)"$/, "$1");
+  const searchPath = envSearchPath(env, windows);
+  for (const directory of pathEntries(searchPath, windows)) {
     if (directory === "" || !paths.isAbsolute(directory)) continue;
     const candidate = paths.join(directory, windows ? "docks-kit.exe" : "docks-kit");
     if (isRunnableFile(candidate, windows)) return candidate;
@@ -130,16 +166,50 @@ export function npmInstallVersion(packageRoot: string, home: string): string | u
   }
 }
 
+function parsePrerelease(raw: string | undefined): ReadonlyArray<string> | undefined {
+  if (raw === undefined) return [];
+  const parts = raw.slice(1).split(".");
+  return parts.every((part) => PRERELEASE_IDENTIFIER.test(part)) ? parts : undefined;
+}
+
+function comparePrerelease(
+  leftParts: ReadonlyArray<string>,
+  rightParts: ReadonlyArray<string>,
+): number {
+  const limit = Math.min(leftParts.length, rightParts.length);
+  for (let index = 0; index < limit; index += 1) {
+    const a = leftParts[index] ?? "";
+    const b = rightParts[index] ?? "";
+    if (a === b) continue;
+    const aNumeric = /^\d+$/.test(a);
+    const bNumeric = /^\d+$/.test(b);
+    if (aNumeric && bNumeric) {
+      const aValue = BigInt(a);
+      const bValue = BigInt(b);
+      if (aValue !== bValue) return aValue < bValue ? -1 : 1;
+      continue;
+    }
+    if (aNumeric !== bNumeric) return aNumeric ? -1 : 1;
+    return a < b ? -1 : 1;
+  }
+  return Math.sign(leftParts.length - rightParts.length);
+}
+
 function compareVersions(left: string, right: string): number | undefined {
   const a = RELEASE_VERSION.exec(left);
   const b = RELEASE_VERSION.exec(right);
   if (a === null || b === null) return undefined;
+  const aPre = parsePrerelease(a[4]);
+  const bPre = parsePrerelease(b[4]);
+  if (aPre === undefined || bPre === undefined) return undefined;
   for (const index of [1, 2, 3]) {
     const difference = Number(a[index]) - Number(b[index]);
     if (difference !== 0) return Math.sign(difference);
   }
-  if ((a[4] === undefined) === (b[4] === undefined)) return 0;
-  return a[4] === undefined ? 1 : -1;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+  return comparePrerelease(aPre, bPre);
 }
 
 function versionNotice(pluginVersion: string, cliVersion: string | undefined): string | undefined {
@@ -160,7 +230,12 @@ export async function cliVersionNotice(pluginVersion: string): Promise<string | 
   } catch {
     return versionNotice(pluginVersion, undefined);
   }
-  const result = await run(docksKit, ["--version"], { timeoutMs: VERSION_CHECK_TIMEOUT_MS });
+  let result: RunResult;
+  try {
+    result = await run(docksKit, ["--version"], { timeoutMs: VERSION_CHECK_TIMEOUT_MS });
+  } catch {
+    return undefined;
+  }
   if (result.code !== 0) return undefined;
   return versionNotice(pluginVersion, result.stdout.trim().split("\n")[0]?.trim() ?? "");
 }

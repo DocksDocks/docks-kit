@@ -3,9 +3,11 @@
  * Step 2): the process listener (`listener.ts`), the client (`client.ts`),
  * and the registry of this system (`registry.ts`).
  */
+import { posix } from "node:path";
 import { Context, Effect, Layer } from "effect";
 
 import { type Client, type PeerListing, type TalkListError, makeClient } from "./client";
+import { endpointKindFor } from "./endpoint";
 import { resolveRegistryFolder } from "./folder";
 import {
   type AdmissionCheck,
@@ -91,7 +93,9 @@ export class TalkTransport extends Context.Service<
   static readonly layer = (options: TalkTransportOptions = {}) =>
     Layer.unwrap(
       Effect.gen(function* () {
-        const folder = options.folder ?? (yield* resolveRegistryFolder());
+        const rawFolder = options.folder ?? (yield* resolveRegistryFolder());
+        const folder =
+          endpointKindFor(process.platform) === "unix" ? posix.resolve(rawFolder) : rawFolder;
         return Layer.effect(TalkTransport, makeTransport(options)).pipe(
           Layer.provide(TalkRegistry.layer(folder)),
         );

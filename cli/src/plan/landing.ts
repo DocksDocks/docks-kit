@@ -9,10 +9,10 @@ import {
   writeLandingFile,
   type LandingPath,
 } from "./landingRecord";
+import { checksGate } from "./landing/checksGate";
 import {
   branchGate,
   checklistGate,
-  checksGate,
   dispositionsGate,
   grantGate,
   ruleGate,

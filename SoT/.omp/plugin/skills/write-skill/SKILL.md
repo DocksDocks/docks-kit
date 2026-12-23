@@ -2,7 +2,7 @@
 name: write-skill
 description: "Use when authoring a new skill for docks-kit or a docks-convention kit: Use-when descriptions, body/references split, constraint blocks, BAD/GOOD pairs, trigger checks, and docks-kit skill scoring. Not for refreshing existing skills (use skill-maintenance) or benchmark optimization."
 metadata:
-  updated: "2026-12-22"
+  updated: "2026-12-23"
 ---
 
 # Write a Skill (docks conventions)
