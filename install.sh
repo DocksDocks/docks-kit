@@ -147,6 +147,9 @@ if [[ -z "$gbin" || ! -x "$gbin/docks-kit" ]]; then
   err "The installed docks-kit binary was not found under '${gbin:-<unknown>}'."
   exit 1
 fi
+if [[ "$BUN" != /* ]]; then
+  BUN="$(cd "$(dirname "$BUN")" && pwd)/$(basename "$BUN")"
+fi
 bun_dir="${BUN%/*}"
 [[ -n "$bun_dir" ]] || bun_dir="/"
 kit_probe_err=""

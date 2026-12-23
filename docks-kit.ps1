@@ -85,19 +85,43 @@ $Bun = Find-Bun
 if ($null -eq $Bun) {
   [Console]::Error.WriteLine('[docks-kit] Bun not found - installing (download-then-run)...')
   $TempInstaller = Join-Path ([IO.Path]::GetTempPath()) "bun-install-$([Guid]::NewGuid().ToString('N')).ps1"
+  $TempLog = Join-Path ([IO.Path]::GetTempPath()) "bun-install-$([Guid]::NewGuid().ToString('N')).log"
+  $BootstrapErrors = @()
   try {
-    Invoke-WebRequest -Uri 'https://bun.sh/install.ps1' -OutFile $TempInstaller -UseBasicParsing
-    # A downloaded .ps1 carries a Mark-of-the-Web, so calling it directly is
-    # blocked under the default RemoteSigned policy. Use the invocation form
-    # upstream documents, matching os/windows.ts bunInstaller.
-    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $TempInstaller -Version $BunPin *> $null
-  } catch {
-    # The install guidance below is shared by download and installer failures.
+    try {
+      Invoke-WebRequest -Uri 'https://bun.sh/install.ps1' -OutFile $TempInstaller -UseBasicParsing
+      # A downloaded .ps1 carries a Mark-of-the-Web, so calling it directly is
+      # blocked under the default RemoteSigned policy. Use the invocation form
+      # upstream documents, matching os/windows.ts bunInstaller.
+      $PreviousPreference = $ErrorActionPreference
+      $ErrorActionPreference = 'Continue'
+      try {
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $TempInstaller -Version $BunPin *>$TempLog
+      } finally {
+        $ErrorActionPreference = $PreviousPreference
+      }
+    } catch {
+      if (-not [string]::IsNullOrWhiteSpace($_.Exception.Message)) {
+        $BootstrapErrors += $_.Exception.Message
+      }
+    }
+    if (Test-Path -LiteralPath $TempLog -PathType Leaf) {
+      foreach ($Line in @(Get-Content -LiteralPath $TempLog -ErrorAction SilentlyContinue)) {
+        $Text = [string]$Line
+        if (-not [string]::IsNullOrWhiteSpace($Text)) {
+          $BootstrapErrors += $Text
+        }
+      }
+    }
   } finally {
     Remove-Item -LiteralPath $TempInstaller -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $TempLog -Force -ErrorAction SilentlyContinue
   }
   $Bun = Find-Bun
   if ($null -eq $Bun) {
+    foreach ($Line in $BootstrapErrors) {
+      [Console]::Error.WriteLine($Line)
+    }
     [Console]::Error.WriteLine('[docks-kit] Bun install failed. Install Bun manually from https://bun.sh, then run docks-kit again.')
     exit 1
   }
@@ -130,6 +154,10 @@ $LockFile = Join-Path $RepoDir 'bun.lock'
 $InstallStamp = Join-Path $RepoDir 'node_modules\.docks-kit-bun.lock'
 if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -PathType Container) -or
     -not (Test-SameFileBytes $LockFile $InstallStamp)) {
+  if (-not (Test-Path -LiteralPath $LockFile -PathType Leaf)) {
+    [Console]::Error.WriteLine("[docks-kit] Missing lockfile at '$LockFile'.")
+    exit 1
+  }
   [Console]::Error.WriteLine('[docks-kit] Installing CLI dependencies (bun install --frozen-lockfile)...')
   # The stamp records the lockfile that the install read: a snapshot taken
   # before it, published only after a successful install of an unchanged lock.
@@ -170,7 +198,19 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -Pat
     [Console]::Error.WriteLine('[docks-kit] bun.lock changed during the install; run docks-kit again to install it.')
     exit 1
   }
-  [IO.File]::WriteAllBytes($InstallStamp, $LockSnapshot)
+  $NodeModulesDir = Join-Path $RepoDir 'node_modules'
+  if (-not (Test-Path -LiteralPath $NodeModulesDir -PathType Container)) {
+    New-Item -ItemType Directory -Path $NodeModulesDir -Force | Out-Null
+  }
+  $TempStamp = Join-Path $NodeModulesDir ".docks-kit-bun.lock.$([Guid]::NewGuid().ToString('N')).tmp"
+  try {
+    [IO.File]::WriteAllBytes($TempStamp, $LockSnapshot)
+    Move-Item -LiteralPath $TempStamp -Destination $InstallStamp -Force
+  } finally {
+    if (Test-Path -LiteralPath $TempStamp -PathType Leaf) {
+      Remove-Item -LiteralPath $TempStamp -Force -ErrorAction SilentlyContinue
+    }
+  }
 }
 
 & $Bun (Join-Path $RepoDir 'cli\src\main.ts') @args

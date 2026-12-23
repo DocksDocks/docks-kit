@@ -4,13 +4,15 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -247,9 +249,11 @@ it.skipIf(pwshExecutable === null && !hostedWindows)(
     const root = mkdtempSync(join(tmpdir(), "docks-install-ps-bootstrap-"));
     roots.push(root);
     const emptyBin = join(root, "test-bin");
+    const tempDir = join(root, "tmp");
     const bunInstall = join(root, ".bun");
     const recordedArgument = join(root, "bun-installer-argument");
     mkdirSync(emptyBin);
+    mkdirSync(tempDir);
     writeFileSync(recordedArgument, "");
 
     const command = [
@@ -281,18 +285,20 @@ it.skipIf(pwshExecutable === null && !hostedWindows)(
           HOME: root,
           USERPROFILE: root,
           BUN_INSTALL: bunInstall,
-          TEMP: root,
-          TMP: root,
-          TMPDIR: root,
+          TEMP: tempDir,
+          TMP: tempDir,
+          TMPDIR: tempDir,
         }),
       },
     );
 
     expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("Stop before installing Bun");
     expect(result.stderr).toContain("[err] Bun install failed. Install manually: https://bun.sh");
     expect(readFileSync(recordedArgument, "utf8")).toBe(VERIFIED_BUN);
     expect(result.stderr).not.toContain("Installing docks-kit via bun");
     expect(existsSync(join(bunInstall, "bin", "bun.exe"))).toBe(false);
+    expect(readdirSync(tempDir).filter((name) => name.startsWith("bun-install-"))).toEqual([]);
   },
 );
 
@@ -484,6 +490,59 @@ cp '${downloadedInstaller}' "$out"
       expect(result.stderr).toContain("curl: (6) could not resolve host");
       expect(stripVTControlCharacters(result.stderr)).toContain("Bun install failed");
     });
+
+    it("resolves a relative BUN path to an absolute symlink target and probe PATH entry", () => {
+      const root = mkdtempSync(join(tmpdir(), "docks-install-rel-bun-"));
+      roots.push(root);
+      const relBunDir = join(root, "rel-bun", "bin");
+      const globalBin = join(root, "global-bin");
+      const probePathLog = join(root, "probe-path.log");
+      mkdirSync(relBunDir, { recursive: true });
+      mkdirSync(globalBin, { recursive: true });
+
+      const bun = join(relBunDir, "bun");
+      writeFileSync(
+        bun,
+        `#!/bin/bash
+case "\${1:-}" in
+  add) exit 0 ;;
+  pm) printf '%s\\n' '${globalBin}' ;;
+  --version) printf '%s\\n' '${BUN_FLOOR}' ;;
+  *) exit 2 ;;
+esac
+`,
+      );
+      chmodSync(bun, 0o755);
+
+      const cli = join(globalBin, "docks-kit");
+      writeFileSync(cli, `#!/bin/bash\nprintf '%s\\n' "$PATH" > '${probePathLog}'\n`);
+      chmodSync(cli, 0o755);
+
+      const installer = join(root, "install.sh");
+      writeFileSync(installer, readFileSync(join(REPO_DIR, "install.sh")));
+
+      const result = spawnSync("/bin/bash", [installer], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: root,
+          PATH: "/usr/bin:/bin",
+          BUN_INSTALL: "rel-bun",
+        },
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      const bunLink = join(root, ".local", "bin", "bun");
+      const linkTarget = readlinkSync(bunLink);
+      expect(isAbsolute(linkTarget)).toBe(true);
+      expect(linkTarget).toBe(bun);
+      const probePathHead = readFileSync(probePathLog, "utf8").trim().split(delimiter)[0];
+      expect(probePathHead).toBe(relBunDir);
+      const linkedRun = spawnSync(bunLink, ["--version"], { cwd: tmpdir(), encoding: "utf8" });
+      expect(linkedRun.status, linkedRun.stderr).toBe(0);
+      expect(linkedRun.stdout.trim()).toBe(BUN_FLOOR);
+    });
   });
 
   describe.skipIf(skipWindowsInstaller)(powershellExecutionSuiteLabel, () => {
@@ -576,6 +635,203 @@ cp '${downloadedInstaller}' "$out"
       expect(result.status, result.stderr).toBe(0);
       expect(result.stderr).toContain(`docks-kit installed in '${globalBin}'`);
       expect(readFileSync(bunLog, "utf8")).toContain("add -g --no-cache docks-kit@latest");
+    });
+
+    it("prints captured bootstrap output and removes temp files when powershell installer fails", () => {
+      if (pwshExecutable === null)
+        throw new Error("install.ps1 requires a resolvable pwsh interpreter");
+      const root = mkdtempSync(join(tmpdir(), "docks-install-windows-bootstrap-"));
+      roots.push(root);
+      const emptyBin = join(root, "test-bin");
+      const tempDir = join(root, "tmp");
+      mkdirSync(emptyBin);
+      mkdirSync(tempDir);
+
+      const command = [
+        `$env:PATH=${powershellLiteral(emptyBin)}`,
+        "$env:PROCESSOR_ARCHITECTURE='AMD64'",
+        "$env:PROCESSOR_ARCHITEW6432=''",
+        "function Invoke-WebRequest([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing) { Set-Content -LiteralPath $OutFile -Value '' }",
+        "function powershell.exe { Write-Error 'installer stderr detail'; Write-Output 'installer stdout detail' }",
+        `& ${powershellLiteral(join(REPO_DIR, "install.ps1"))}`,
+        "exit $LASTEXITCODE",
+      ].join("\n");
+      const result = spawnSync(
+        pwshExecutable,
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+        {
+          cwd: root,
+          encoding: "utf8",
+          env: childEnv({
+            HOME: root,
+            USERPROFILE: root,
+            BUN_INSTALL: join(root, ".bun"),
+            TEMP: tempDir,
+            TMP: tempDir,
+            TMPDIR: tempDir,
+          }),
+        },
+      );
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("installer stderr detail");
+      expect(result.stderr).toContain("installer stdout detail");
+      expect(result.stderr).toContain("[err] Bun install failed. Install manually: https://bun.sh");
+      expect(readdirSync(tempDir).filter((name) => name.startsWith("bun-install-"))).toEqual([]);
+    });
+
+    it("tolerates bun add stderr, skips stale-shim removal when USERPROFILE is blank, and scopes Bun onto PATH during the probe", () => {
+      if (pwshExecutable === null)
+        throw new Error("install.ps1 requires a resolvable pwsh interpreter");
+      const root = mkdtempSync(join(tmpdir(), "docks-install-windows-probe-"));
+      roots.push(root);
+      const earlierBin = join(root, "earlier-bin");
+      const fakeBin = join(root, "test-bin");
+      const globalBin = join(root, "global-bin");
+      const probePathFile = join(root, "probe-path.txt");
+      const beforePathFile = join(root, "before-path.txt");
+      const afterPathFile = join(root, "after-path.txt");
+      mkdirSync(earlierBin, { recursive: true });
+      mkdirSync(fakeBin, { recursive: true });
+      mkdirSync(globalBin, { recursive: true });
+      writeFileSync(
+        join(fakeBin, "bun.cmd"),
+        [
+          "@echo off",
+          'if "%~1"=="--version" goto ver',
+          'if "%~1"=="add" goto add',
+          'if "%~1"=="pm" goto pm',
+          "exit /b 2",
+          ":ver",
+          `echo ${BUN_FLOOR}`,
+          "exit /b 0",
+          ":add",
+          "echo bun add warning 1>&2",
+          "exit /b 0",
+          ":pm",
+          `echo ${globalBin}`,
+          "exit /b 0",
+          "",
+        ].join("\r\n"),
+      );
+      writeFileSync(
+        join(globalBin, "docks-kit.cmd"),
+        [
+          "@echo off",
+          `set PATH>"${probePathFile}"`,
+          'if "%~1"=="--version" exit /b 0',
+          "exit /b 1",
+          "",
+        ].join("\r\n"),
+      );
+      const installer = join(root, "install.ps1");
+      copyFileSync(join(REPO_DIR, "install.ps1"), installer);
+      const initialPath = [earlierBin, fakeBin, globalBin, process.env.PATH ?? ""].join(delimiter);
+
+      const command = [
+        "$env:PROCESSOR_ARCHITECTURE='AMD64'",
+        "$env:PROCESSOR_ARCHITEW6432=''",
+        "$env:USERPROFILE=''",
+        "$beforePath = $env:PATH",
+        `& ${powershellLiteral(installer)}`,
+        "$installExit = $LASTEXITCODE",
+        `[IO.File]::WriteAllText(${powershellLiteral(beforePathFile)}, $beforePath)`,
+        `[IO.File]::WriteAllText(${powershellLiteral(afterPathFile)}, $env:PATH)`,
+        "exit $installExit",
+      ].join("; ");
+      const result = spawnSync(
+        pwshExecutable,
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+        {
+          encoding: "utf8",
+          env: childEnv({
+            HOME: root,
+            USERPROFILE: "",
+            BUN_INSTALL: join(root, ".bun"),
+            PATH: initialPath,
+          }),
+        },
+      );
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toContain(`docks-kit installed in '${globalBin}'`);
+      const probePathLine = readFileSync(probePathFile, "utf8")
+        .split(/\r?\n/)
+        .find((line) => /^PATH=/i.test(line));
+      const probeEntries = (probePathLine ?? "").slice(5).split(";");
+      expect(probeEntries[0]).toBe(fakeBin);
+      expect(readFileSync(afterPathFile, "utf8")).toBe(readFileSync(beforePathFile, "utf8"));
+    });
+
+    it("prints captured probe output and restores PATH when docks-kit --version fails", () => {
+      if (pwshExecutable === null)
+        throw new Error("install.ps1 requires a resolvable pwsh interpreter");
+      const root = mkdtempSync(join(tmpdir(), "docks-install-windows-probe-fail-"));
+      roots.push(root);
+      const earlierBin = join(root, "earlier-bin");
+      const fakeBin = join(root, "test-bin");
+      const globalBin = join(root, "global-bin");
+      const beforePathFile = join(root, "before-path.txt");
+      const afterPathFile = join(root, "after-path.txt");
+      mkdirSync(earlierBin, { recursive: true });
+      mkdirSync(fakeBin, { recursive: true });
+      mkdirSync(globalBin, { recursive: true });
+      writeFileSync(
+        join(fakeBin, "bun.cmd"),
+        [
+          "@echo off",
+          'if "%~1"=="--version" goto ver',
+          'if "%~1"=="add" goto add',
+          'if "%~1"=="pm" goto pm',
+          "exit /b 2",
+          ":ver",
+          `echo ${BUN_FLOOR}`,
+          "exit /b 0",
+          ":add",
+          "exit /b 0",
+          ":pm",
+          `echo ${globalBin}`,
+          "exit /b 0",
+          "",
+        ].join("\r\n"),
+      );
+      writeFileSync(
+        join(globalBin, "docks-kit.cmd"),
+        ["@echo off", "echo probe failure detail 1>&2", "exit /b 9", ""].join("\r\n"),
+      );
+      const installer = join(root, "install.ps1");
+      copyFileSync(join(REPO_DIR, "install.ps1"), installer);
+      const initialPath = [earlierBin, fakeBin, globalBin, process.env.PATH ?? ""].join(delimiter);
+
+      const command = [
+        "$env:PROCESSOR_ARCHITECTURE='AMD64'",
+        "$env:PROCESSOR_ARCHITEW6432=''",
+        "$beforePath = $env:PATH",
+        `& ${powershellLiteral(installer)}`,
+        "$installExit = $LASTEXITCODE",
+        `[IO.File]::WriteAllText(${powershellLiteral(beforePathFile)}, $beforePath)`,
+        `[IO.File]::WriteAllText(${powershellLiteral(afterPathFile)}, $env:PATH)`,
+        "exit $installExit",
+      ].join("; ");
+      const result = spawnSync(
+        pwshExecutable,
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+        {
+          encoding: "utf8",
+          env: childEnv({
+            HOME: root,
+            USERPROFILE: root,
+            BUN_INSTALL: join(root, ".bun"),
+            PATH: initialPath,
+          }),
+        },
+      );
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("probe failure detail");
+      expect(result.stderr).toContain("did not run.");
+      expect(result.stderr).not.toContain("docks-kit ready");
+      expect(readFileSync(afterPathFile, "utf8")).toBe(readFileSync(beforePathFile, "utf8"));
     });
   });
 });

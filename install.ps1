@@ -115,19 +115,43 @@ $InstalledBunNow = $false
 if ($null -eq $Bun) {
   Write-Warn 'Bun not found - installing (download-then-run)...'
   $TempInstaller = Join-Path ([IO.Path]::GetTempPath()) "bun-install-$([Guid]::NewGuid().ToString('N')).ps1"
+  $TempLog = Join-Path ([IO.Path]::GetTempPath()) "bun-install-$([Guid]::NewGuid().ToString('N')).log"
+  $BootstrapErrors = @()
   try {
-    Invoke-WebRequest -Uri 'https://bun.sh/install.ps1' -OutFile $TempInstaller -UseBasicParsing
-    # A downloaded .ps1 carries a Mark-of-the-Web, so calling it directly is
-    # blocked under the default RemoteSigned policy. Use the invocation form
-    # upstream documents, matching os/windows.ts bunInstaller.
-    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $TempInstaller -Version $BunPin *> $null
-  } catch {
-    # The recovery guidance below is shared by download and installer failures.
+    try {
+      Invoke-WebRequest -Uri 'https://bun.sh/install.ps1' -OutFile $TempInstaller -UseBasicParsing
+      # A downloaded .ps1 carries a Mark-of-the-Web, so calling it directly is
+      # blocked under the default RemoteSigned policy. Use the invocation form
+      # upstream documents, matching os/windows.ts bunInstaller.
+      $PreviousPreference = $ErrorActionPreference
+      $ErrorActionPreference = 'Continue'
+      try {
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $TempInstaller -Version $BunPin *>$TempLog
+      } finally {
+        $ErrorActionPreference = $PreviousPreference
+      }
+    } catch {
+      if (-not [string]::IsNullOrWhiteSpace($_.Exception.Message)) {
+        $BootstrapErrors += $_.Exception.Message
+      }
+    }
+    if (Test-Path -LiteralPath $TempLog -PathType Leaf) {
+      foreach ($Line in @(Get-Content -LiteralPath $TempLog -ErrorAction SilentlyContinue)) {
+        $Text = [string]$Line
+        if (-not [string]::IsNullOrWhiteSpace($Text)) {
+          $BootstrapErrors += $Text
+        }
+      }
+    }
   } finally {
     Remove-Item -LiteralPath $TempInstaller -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $TempLog -Force -ErrorAction SilentlyContinue
   }
   $Bun = Find-Bun
   if ($null -eq $Bun) {
+    foreach ($Line in $BootstrapErrors) {
+      [Console]::Error.WriteLine($Line)
+    }
     Write-ErrorMessage 'Bun install failed. Install manually: https://bun.sh'
     exit 1
   }
@@ -158,14 +182,21 @@ if ($null -ne $InstalledBunVersion -and $null -ne $RequiredBunVersion -and $Inst
 }
 
 Write-Ok 'Installing docks-kit via bun...'
-& $Bun add -g --no-cache docks-kit@latest
-if ($LASTEXITCODE -ne 0) {
-  exit $LASTEXITCODE
-}
-
 # Windows PowerShell 5.1 turns redirected native stderr lines into errors,
 # and the 'Stop' preference makes them terminate the script. The exit code
 # decides success, so scope a 'Continue' preference to each native call.
+$PreviousPreference = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+  & $Bun add -g --no-cache docks-kit@latest
+  $AddExit = $LASTEXITCODE
+} finally {
+  $ErrorActionPreference = $PreviousPreference
+}
+if ($AddExit -ne 0) {
+  exit $AddExit
+}
+
 $PreviousPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {
@@ -198,29 +229,51 @@ if ($null -eq $KitSource) {
 # file. The shim reads the .bunx file next to itself, so a copy of the shim in
 # another directory cannot run. Earlier installs made such a copy. Remove the
 # copy only when it is identical to the current shim.
-$InstallBin = Join-Path $env:USERPROFILE '.local\bin'
-$StaleShim = Join-Path $InstallBin 'docks-kit.exe'
-$BunShim = Join-Path $GlobalBin 'docks-kit.exe'
-if (-not (Test-SameFile $StaleShim $BunShim) -and
-    (Test-Path -LiteralPath $StaleShim -PathType Leaf) -and
-    (Test-Path -LiteralPath $BunShim -PathType Leaf) -and
-    -not (Test-Path -LiteralPath (Join-Path $InstallBin 'docks-kit.bunx') -PathType Leaf) -and
-    (Get-FileHash -LiteralPath $StaleShim).Hash -eq (Get-FileHash -LiteralPath $BunShim).Hash) {
-  Remove-Item -LiteralPath $StaleShim -Force
-  Write-Warn "Removed the unusable docks-kit.exe copy from '$InstallBin'."
+if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+  $InstallBin = Join-Path $env:USERPROFILE '.local\bin'
+  $StaleShim = Join-Path $InstallBin 'docks-kit.exe'
+  $BunShim = Join-Path $GlobalBin 'docks-kit.exe'
+  if (-not (Test-SameFile $StaleShim $BunShim) -and
+      (Test-Path -LiteralPath $StaleShim -PathType Leaf) -and
+      (Test-Path -LiteralPath $BunShim -PathType Leaf) -and
+      -not (Test-Path -LiteralPath (Join-Path $InstallBin 'docks-kit.bunx') -PathType Leaf) -and
+      (Get-FileHash -LiteralPath $StaleShim).Hash -eq (Get-FileHash -LiteralPath $BunShim).Hash) {
+    Remove-Item -LiteralPath $StaleShim -Force
+    Write-Warn "Removed the unusable docks-kit.exe copy from '$InstallBin'."
+  }
 }
 
 $PreviousPreference = $ErrorActionPreference
+$PreviousPath = $env:PATH
+$BunDir = Split-Path -Parent $Bun
+$KitProbeOutput = @()
 $ErrorActionPreference = 'Continue'
 try {
-  & $KitSource --version *> $null
+  if (-not [string]::IsNullOrWhiteSpace($BunDir)) {
+    $env:PATH = if ([string]::IsNullOrWhiteSpace($PreviousPath)) {
+      $BunDir
+    } else {
+      "$BunDir;$PreviousPath"
+    }
+  }
+  $KitProbeOutput = @(& $KitSource --version 2>&1)
   $KitExit = $LASTEXITCODE
 } catch {
+  if (-not [string]::IsNullOrWhiteSpace($_.Exception.Message)) {
+    $KitProbeOutput += $_.Exception.Message
+  }
   $KitExit = 1
 } finally {
+  $env:PATH = $PreviousPath
   $ErrorActionPreference = $PreviousPreference
 }
 if ($KitExit -ne 0) {
+  foreach ($Line in $KitProbeOutput) {
+    $Text = [string]$Line
+    if (-not [string]::IsNullOrWhiteSpace($Text)) {
+      [Console]::Error.WriteLine($Text)
+    }
+  }
   Write-ErrorMessage "The installed docks-kit command '$KitSource' did not run."
   exit 1
 }
