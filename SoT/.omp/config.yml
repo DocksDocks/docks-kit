@@ -39,7 +39,7 @@ modelRoles:
   fable: anthropic/claude-fable-5-2:medium
   astra: openai-codex/gpt-6.3-astra:xhigh
   reviewer: openai-codex/gpt-6.3-astra:medium
-  code_reviewer: openai-codex/gpt-6.3-astra:medium
+  code_reviewer: openai-codex/gpt-6.3-astra:high
   plan_reviewer: openai-codex/gpt-6.3-astra:medium
   review_verifier: anthropic/claude-sonnet-5-6:high
   web: web/firecrawl

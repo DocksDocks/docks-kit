@@ -1980,3 +1980,109 @@ Post-improvement aggregate task cost across the 48 runs (not fresh-only batch sp
 ### Decision
 
 Keep `code_reviewer` and `plan_reviewer` at `openai-codex/gpt-6.3-astra:medium` for routine rounds. Use `review-verifier` selectively for high-stakes or noisy rounds. Confirm `gpt-6.3-astra:high` for `code_reviewer` with multi-run testing before any default config change.
+
+## 2026-12-24: dev-smoke-code-8 3-run confirmation (gpt-6.3-astra:medium vs gpt-6.3-astra:high with Stage 2 verifier)
+
+### Setup and validity
+
+- Runtime and harness: `omp 19.8.14`, headless `scripts/run.mjs` (`--preset dev-smoke-code-8 --runs 3 --concurrency 4 --timeout 1800 --verifier anthropic/claude-sonnet-5-6:high --judge-model anthropic/claude-opus-5-6 --judge-effort high --judge-concurrency 4`), `8` deduplicated dev code cases (`6` `C1` full + `2` `Cd` delta, `30` known defects/run = `90` known-defect opportunities/config across `3` runs, `0` held-out cases).
+- Commit and stage completion: Stage 1 and Stage 2 ran on repo commit `717132b9e908dbefad36761135eac76c4b7e5971` (baseline ref `cli-v0.43.2`, post PR #750, #751, #752, #753, #754). All `48/48` Stage 1 reviewer runs (`24/24` per config, all fresh) and `48/48` Stage 2 verifier runs completed with `0` outside reads and `0` missing-path reads.
+- Judge completion and recovery disclosure: `manifest.json` records `status: "failed"` from the initial pass when judge shard 22 failed read scope on a mixed allowed URL + local `grep` list, and a first `judge.mjs` resume failed at shard 11 for the same bug. Across those two passes, `360` finding bundles (`30` shards) completed and cached cleanly (`$18.88` across `20` completed shards in pass 1 with `1` malformed-response retry on shard 3, plus `$7.88` across `10` completed shards in pass 2). After PR #755 (`33e699e14b485017e79d34b85871bde804a548db`) fixed isolated `url-search/` scope on mixed URL+local lists, the final `judge.mjs` pass reused all `360` cached bundles and scored the remaining `138` fresh bundles across `12` shards (`0` retries, `0` outside reads, `$9.74` in `judge-meta.json`; `$36.50` sum of all `42` completed judge shards across the three passes), leaving `0` unjudged findings and `0` unknown ratings across all `498` findings. Both `$18.88` (pass 1) and `$36.50` (sum of `42` completed shards across the three passes) exclude the malformed first attempt of pass 1 shard 3, the two scope-rejected shards (pass 1 shard 22 and pass 2 shard 11), and any aborted in-flight shards from the two pre-PR #755 aborts.
+
+### Decision: dev
+
+| Measure | gpt-6.3-astra-medium | gpt-6.3-astra-high |
+|---|---:|---:|
+| Runs | 24 | 24 |
+| Known found per run | 1.29 | 1.75 |
+| Escaped per run | 2.46 | 2.00 |
+| Escaped per 50 known | 32.78 | 26.67 |
+| Diff read mean | - | - |
+| Model | openai-codex/gpt-6.3-astra | openai-codex/gpt-6.3-astra |
+| Effort | medium | high |
+| Served tier | default | default |
+| Wrong findings / runs | 7 / 24 | 7 / 24 |
+| Unknown ratings / runs | 0 / 24 | 0 / 24 |
+| Reads of missing paths | 0 | 0 |
+| Round 1 recall difference from gpt-6.3-astra-medium, 90% interval | - | [0.04, 0.19] |
+| Escaped per 50 known difference from gpt-6.3-astra-medium, 90% interval | - | [-9.44, -2.00] |
+| Escaped per 50 known on the cases shared with gpt-6.3-astra-medium (this column / gpt-6.3-astra-medium) | - | 26.67 / 32.78 |
+| Loop seconds difference from gpt-6.3-astra-medium, 90% interval | - | - |
+| Cases with an escaped difference from gpt-6.3-astra-medium | - | 3 |
+| Wrong findings more than gpt-6.3-astra-medium, one-sided exact Poisson p | - | 0.6047 |
+| Unknown ratings more than gpt-6.3-astra-medium, one-sided exact Poisson p | - | 1.0000 |
+| Cases with known defects shared with gpt-6.3-astra-medium | - | 8 |
+| Seeded cases of the shared cases with known defects | - | 0 of 8 (0.00) |
+| Escaped per 50 known difference from gpt-6.3-astra-medium, each case weighs 1 (N) | - | -4.34 |
+
+### Single reviews: dev
+
+| Measure | gpt-6.3-astra-medium | gpt-6.3-astra-high |
+|---|---:|---:|
+| Runs | 24 | 24 |
+| Model | openai-codex/gpt-6.3-astra | openai-codex/gpt-6.3-astra |
+| Effort | medium | high |
+| Served tier | default | default |
+| Seconds median | 145.9 | 352.9 |
+| Seconds min | 53.2 | 158.8 |
+| Seconds max | 523.4 | 740.5 |
+| Known found per run | 1.29 | 1.75 |
+| Escaped per run | 2.46 | 2.00 |
+| Valid extras per run | 6.58 | 10.71 |
+| Valid extra defects per run | 1.67 | 2.17 |
+| Valid extra plausible per run | 3.63 | 6.13 |
+| Valid extra nits per run | 1.29 | 2.42 |
+| Wrong per run | 0.29 | 0.29 |
+| Unjudged per run | 0.00 | 0.00 |
+| Unknown ratings per run | 0.00 | 0.00 |
+| Unknown pairs per run | 0.00 | 0.00 |
+| Doubtful extras per run | 0.00 | 0.00 |
+| Tokens median | 780789 | 2044061 |
+| Cost USD total | $30.6371 | $61.2271 |
+
+### Stages: dev
+
+| Measure | Cd-gpt-6.3-astra-high | Cd-gpt-6.3-astra-medium | C1-gpt-6.3-astra-high | C1-gpt-6.3-astra-medium |
+|---|---:|---:|---:|---:|
+| Runs | 6 | 6 | 18 | 18 |
+| Runs with a complete manager stage | 6 | 6 | 18 | 18 |
+| Raw recall | 0.57 | 0.43 | 0.43 | 0.32 |
+| Kept recall | 0.57 | 0.43 | 0.42 | 0.32 |
+| Final loop recall | n/a | n/a | n/a | n/a |
+| True findings rejected per run | 0.17 | 0.00 | 0.56 | 0.22 |
+| Known defects rejected per run | 0.00 | 0.00 | 0.06 | 0.00 |
+| Kept extra defects per run | 0.00 | 0.00 | 2.89 | 2.22 |
+| Extra defects rejected per run | 0.00 | 0.00 | 0.00 | 0.00 |
+| Extra plausible rejected per run | 0.00 | 0.00 | 0.00 | 0.00 |
+| Extra nits rejected per run | 0.17 | 0.00 | 0.50 | 0.22 |
+| Wrong rejected per run | 0.17 | 0.00 | 0.11 | 0.22 |
+| Wrong kept per run | 0.33 | 0.17 | 0.11 | 0.11 |
+| Verifier seconds median | 78.2 | 47.9 | 119.6 | 85.8 |
+| Verifier cost USD total | $3.7056 | $2.0913 | $13.7829 | $11.0611 |
+
+### Cost summary
+
+- Stage 1 reviewers (`48` fresh): `$91.86` (`$30.64` `gpt-6.3-astra:medium`, `$61.23` `gpt-6.3-astra:high`, `2.00x`).
+- Stage 2 verifier (`48` fresh): `$30.64` (`$13.15` on `medium` runs, `$17.49` on `high` runs).
+- Blinded judge: `$9.74` in final `judge-meta.json` (`138` fresh + `360` cached bundles); `$36.50` sum of `42` completed shards across the three passes (`$18.88` pass 1, `$7.88` pass 2, `$9.74` pass 3). Both `$18.88` (pass 1) and `$36.50` (sum of `42` completed shards across the three passes) exclude the malformed first attempt of pass 1 shard 3, the two scope-rejected shards (pass 1 shard 22 and pass 2 shard 11), and any aborted in-flight shards from the two pre-PR #755 aborts.
+
+### Observations and limits
+
+- Recall and escaped defects: `gpt-6.3-astra:high` found `42/90` known defects (`46.7%` pooled recall, `42.7%` unweighted mean across the `8` cases) vs `31/90` (`34.4%` pooled, `34.0%` unweighted mean) for `gpt-6.3-astra:medium`, with Round 1 recall difference 90% paired bootstrap interval `[0.04, 0.19]`. Pooled `W` (`Escaped per 50 known`) dropped from `32.78` to `26.67` (difference `-6.11`, 90% paired bootstrap interval `[-9.44, -2.00]`, upper bound below `0`). Equal-case-weight decision measure `N = -4.34` (no interval reported). All `3` cases with an escaped difference favored `high`: `code-100-r3-d115` (`1.00` vs `0.75`), `code-102-r1` (`0.61` vs `0.39`), and `code-96-r1` (`0.56` vs `0.33`); the other `5` cases tied (`code-57-pr58` at `1.00`, `code-14-pr15` at `0.25`, and `code-22-pr24`, `code-89-r1`, `code-123-r4-e146` at `0.00`).
+- Extras, wrong findings, and latency/cost trade-off: Raw wrong findings matched at `7/24` on both configs (one-sided exact Poisson `p = 0.6047`); equal observed counts on `24` runs do not establish statistical equivalence. `gpt-6.3-astra:high` found more valid extras in every quality tier (`52` vs `40` extra defects, `147` vs `87` extra plausible, `58` vs `31` extra nits) at `2.00x` Stage 1 USD cost (`$61.23` vs `$30.64`), `2.62x` median tokens (`2,044,061` vs `780,789`), and `2.42x` median wall time (`352.9 s` vs `145.9 s`).
+- Stage 2 verifier (`anthropic/claude-sonnet-5-6:high`): Kept `100%` of extra defects (`52/52` on `high`, `40/40` on `medium`) and `100%` of extra plausible findings (`147/147` on `high`, `87/87` on `medium`). Kept `31/31` known defects on `medium` and `41/42` on `high` (`1` known defect rejected: `D96-D3` on `code-96-r1` `high` `run-2`, the same defect the verifier rejected on `gpt-6.2-sol:medium` in the prior batch). In these verdict counts, `reject` eliminates a finding whereas `downgrade` lowers its severity without eliminating it. On `high` (`304` raw findings: `290` `keep`, `9` `downgrade`, `5` `reject`), it filtered `10/58` nits (`3` rejected/eliminated, `7` downgraded) and `3/7` wrong findings (`1` rejected/eliminated, `2` downgraded), leaving `4/24` runs with `keep` wrong findings (`4/290 = 1.4%` of `keep` findings, `4/304 = 1.3%` of raw findings). On `medium` (`194` raw findings: `186` `keep`, `6` `downgrade`, `2` `reject`), it filtered `4/31` nits (`1` rejected/eliminated, `3` downgraded) and `4/7` wrong findings (`1` rejected/eliminated, `3` downgraded), leaving `3/24` runs with `keep` wrong findings (`3/186 = 1.6%` of `keep` findings, `3/194 = 1.5%` of raw findings).
+- Tool and latency notes: Stage 1 `web_search` ran `17` queries (`14` on `high`, `3` on `medium`) and Stage 2 verifier ran `38` queries (`24` on `high`, `14` on `medium`), with `0` read-scope violations; `ast_grep` ran `0` times in both stages. Failed `www.gnu.org` URL fetches occurred `40` times in Stage 1 (`25` on `high`: `14` in `code-57-pr58`, `8` in `code-96-r1`, `3` in `code-102-r1`; `15` on `medium`: `11` in `code-57-pr58`, `4` in `code-96-r1`) and `3` times in Stage 2 (`2` on `high`, `1` on `medium`), contributing to the upper wall-time tail (`max 740.5 s` on `high`, `523.4 s` on `medium`).
+- Family overlap and sample limits: The blinded judge (`anthropic/claude-opus-5-6:high`) was cross-family relative to the `openai-codex` Stage 1 reviewers and blinded from `manager/verdicts.md`, but shared the Anthropic family with the `anthropic/claude-sonnet-5-6:high` Stage 2 verifier. The `8` dev code cases are below the full ship-decision sample size (`0` held-out cases spent); this entry records an owner decision for `code_reviewer` effort only.
+
+### Decision
+
+This is an owner-authorized dev-only effort decision for `code_reviewer`, not a formal ship or equivalence pass under `SKILL.md` Decisions. This batch used `8` repeated dev code cases, `0` held-out cases, no `--margin`, no batch controls, and no second judge, so `W` and its interval are informative rather than a formal gate.
+
+The owner decision rests on four criteria, thresholds, and observed values:
+
+1. Valid completion (`24/24` valid runs per config, `0` outside reads, `0` unjudged findings, `48/48` complete verifier stages): observed `24/24` each, `0` outside reads, `0` unjudged, and `48/48` complete verifiers.
+2. Higher recall with dev-only pooled `W` 90% paired bootstrap interval wholly below `0` and equal-case-weight `N < 0`: observed `42/90` (`46.7%`) vs `31/90` (`34.4%`) pooled recall (`42.7%` vs `34.0%` unweighted mean), pooled `W` `26.67` vs `32.78` (90% CI `[-9.44, -2.00]`), and `N = -4.34`.
+3. No statistically significant rise in raw wrong findings (`one-sided exact Poisson p >= 0.05`) and comparable `keep` wrong findings after Stage 2 verification: observed `7/24` vs `7/24` (`p = 0.6047`; equal counts on `24` runs do not establish statistical equivalence), and `4/24` (`4/290 = 1.4%` of `keep` findings, `4/304 = 1.3%` of raw) vs `3/24` (`3/186 = 1.6%` of `keep` findings, `3/194 = 1.5%` of raw) after Stage 2 verification.
+4. Prominent cost and wall-time trade-off accepted by the owner for `code_reviewer`: `2.00x` Stage 1 USD cost (`$61.23` vs `$30.64`), `2.42x` median wall time (`352.9 s` vs `145.9 s`), and `2.62x` median tokens (`2,044,061` vs `780,789`) in exchange for `+12.2` percentage points pooled recall (`+11` known defects and `+12` extra defects across `24` runs).
+
+Promote `code_reviewer` in `SoT/.omp/config.yml` from `openai-codex/gpt-6.3-astra:medium` to `openai-codex/gpt-6.3-astra:high`. Keep `plan_reviewer` and `reviewer` at `openai-codex/gpt-6.3-astra:medium`. Keep `review-verifier` at `anthropic/claude-sonnet-5-6:high` as an optional Stage 2 verifier.
