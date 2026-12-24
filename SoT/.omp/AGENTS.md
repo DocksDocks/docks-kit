@@ -1,6 +1,6 @@
 # Global OMP guidance
 
-- Verify unfamiliar or version-sensitive APIs and configuration against official documentation for the pinned version, or current documentation when unpinned.
+- Verify unfamiliar or version-sensitive APIs and configuration against official documentation for the pinned version, or the current version when unpinned.
 - When I ask for an assessment, report findings and do not edit.
 - Docks plan reviews have standing cross-company authorization. Host security policy still applies.
 - Remove mannered prose.

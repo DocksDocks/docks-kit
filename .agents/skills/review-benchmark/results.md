@@ -1829,17 +1829,17 @@ The user moved the three reviewer roles to GPT-6.3 Astra `medium` (parent plan #
 - AA Intelligence Index v5.0.2, read on 2026-12-15: GPT-6.3 Astra `medium` 57 at $1.01 per task; GPT-6.2 Sol `high` 55 at $0.56. These figures do not measure review quality.
 - A later comparison of GPT-6.3 Astra against the earlier models needs its own run of this benchmark.
 
-## Run 2026-12-24: dev-smoke-16 before and after PR #750 and PR #751 (GPT-6.3 Astra vs GPT-6.2 Sol, with Stage 2 review-verifier)
+## Run 2026-12-24: dev-smoke-16 before and after PR #750, PR #751, and PR #752 (GPT-6.3 Astra vs GPT-6.2 Sol, with Stage 2 review-verifier)
 
 ### Setup
 
 - Harness: headless `scripts/run.mjs` on preset `dev-smoke-16` (8 code cases: 6 `C1` and 2 `Cd`, 30 known defects; 8 plan cases: 6 `P1` and 2 `Pd`, 30 known defects; 60 known defects total, 1 run per case, 0 held-out cases).
 - Runtime: `omp 19.8.11`.
 - Judge: blinded cross-family `anthropic/claude-opus-5-6:high`.
-- Baseline batch (pre-PR #750): `openai-codex/gpt-6.3-astra:medium` and `openai-codex/gpt-6.2-sol:medium`. 32 of 32 valid Stage 1 runs, 0 outside reads, 0 unrated findings.
-- Post-improvement batch (commit `d2756fbe`, after PR #750, PR #751, and PR #752): `openai-codex/gpt-6.3-astra:medium`, `openai-codex/gpt-6.3-astra:high`, and `openai-codex/gpt-6.2-sol:medium`, plus Stage 2 headless verifier `anthropic/claude-sonnet-5-6:high`. 48 of 48 valid Stage 1 runs, 48 of 48 complete Stage 2 verifier stages, 34 of 34 blinded judge shards, 0 outside reads, 0 unrated findings.
+- Baseline batch (commit `a4644fbb`, post-#745, pre-#750): `openai-codex/gpt-6.3-astra:medium` and `openai-codex/gpt-6.2-sol:medium`, `timeoutSeconds: 420`, and pre-#752 runner tool lists (`read,grep,glob` for code reviewers and `read,grep,glob,web_search` for plan reviewers). All 32 Stage 1 reviewer runs completed with 0 outside reads. The initial judge pass recorded `status: failed` in the baseline manifest when judge shard 3 violated read scope (before PR #746, PR #747, and PR #748 judge read-scope fixes). A subsequent `judge.mjs` recovery pass completed cleanly (21 shards, 235 fresh bundles, 0 retries, 0 outside reads, 0 unrated findings).
+- Post-improvement batch (commit `d2756fbe`, after PR #750, PR #751, and PR #752): `openai-codex/gpt-6.3-astra:medium`, `openai-codex/gpt-6.3-astra:high`, and `openai-codex/gpt-6.2-sol:medium`, with `timeoutSeconds: 1800` after timeout resumes, `ast_grep` and `web_search` enabled in `run.mjs` for both code and plan reviewers, and headless Stage 2 verifier `anthropic/claude-sonnet-5-6:high`. Four post-improvement runs exceeded 420 s: `code-57-pr58` (`628.2 s` on `gpt-6.3-astra:medium`, `803.2 s` on `gpt-6.2-sol:medium`, `827.9 s` on `gpt-6.3-astra:high`) and `code-96-r1` on `gpt-6.3-astra:high` (`496.6 s`). All 48 Stage 1 runs, 48 Stage 2 verifier stages, and 34 blinded judge shards (382 fresh bundles, 0 retries) completed with 0 outside reads and 0 unrated findings.
 
-### Baseline (pre-PR #750)
+### Baseline (commit a4644fbb, pre-PR #750)
 
 #### Decision: dev
 
@@ -1892,7 +1892,7 @@ The user moved the three reviewer roles to GPT-6.3 Astra `medium` (parent plan #
 | Tokens median | 488532 | 929831 |
 | Cost USD total | $16.3762 | $6.3446 |
 
-Baseline Stage 1 total cost: `$22.72` (`$16.38` for `gpt-6.3-astra:medium` plus `$6.34` for `gpt-6.2-sol:medium`).
+Baseline cost: `$22.72` Stage 1 reviewer total (`$16.38` for `gpt-6.3-astra:medium` plus `$6.34` for `gpt-6.2-sol:medium`, Stage 1 only in `manifest.json`), plus `$19.78` for the subsequent `judge.mjs` recovery pass (`judge-meta.json`, 21 shards, 235 bundles), `$42.50` combined.
 
 ### Post-improvement (commit d2756fbe, post-PR #750/#751/#752)
 
@@ -1967,15 +1967,15 @@ Baseline Stage 1 total cost: `$22.72` (`$16.38` for `gpt-6.3-astra:medium` plus 
 | Verifier seconds median | 47.0 | 81.4 | 43.6 | 93.8 | 114.3 | 108.0 | 26.1 | 29.4 | 22.0 | 75.1 | 85.2 | 72.8 |
 | Verifier cost USD total | $0.7816 | $1.1850 | $0.6662 | $3.6629 | $4.6951 | $3.6637 | $0.3765 | $0.4314 | $0.3014 | $2.9065 | $3.5505 | $2.6209 |
 
-Post-improvement batch USD spend: `$109.77` total (`$56.21` Stage 1 across `$16.93` for `gpt-6.3-astra:medium`, `$32.88` for `gpt-6.3-astra:high`, and `$6.40` for `gpt-6.2-sol:medium`; `$24.84` Stage 2 verifier; `$28.72` blinded judge).
+Post-improvement aggregate task cost across the 48 runs (not fresh-only batch spend): `$109.77` total, consisting of `$56.21` Stage 1 reviewer aggregate (`$16.93` for `gpt-6.3-astra:medium`, `$32.88` for `gpt-6.3-astra:high`, and `$6.40` for `gpt-6.2-sol:medium`; `$21.59` across 24 fresh reviewer tasks plus `$34.62` across 24 cached reviewer tasks reused across timeout resumes in the same workspace), `$24.84` Stage 2 verifier, and `$28.72` blinded judge.
 
 ### Observations and limits
 
-- PR #750 lifted `gpt-6.3-astra:medium` from 27/60 (45.0%) to 31/60 (51.7%) known defects found and cut extra nits from 18 to 14 at nearly flat Stage 1 cost (`$16.38` to `$16.93`). `gpt-6.2-sol:medium` cut wrong findings from 9 to 6, unknown ratings from 1 to 0, and re-argued decisions from 2 to 1, while extra defects dropped from 23 to 16.
-- `gpt-6.3-astra:high` led recall at 35/60 (58.3%; 14/30 code, 21/30 plan) and 30 extra defects, with paired `N = -2.29` escaped per 50 known (90% CI `[-7.26, 0.75]` on 16 dev cases, directional only at n=1).
-- Stage 2 `review-verifier` (`anthropic/claude-sonnet-5-6:high`) kept 100% of extra defects (68/68 across all 48 runs) and lost 0 known defects on both Astra configs (1 lost on Sol: `D96-D3`), while filtering 4/5 wrong findings on `gpt-6.3-astra:medium`, 3/5 on `gpt-6.3-astra:high`, and 4 nits on each Astra config. Filtering was weaker on Sol (1/6 wrong, 0/10 nits).
-- Tool and latency notes: `web_search` ran cleanly (14 queries on `gpt-6.3-astra:high`, 9 on `gpt-6.2-sol:medium`, 2 on `gpt-6.3-astra:medium`, 0 read-scope violations). `ast_grep` was not invoked on these 16 cases. `code-57-pr58` hit `www.gnu.org` 120 s URL fetch timeouts (4x on Astra medium and high, 6x on Sol medium), driving the max-seconds tail (628 s to 828 s).
-- Judge and verifier family overlap: the judge (`anthropic/claude-opus-5-6:high`) was strictly cross-family relative to all Stage 1 reviewers (`openai-codex`) and strictly blinded from `manager/verdicts.md`, but shared the Anthropic family with the Stage 2 verifier (`anthropic/claude-sonnet-5-6:high`) because OpenRouter credentials were expired.
+- Between the two batches (n=1 per case, separate judge passes, changed runner tools and timeouts, and no cross-batch control), `gpt-6.3-astra:medium` recall rose from 27/60 (45.0%) to 31/60 (51.7%) and extra nits fell from 18 to 14, while wrong findings rose from 4 to 5, extra defects moved from 23 to 22, and extra plausible moved from 41 to 42 (`$16.38` to `$16.93` Stage 1). `gpt-6.2-sol:medium` stayed flat at 33/60 (55.0%) raw recall, while wrong findings fell from 9 to 6, unknown ratings fell from 1 to 0, re-argued decisions fell from 2 to 1, extra defects fell from 23 to 16, extra plausible rose from 48 to 54, and extra nits moved from 9 to 10 (`$6.34` to `$6.40` Stage 1).
+- `gpt-6.3-astra:high` led recall at 35/60 (58.3%; 14/30 code, 21/30 plan) and 30 extra defects, with pooled `W` difference `-3.33` escaped per 50 known (`20.83` vs `24.17`, 90% paired bootstrap interval `[-7.26, 0.75]`) and equal-case-weight decision measure `N = -2.29` (no interval reported; directional only at n=1 on 16 dev cases).
+- Stage 2 `review-verifier` (`anthropic/claude-sonnet-5-6:high`) kept 68/68 extra defects across all 48 runs and lost 0 known defects on both Astra configs and 1 known defect on `gpt-6.2-sol:medium` (`D96-D3` on `code-96-r1`). It rejected valid `plausible` extras on Astra (2 of 42 on `gpt-6.3-astra:medium`, 1 of 58 on `gpt-6.3-astra:high`, 0 of 54 on `gpt-6.2-sol:medium`), filtered 4/14 nits on `gpt-6.3-astra:medium`, 4/26 nits on `gpt-6.3-astra:high`, and 0/10 nits on `gpt-6.2-sol:medium`, and filtered 4/5 wrong findings on `gpt-6.3-astra:medium`, 3/5 on `gpt-6.3-astra:high`, and 1/6 on `gpt-6.2-sol:medium`.
+- Tool and latency notes: Stage 1 `web_search` ran 25 queries cleanly (14 on `gpt-6.3-astra:high`, 9 on `gpt-6.2-sol:medium`, 2 on `gpt-6.3-astra:medium`, 0 read-scope violations; Stage 2 verifier ran 27 additional `web_search` queries). Neither Stage 1 reviewers nor Stage 2 verifiers invoked `ast_grep` on these 16 cases. `www.gnu.org` URL fetches timed out (126.9 s to 141.2 s wall time per failed fetch plus headless fallback) 18 times in Stage 1: 14 times on `code-57-pr58` (4 on `gpt-6.3-astra:medium`, 4 on `gpt-6.3-astra:high`, 6 on `gpt-6.2-sol:medium`), driving the max-seconds tail (628.2 s to 827.9 s), plus 1 on each config in `code-96-r1` and 1 on `gpt-6.3-astra:high` in `plan-57-r1`.
+- Judge and verifier family overlap: the judge (`anthropic/claude-opus-5-6:high`) stayed cross-family relative to all Stage 1 reviewers (`openai-codex`) and blinded from `manager/verdicts.md`, but shared the Anthropic family with the Stage 2 verifier (`anthropic/claude-sonnet-5-6:high`) because OpenRouter credentials expired during the run, leaving no third-family judge available.
 
 ### Decision
 
