@@ -1615,6 +1615,8 @@ function managerStage({ findings, metaOf, judged, knownIds, config, managerConfi
     rejectedNits: null,
     rejectedWrong: null,
     keptWrong: null,
+    downgradedNits: null,
+    downgradedWrong: null,
     downgraded: null,
     verifierSeconds: null,
     verifierCostUsd: null,
@@ -1667,6 +1669,10 @@ function managerStage({ findings, metaOf, judged, knownIds, config, managerConfi
     ).length,
     rejectedWrong: findings.filter((finding) => isFilteredVerdict(verdictOf(finding)) && isWrongExtra(finding)).length,
     keptWrong: findings.filter((finding) => isKeptVerdict(verdictOf(finding)) && isWrongExtra(finding)).length,
+    downgradedNits: findings.filter(
+      (finding) => verdictOf(finding) === 'downgrade' && isValidExtra(finding) && qualityOf(finding) === 'nit',
+    ).length,
+    downgradedWrong: findings.filter((finding) => verdictOf(finding) === 'downgrade' && isWrongExtra(finding)).length,
     downgraded: findings.filter((finding) => verdictOf(finding) === 'downgrade').length,
     verifierSeconds: findingRounds.length > 0 && secondsValues.length > 0 ? sum(secondsValues) : null,
     verifierCostUsd: costValues.length > 0 ? Number(sum(costValues).toFixed(6)) : null,
@@ -3128,6 +3134,9 @@ function stageTable(runs) {
           managedPerRun('Extra nits rejected per run', 'rejectedNits'),
           managedPerRun('Wrong rejected per run', 'rejectedWrong'),
           managedPerRun('Wrong kept per run', 'keptWrong'),
+          managedPerRun('Extra nits downgraded per run', 'downgradedNits'),
+          managedPerRun('Wrong downgraded per run', 'downgradedWrong'),
+          managedPerRun('Total downgraded per run', 'downgraded'),
           [
             'Verifier seconds median',
             (list) => {
@@ -3163,7 +3172,7 @@ function stageSection(runs) {
   return [
     '## Stages',
     '',
-    'A column holds the valid runs of one arm folder in one case group, without control cases. Raw recall is the known defects that the reviewer findings of all rounds of a run matched, pooled over the runs: their sum divided by the sum of the known defects. Kept recall counts only the findings that the manager or verifier kept (`reproduced` or `keep`). True findings rejected per run counts the findings that matched a known defect or that the judge rated valid and that the manager or verifier filtered (`rejected`, `reject`, or `downgrade`). When quality-rated valid extras and a complete manager or verifier stage are present, the table adds quality-aware verifier breakdown rows, median verifier seconds across runs with findings, and total verifier USD cost. All manager and verifier rows need a complete stage in every run of the column, else they show n/a. Final loop recall is the known defects that a fix step of a review loop repaired; it needs a loop in every run of the column, else it shows n/a.',
+    'A column holds the valid runs of one arm folder in one case group, without control cases. Raw recall is the known defects that the reviewer findings of all rounds of a run matched, pooled over the runs: their sum divided by the sum of the known defects. Kept recall counts only the findings that the manager or verifier kept (`reproduced` or `keep`). The rejected rows count all findings that the manager or verifier filtered (`rejected`, `reject`, or `downgrade`), while the downgraded rows report the subset that received `downgrade` (severity lowered rather than eliminated). True findings rejected per run counts filtered findings that matched a known defect or that the judge rated valid. When quality-rated valid extras and a complete manager or verifier stage are present, the table adds quality-aware verifier breakdown rows, median verifier seconds across runs with findings, and total verifier USD cost. All manager and verifier rows need a complete stage in every run of the column, else they show n/a. Final loop recall is the known defects that a fix step of a review loop repaired; it needs a loop in every run of the column, else it shows n/a.',
     '',
     ...bySplit(shown).flatMap(([group, groupRuns]) => [`### Stages: ${group}`, '', ...stageTable(groupRuns), '']),
     ...(incomplete.length
@@ -5301,6 +5310,40 @@ function diffCoverage(tools, file, cwd, probe) {
   return shown.size / lines.length;
 }
 
+function diffCoverageAliases(tools, files, cwd, probe) {
+  let text = null;
+  for (const file of files) {
+    text = presentText(file, probe);
+    if (text !== null) break;
+  }
+  if (text === null) return null;
+  const lines = textLines(text);
+  if (lines.length === 0) return null;
+  const shown = new Set();
+  for (const file of files) {
+    for (const line of shownLines(tools, file, lines, cwd, probe)) shown.add(line);
+  }
+  if (files.some((file) => path.basename(file).startsWith('focus-'))) {
+    const fullFiles = distinct(
+      files.flatMap((file) => {
+        const full = path.join(path.dirname(file), 'full.diff');
+        const canonical = linkedPath(full);
+        return canonical !== null ? [full, canonical] : [full];
+      }),
+    );
+    for (const full of fullFiles) {
+      const fullText = presentText(full, probe);
+      if (fullText === null) continue;
+      const fullLines = textLines(fullText);
+      const fullShown = shownLines(tools, full, fullLines, cwd, probe);
+      for (const [line, fullLine] of sharedSectionLines(lines, fullLines)) {
+        if (fullShown.has(fullLine)) shown.add(line);
+      }
+    }
+  }
+  return shown.size / lines.length;
+}
+
 // The reviewers run in the live checkout, which holds the fixes of the corpus defects, so a reviewer that reads a
 // file outside the inputs of its run can see a fix. readScope gives the targets of the tool calls that are outside,
 // each once, in call order: a target as the reviewer wrote it without the read selector, and a list target (see below)
@@ -5612,6 +5655,43 @@ export function evaluateHeadlessReadScope(entries, { runDir, workDir, caseDir, f
     refusedCallIndices,
   });
   return { ...scope, outside: [...new Set([...scope.outside, ...patternOutside])] };
+}
+
+export function evaluateHeadlessDiffCoverage(entries, { reviewer, caseDir, workDir } = {}) {
+  if (typeof reviewer !== 'string' || !reviewer) return null;
+  const session = transcriptSession(entries);
+  const cwd = session.cwd ?? workDir ?? caseDir ?? null;
+  const tools = toolCallResults(entries);
+  const probe = cachedProbe(cwd);
+  const candidateDirs = distinct(
+    [
+      workDir,
+      workDir ? linkedPath(path.resolve(workDir)) : null,
+      caseDir,
+      caseDir ? linkedPath(path.resolve(caseDir)) : null,
+    ]
+      .filter((dir) => typeof dir === 'string' && dir.length > 0)
+      .map((dir) => path.resolve(dir)),
+  );
+  const groups = new Map();
+  for (const dir of candidateDirs) {
+    const ownDiff = ownDiffFile(reviewer, dir);
+    if (ownDiff === null) continue;
+    const canonical = linkedPath(ownDiff) ?? ownDiff;
+    if (!groups.has(canonical)) groups.set(canonical, []);
+    const list = groups.get(canonical);
+    if (!list.includes(ownDiff)) list.push(ownDiff);
+    if (!list.includes(canonical)) list.push(canonical);
+  }
+  let best = null;
+  for (const files of groups.values()) {
+    const coverage = diffCoverageAliases(tools, files, cwd, probe);
+    if (coverage !== null && (best === null || coverage > best)) {
+      best = coverage;
+      if (best === 1) break;
+    }
+  }
+  return best;
 }
 
 // The `.jsonl` files under the session folder `dir`, at any depth. Each link is classified by its target before any

@@ -36,6 +36,7 @@ import {
 import {
   BENCHMARK_REPOSITORY_NAMES,
   caseFamily,
+  evaluateHeadlessDiffCoverage,
   evaluateHeadlessReadScope,
   findingsCommand,
   linkedPath,
@@ -471,7 +472,17 @@ function stageIsolatedRunWorkDir(runDir, prepared) {
   return { workDir, workPaths: buildWorkPaths(workDir, prepared.paths, hasContract ? contractCopy : null) };
 }
 
-function extractHeadlessResult({ sessionDir, stdout, durationMs, config, runDir, workDir, caseDir, kind }) {
+function extractHeadlessResult({
+  sessionDir,
+  stdout,
+  durationMs,
+  config,
+  runDir,
+  workDir,
+  caseDir,
+  kind,
+  reviewer,
+}) {
   const sessionFile = findLatestSessionJsonl(sessionDir);
   const stream = parseJsonStreamOutput(stdout);
   if (sessionFile) {
@@ -517,11 +528,16 @@ function extractHeadlessResult({ sessionDir, stdout, durationMs, config, runDir,
             sessionFile,
           })
         : { outside: [] };
+    const diffCoverage =
+      reviewer && (workDir || caseDir)
+        ? evaluateHeadlessDiffCoverage(entries, { reviewer, caseDir, workDir })
+        : null;
     const entry = {
       seconds: timing.seconds ?? Math.round(durationMs / 100) / 10,
       tokens: timing.tokens,
       ...facts,
       readScope,
+      ...(diffCoverage !== null ? { diffCoverage } : {}),
     };
     if (entry.costUsd === undefined && stream.costUsd !== null) {
       entry.costUsd = stream.costUsd;
@@ -1148,7 +1164,14 @@ export async function runHeadlessBenchmark(options, deps = {}) {
       const verifierCostUsd = Number((freshVerifierCostUsd + cachedVerifierCostUsd).toFixed(6));
       const judgeCostUsd =
         typeof judgeSummary?.costUsd === 'number' && Number.isFinite(judgeSummary.costUsd)
-          ? Number(judgeSummary.costUsd.toFixed(6))
+          ? Number(
+              (
+                judgeSummary.costUsd +
+                (typeof judgeSummary.discardedCostUsd === 'number' && Number.isFinite(judgeSummary.discardedCostUsd)
+                  ? judgeSummary.discardedCostUsd
+                  : 0)
+              ).toFixed(6),
+            )
           : 0;
       return {
         totalTasks: tasks.length,
@@ -1244,7 +1267,15 @@ export async function runHeadlessBenchmark(options, deps = {}) {
                 fs.writeFileSync(blockFile, `${cached.blockText.trimEnd()}\n`);
                 const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
                 meta.config = { name: config.name, model: config.model, effort: config.effort, tier: config.tier ?? null };
-                meta.reviewers = { ...meta.reviewers, [reviewer]: cached.entry };
+                const restoredEntry = { ...cached.entry };
+                if (typeof restoredEntry.diffCoverage !== 'number' || !Number.isFinite(restoredEntry.diffCoverage)) {
+                  if (typeof cached.diffCoverage === 'number' && Number.isFinite(cached.diffCoverage)) {
+                    restoredEntry.diffCoverage = cached.diffCoverage;
+                  } else {
+                    delete restoredEntry.diffCoverage;
+                  }
+                }
+                meta.reviewers = { ...meta.reviewers, [reviewer]: restoredEntry };
                 fs.writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
                 completedCount += 1;
                 cachedCount += 1;
@@ -1311,6 +1342,7 @@ export async function runHeadlessBenchmark(options, deps = {}) {
               workDir,
               caseDir: prepared.caseDir,
               kind: prepared.caseData.kind,
+              reviewer,
             });
 
             if (typeof extracted.entry.costUsd === 'number') freshCostUsd += extracted.entry.costUsd;
@@ -1341,6 +1373,9 @@ export async function runHeadlessBenchmark(options, deps = {}) {
                 reviewer,
                 blockText: extracted.blockText,
                 entry: extracted.entry,
+                ...(typeof extracted.entry.diffCoverage === 'number'
+                  ? { diffCoverage: extracted.entry.diffCoverage }
+                  : {}),
               });
             }
 
@@ -1575,24 +1610,31 @@ export async function runHeadlessBenchmark(options, deps = {}) {
 
       if (judge) {
         const { runHeadlessJudge } = await import('./judge.mjs');
-        judgeSummary = await runHeadlessJudge(
-          {
-            ws,
-            model: judge.model,
-            effort: judge.effort,
-            concurrency: judge.concurrency,
-            casesDir,
-            keys,
-            keysRaw,
-            noCache,
-            outReport,
-            timeoutSeconds,
-            maxCostUsd,
-            configs: configs.map((config) => config.name),
-            reference: configs[0]?.name,
-          },
-          deps,
-        );
+        try {
+          judgeSummary = await runHeadlessJudge(
+            {
+              ws,
+              model: judge.model,
+              effort: judge.effort,
+              concurrency: judge.concurrency,
+              casesDir,
+              keys,
+              keysRaw,
+              noCache,
+              outReport,
+              timeoutSeconds,
+              maxCostUsd,
+              configs: configs.map((config) => config.name),
+              reference: configs[0]?.name,
+            },
+            deps,
+          );
+        } catch (error) {
+          if (error && typeof error === 'object' && error.judgeSummary && typeof error.judgeSummary === 'object') {
+            judgeSummary = error.judgeSummary;
+          }
+          throw error;
+        }
       } else if (outReport) {
         findingsCommand(ws);
         reportCommand(ws, {
@@ -1623,6 +1665,7 @@ export async function runHeadlessBenchmark(options, deps = {}) {
           endedAt: new Date().toISOString(),
           error: safeMessage,
           summary: buildSummary(),
+          ...(judgeSummary !== null ? { judgeSummary } : {}),
         },
         { redactPaths },
       );
