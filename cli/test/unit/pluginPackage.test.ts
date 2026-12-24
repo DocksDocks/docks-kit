@@ -101,12 +101,16 @@ describe("docks-kit-omp package", () => {
     });
   });
 
-  it.each(["skills/", "agents/code-reviewer.md", "agents/plan-reviewer.md", "rules/", "commands/"])(
-    "holds %s",
-    (prefix) => {
-      expect(members.filter((member) => member.startsWith(`package/${prefix}`))).not.toEqual([]);
-    },
-  );
+  it.each([
+    "skills/",
+    "agents/code-reviewer.md",
+    "agents/plan-reviewer.md",
+    "agents/review-verifier.md",
+    "rules/",
+    "commands/",
+  ])("holds %s", (prefix) => {
+    expect(members.filter((member) => member.startsWith(`package/${prefix}`))).not.toEqual([]);
+  });
 
   it("ships each manifest extension with every module that it imports by a relative path", () => {
     const omp = manifest["omp"];

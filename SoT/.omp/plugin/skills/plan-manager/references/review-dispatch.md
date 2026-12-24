@@ -13,6 +13,7 @@ owns the review loop, review trust, and pass rules.
 - [Base-instructions folder build](#base-instructions-folder-build)
 - [Code-review dispatch and posting](#code-review-dispatch-and-posting)
 - [Code pass, repairs, and tests](#code-pass-repairs-and-tests)
+- [Stage 2 finding verification](#stage-2-finding-verification)
 - [Blocked reviewers and code-review resume](#blocked-reviewers-and-code-review-resume)
 
 ## Dispatch line and plan-round metadata
@@ -80,8 +81,11 @@ Delegated work (`practices.md`); item 1 uses the session checkout until the
 plan worktree exists. Route a user-only decision through Open questions and
 `ask`, unless a grant answers it (the contract's Delegated decisions; its Grant
 check reads the `grant:` line of `show <n>`). Never implement a repaired plan
-that has not passed review. Repair each plan finding in the order of the
-practices Plan repairs: remove or narrow before you add.
+that has not passed review. Before repairing plan findings or accepting a
+blocking verdict, you may run
+[Stage 2 finding verification](#stage-2-finding-verification). Repair each plan
+finding in the order of the practices Plan repairs: remove or narrow before you
+add.
 
 After each plan pass, apply the contract's Plan pass: it checks each note with
 the Grade table of the `plan-reviewer` skill and completes the pass only when
@@ -256,10 +260,11 @@ the follow-up issue for B, and no second repair round runs.
 
 After `fixes-required`, or a pass that Code pass item 6 keeps open, fix or
 reject every finding of the round before the next round, as the contract's
-Repairs says. When a finding returns after a repair, redesign the fix yourself,
-in the practices Redesign order when it returned after two different
-approaches, and ask the user only in the cases that item 5 of the contract's
-review loop names. Record a code repair that adds no decision as the contract's
+Repairs says. Before applying repairs or rejecting a finding, you may run
+[Stage 2 finding verification](#stage-2-finding-verification). When a finding
+returns after a repair, redesign the fix yourself, in the practices Redesign
+order when it returned after two different approaches, and ask the user only in
+the cases that item 5 of the contract's review loop names. Record a code repair that adds no decision as the contract's
 Repairs item 4 says: only on paths that a Files cell lists, in the `Repaired`
 line with its commit, and with check results, renewed for a new reviewed head
 when the Checklist needs them, in Verification Results. Add no step and no
@@ -279,6 +284,19 @@ it:
   each form before the commit. Prefer a property test with generated inputs for
   those forms, for example with fast-check, Hypothesis, or proptest. Test
   round-trip and idempotency first.
+
+## Stage 2 finding verification
+
+After Stage 1 (`plan-reviewer` or `code-reviewer`) returns findings in
+[Plan-review dispatch and completion](#plan-review-dispatch-and-completion) or
+[Code pass, repairs, and tests](#code-pass-repairs-and-tests), and before
+applying repairs or accepting a blocking verdict, the manager may dispatch the
+read-only cross-family `review-verifier` agent (`@review_verifier`) with the
+round inputs and candidate findings to separate confirmed defects (`keep`) from
+notes (`downgrade`) and false positives (`reject`). The manager still owns the
+final `Repaired`/`Rejected` record, never alters posted Stage 1 reviewer blocks,
+and on a trusted checkout runs targeted reproduction checks for confirmed code
+findings before editing.
 
 ## Blocked reviewers and code-review resume
 

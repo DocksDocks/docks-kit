@@ -17,11 +17,13 @@ task:
     security-reviewer: "@reviewer"
     code-reviewer: "@code_reviewer"
     plan-reviewer: "@plan_reviewer"
+    review-verifier: "@review_verifier"
   agentServiceTierOverrides:
     reviewer: inherit
     security-reviewer: inherit
     code-reviewer: inherit
     plan-reviewer: inherit
+    review-verifier: inherit
   capEffortAtParent: false
 
 modelRoles:
@@ -39,6 +41,7 @@ modelRoles:
   reviewer: openai-codex/gpt-6.3-astra:medium
   code_reviewer: openai-codex/gpt-6.3-astra:medium
   plan_reviewer: openai-codex/gpt-6.3-astra:medium
+  review_verifier: anthropic/claude-sonnet-5-6:high
   web: web/firecrawl
 
 modelTags:
@@ -54,6 +57,9 @@ modelTags:
     hidden: true
   plan_reviewer:
     name: Plan reviewer
+    hidden: true
+  review_verifier:
+    name: Review verifier
     hidden: true
 
 display:
@@ -92,6 +98,8 @@ retry:
       - anthropic/claude-sonnet-5-6:xhigh
     plan_reviewer:
       - anthropic/claude-sonnet-5-6:xhigh
+    review_verifier:
+      - anthropic/claude-opus-5-6:medium
     web:
       - web/exa
       - web/perplexity

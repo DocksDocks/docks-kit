@@ -99,6 +99,9 @@ describe("SoT omp tree", () => {
     expect(config["modelTags"]).toHaveProperty(["reviewer", "hidden"], true);
     expect(config["modelTags"]).toHaveProperty(["code_reviewer", "hidden"], true);
     expect(config["modelTags"]).toHaveProperty(["plan_reviewer", "hidden"], true);
+    expect(config["modelTags"]).toHaveProperty(["review_verifier", "hidden"], true);
+    expect(roles["review_verifier"]).toMatch(/^anthropic\//);
+    expect(chains["review_verifier"]).toEqual(["anthropic/claude-opus-5-6:medium"]);
     const task = configField(config, "task", isMapping);
     expect(task["capEffortAtParent"]).toBe(false);
     expect(task["agentModelOverrides"]).toEqual({
@@ -106,6 +109,7 @@ describe("SoT omp tree", () => {
       "security-reviewer": "@reviewer",
       "code-reviewer": "@code_reviewer",
       "plan-reviewer": "@plan_reviewer",
+      "review-verifier": "@review_verifier",
     });
     // The reviewers take the main session's tier per provider, so the OpenAI
     // fast toggle reaches them; a fixed tier would ignore it.
@@ -114,6 +118,7 @@ describe("SoT omp tree", () => {
       "security-reviewer": "inherit",
       "code-reviewer": "inherit",
       "plan-reviewer": "inherit",
+      "review-verifier": "inherit",
     });
   });
 
