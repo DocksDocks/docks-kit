@@ -70,9 +70,11 @@ The index measures harnesses, not omp roles.
 - `retry.fallbackChains.default` is `[]`. After a provider error, the main
   session retries its own model and then reports the error. It does not move
   to a model of another vendor.
-- The user chose GPT-6.3 Astra `medium` for the three reviewer roles,
-  without a run of the review benchmark
-  (`.agents/skills/review-benchmark/results.md`).
+- `code_reviewer` uses GPT-6.3 Astra `high` after the 3-run `dev-smoke-code-8`
+  confirmation benchmark in `.agents/skills/review-benchmark/results.md`, while
+  `reviewer` and `plan_reviewer` stay on GPT-6.3 Astra `medium`.
+- `review_verifier` uses Claude Sonnet 5.6 `high`, with Claude Opus 5.6
+  `medium` as fallback, for optional cross-family Stage 2 finding verification.
 - The reviewer fallback is Sonnet 5.6 `xhigh`, not Opus 5.6, so a failed
   review round does not draw on the Opus capacity of the main session and its
   `task` agents. On AA v5.1, Sonnet `max` scores 59 against Opus `high` at 61,

@@ -175,7 +175,7 @@ describe("omp YAML merge", () => {
       modelRoles: {
         astra: "openai-codex/gpt-6.3-astra:xhigh",
         reviewer: "openai-codex/gpt-6.3-astra:medium",
-        code_reviewer: "openai-codex/gpt-6.3-astra:medium",
+        code_reviewer: "openai-codex/gpt-6.3-astra:high",
         plan_reviewer: "openai-codex/gpt-6.3-astra:medium",
       },
       modelTags: { astra: { name: "GPT-6.3 Astra" } },
