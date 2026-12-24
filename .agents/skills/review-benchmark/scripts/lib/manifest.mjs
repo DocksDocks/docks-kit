@@ -67,6 +67,7 @@ export function createManifest({
   maxCostUsd = null,
   baselineRef = null,
   judge = null,
+  verifier = null,
   hasExternalKeys = false,
   startedAt = new Date().toISOString(),
 }) {
@@ -84,6 +85,9 @@ export function createManifest({
     maxCostUsd,
     baselineRef,
     judge: judge ? { model: judge.model, effort: judge.effort } : null,
+    ...(verifier
+      ? { verifier: { name: verifier.name, model: verifier.model, effort: verifier.effort, tier: verifier.tier ?? null } }
+      : {}),
     hasExternalKeys,
     startedAt,
     endedAt: null,

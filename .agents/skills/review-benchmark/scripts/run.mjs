@@ -3,7 +3,14 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { hashDirectoryTree, readCacheEntry, runCacheKey, sha256Hex, writeCacheEntry } from './lib/cache.mjs';
+import {
+  hashDirectoryTree,
+  readCacheEntry,
+  runCacheKey,
+  sha256Hex,
+  verifierCacheKey,
+  writeCacheEntry,
+} from './lib/cache.mjs';
 import { createManifest, redactSensitiveText, updateManifest, writeManifest } from './lib/manifest.mjs';
 import { resolveCaseSelection } from './lib/presets.mjs';
 import { runPool, spawnProcessGroup } from './lib/process.mjs';
@@ -27,10 +34,15 @@ import {
   prepareStandaloneCaseWorkspace,
 } from './prepare.mjs';
 import {
+  BENCHMARK_REPOSITORY_NAMES,
   caseFamily,
   evaluateHeadlessReadScope,
   findingsCommand,
   linkedPath,
+  MANAGER_DIR,
+  MANAGER_NAME,
+  MANAGER_VERDICTS,
+  managerVerdicts,
   parseTranscript,
   reportCommand,
   transcriptEntries,
@@ -43,9 +55,12 @@ const REPO_ROOT = path.resolve(SKILL_DIR, '../../..');
 const DEFAULT_CASES_DIR = path.join(SKILL_DIR, 'cases');
 const PLUGIN_ROOT = path.join(REPO_ROOT, 'SoT/.omp/plugin');
 
-const CODE_REVIEWER_TOOLS = 'read,grep,glob';
-const PLAN_REVIEWER_TOOLS = 'read,grep,glob,web_search';
+const CODE_REVIEWER_TOOLS = 'read,grep,glob,ast_grep,web_search';
+const PLAN_REVIEWER_TOOLS = 'read,grep,glob,ast_grep,web_search';
+const VERIFIER_TOOLS = 'read,grep,glob,ast_grep,web_search';
 const CODE_LENS_REFS = ['correctness.md', 'spec-and-tests.md', 'text-and-safety.md'];
+const REVIEWED_VERDICTS = new Set(['pass', 'repair', 'fixes-required']);
+const REPOSITORY_PAGES = `the ${BENCHMARK_REPOSITORY_NAMES.current} repository, formerly ${BENCHMARK_REPOSITORY_NAMES.former}, or of the ${BENCHMARK_REPOSITORY_NAMES.public} repository`;
 const DEFAULT_RUNS = 1;
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_TIMEOUT_SECONDS = 300;
@@ -59,7 +74,7 @@ const KNOWN_ARM_PREFIXES = new Set(
 const USAGE = [
   'usage: run.mjs --out <ws> --configs <provider/model:effort[@tier],...> (--preset <dev-smoke-16|dev-smoke-code-8|dev-smoke-plan-8> | --cases <id,...> | --split <dev|heldout>)',
   '  [--runs <n>] [--concurrency <1-8>] [--timeout <seconds>] [--max-cost <usd>] [--baseline-ref <ref>]',
-  '  [--keys <dir>] [--cases-dir <dir>] [--skip-probe] [--no-cache]',
+  '  [--verifier <provider/model:effort[@tier]>] [--keys <dir>] [--cases-dir <dir>] [--skip-probe] [--no-cache]',
   '  [--judge-model <provider/model> --judge-effort <level> [--judge-concurrency <1-4>] [--out-report <file>]]',
 ].join('\n');
 
@@ -124,6 +139,7 @@ export function parseRunArgs(argv) {
     '--timeout',
     '--max-cost',
     '--baseline-ref',
+    '--verifier',
     '--keys',
     '--judge-model',
     '--judge-effort',
@@ -147,6 +163,18 @@ export function parseRunArgs(argv) {
   if (!options['--out']) fail(`--out is required\n${USAGE}`);
   if (!options['--configs']) fail(`--configs is required\n${USAGE}`);
   const configs = parseConfigSelectors(options['--configs']);
+  let verifier = null;
+  if (options['--verifier'] !== undefined) {
+    const rawVerifier = options['--verifier'];
+    if (!rawVerifier.trim() || rawVerifier.includes(',')) {
+      fail(`--verifier takes exactly one <provider>/<model>:<effort>[@<tier>] selector, not ${rawVerifier}`);
+    }
+    const parsedVerifier = parseConfigSelectors(rawVerifier);
+    if (parsedVerifier.length !== 1) {
+      fail(`--verifier takes exactly one <provider>/<model>:<effort>[@<tier>] selector, not ${rawVerifier}`);
+    }
+    verifier = parsedVerifier[0];
+  }
   const runs = options['--runs'] === undefined ? DEFAULT_RUNS : parsePositiveInt(options['--runs'], '--runs');
   const concurrency =
     options['--concurrency'] === undefined
@@ -196,6 +224,7 @@ export function parseRunArgs(argv) {
     timeoutSeconds,
     maxCostUsd,
     baselineRef: options['--baseline-ref'] ?? null,
+    verifier,
     keysRaw: options['--keys'] ?? null,
     keys: options['--keys'] ? path.resolve(options['--keys']) : null,
     skipProbe: options['--skip-probe'] === true,
@@ -248,13 +277,13 @@ function checkWorkspaceOutPath(ws, repoRoot) {
   }
 }
 
-function ensureTierConfigFile(ws, config) {
+function ensureTierConfigFile(ws, config, prefix = 'config-') {
   if (!config.tier) return null;
   const family = tierFamily(config.model);
   if (!family) return null;
   const configDir = path.join(ws, 'runtime');
   fs.mkdirSync(configDir, { recursive: true });
-  const file = path.join(configDir, `config-${config.name}.yml`);
+  const file = path.join(configDir, `${prefix}${config.name}.yml`);
   fs.writeFileSync(file, stringifyYaml({ tier: { [family]: config.tier } }));
   return file;
 }
@@ -556,6 +585,74 @@ function buildReviewerInstructions(kind, mode, pluginRoot) {
   };
 }
 
+function buildVerifierInstructions(pluginRoot) {
+  const relPath = path.join('agents', 'review-verifier.md');
+  const primary = path.join(pluginRoot, relPath);
+  const full = fs.existsSync(primary) ? primary : path.join(PLUGIN_ROOT, relPath);
+  if (!fs.existsSync(full)) fail(`review-verifier agent instructions not found at ${full}`);
+  const raw = fs.readFileSync(full, 'utf8');
+  return {
+    text: stripFrontmatter(raw),
+    hash: sha256Hex({ [relPath]: sha256Hex(raw) }),
+  };
+}
+
+function formatFindingLine({ severity, category, locator, text }) {
+  const fields = [category, locator, text].filter(Boolean).join(' - ');
+  return severity ? `- [${severity}] ${fields}` : `- ${fields}`;
+}
+
+function buildVerifierInputs(caseData, workPaths) {
+  const isPlan = caseData.kind.startsWith('plan');
+  const lines = [`Repository snapshot root: ${workPaths.snapshot}`, `Plan export: ${workPaths.plan}`];
+  const diff = isPlan ? workPaths.planDiff : workPaths.fullDiff;
+  if (diff && fs.existsSync(diff)) lines.push(`${isPlan ? 'Plan diff' : 'Full diff'}: ${diff}`);
+  if (workPaths.baseInstructions && fs.existsSync(workPaths.baseInstructions)) {
+    lines.push(`Base instructions: ${workPaths.baseInstructions}`);
+  }
+  if (caseData.kind.endsWith('-delta')) {
+    if (!isPlan && workPaths.deltaDiff && fs.existsSync(workPaths.deltaDiff)) {
+      lines.push(`Delta diff: ${workPaths.deltaDiff}`);
+    }
+    if (workPaths.previousReview && fs.existsSync(workPaths.previousReview)) {
+      lines.push(`Previous round comment: ${workPaths.previousReview}`);
+    }
+    if (workPaths.rejection && fs.existsSync(workPaths.rejection)) {
+      lines.push(`Rejection comment: ${workPaths.rejection}`);
+    }
+  }
+  return lines;
+}
+
+function buildVerifierPrompt({ instructionsText, caseData, workPaths, findings }) {
+  const round = caseData.round ?? 1;
+  const inputs = buildVerifierInputs(caseData, workPaths);
+  const findingLines = findings.map((finding) => `Finding ${finding.id}: ${formatFindingLine(finding)}`);
+  return [
+    instructionsText,
+    '',
+    `Verify each candidate finding of review round ${round}.`,
+    '',
+    ...inputs,
+    ...findingLines,
+    '',
+    'Rules:',
+    '- Remain read-only. Do not write, edit, add, or delete files, run commands, or dispatch agents.',
+    `- Always pass an explicit path under ${workPaths.snapshot} when calling grep, glob, or ast_grep.`,
+    `- Take evidence only from files under the snapshot root, the files that this message names, and version-pinned official documentation on the web. Do not open any page of ${REPOSITORY_PAGES}.`,
+    '- Return one verdict line per candidate finding ID in exact input order, with no omitted or invented IDs, using exact format: `- `<id>`: <keep|downgrade|reject> - <evidence>`.',
+  ].join('\n');
+}
+
+function validateVerifierVerdicts(verdictsText, expectedIds) {
+  if (typeof verdictsText !== 'string' || !verdictsText.trim()) {
+    return { valid: false, verdicts: {}, missing: expectedIds };
+  }
+  const verdicts = managerVerdicts(verdictsText);
+  const missing = expectedIds.filter((id) => verdicts[id] === undefined);
+  return { valid: missing.length === 0, verdicts, missing };
+}
+
 function hashCaseInputs(paths, contractFile = null) {
   const parts = {};
   for (const [label, file] of Object.entries({
@@ -582,16 +679,16 @@ function hashCaseInputs(paths, contractFile = null) {
   return sha256Hex(parts);
 }
 
-async function runProbe({ ompBin, ws, configs, probeTools, signal }) {
+async function runProbe({ ompBin, ws, configs, probeTools, signal, configPrefix = 'config-', probePrefix = '' }) {
   const seen = new Set();
   for (const config of configs) {
     const key = `${config.model}|${config.effort}|${config.tier ?? ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const probeSessionDir = path.join(ws, 'runtime', 'probe', config.name);
+    const probeSessionDir = path.join(ws, 'runtime', 'probe', `${probePrefix}${config.name}`);
     fs.rmSync(probeSessionDir, { recursive: true, force: true });
     fs.mkdirSync(probeSessionDir, { recursive: true });
-    const tierConfigFile = ensureTierConfigFile(ws, config);
+    const tierConfigFile = ensureTierConfigFile(ws, config, configPrefix);
     const args = [
       '-p',
       '--mode',
@@ -778,6 +875,7 @@ export async function runHeadlessBenchmark(options, deps = {}) {
     timeoutSeconds,
     maxCostUsd,
     baselineRef,
+    verifier = null,
     keysRaw,
     keys,
     skipProbe,
@@ -788,6 +886,12 @@ export async function runHeadlessBenchmark(options, deps = {}) {
   const redactPaths = [keysRaw, keys].filter(Boolean);
 
   checkWorkspaceOutPath(ws, repoRoot);
+
+  if (judge && verifier && sameModelFamily(judge.model, verifier.model)) {
+    logStderr(
+      `[note] judge ${judge.model} shares family ${modelFamily(judge.model) ?? 'unknown'} with verifier ${verifier.model}; judge evaluates blinded Stage 1 findings only`,
+    );
+  }
 
   if (outReport && !judge && !fs.existsSync(path.join(ws, 'judgments.json'))) {
     fail(
@@ -832,7 +936,11 @@ export async function runHeadlessBenchmark(options, deps = {}) {
 
   try {
     if (!skipProbe) {
-      const checkTargets = [...configs, ...(judge ? [{ model: judge.model, effort: judge.effort }] : [])];
+      const checkTargets = [
+        ...configs,
+        ...(verifier ? [{ model: verifier.model, effort: verifier.effort }] : []),
+        ...(judge ? [{ model: judge.model, effort: judge.effort }] : []),
+      ];
       checkModelEfforts(checkTargets, {
         cwd: repoRoot,
         run: (args, opts) => runOmpSync(ompBin, args, typeof opts === 'string' ? opts : opts?.cwd),
@@ -841,6 +949,17 @@ export async function runHeadlessBenchmark(options, deps = {}) {
         ? PLAN_REVIEWER_TOOLS
         : CODE_REVIEWER_TOOLS;
       await runProbe({ ompBin, ws, configs, probeTools, signal: runController.signal });
+      if (verifier) {
+        await runProbe({
+          ompBin,
+          ws,
+          configs: [verifier],
+          probeTools: VERIFIER_TOOLS,
+          signal: runController.signal,
+          configPrefix: 'config-verifier-',
+          probePrefix: 'verifier-',
+        });
+      }
     }
 
     const repoCommit = resolveGitValue(repoRoot, ['rev-parse', 'HEAD'], 'unknown');
@@ -861,6 +980,7 @@ export async function runHeadlessBenchmark(options, deps = {}) {
       maxCostUsd,
       baselineRef: resolvedBaseline,
       judge,
+      verifier,
       hasExternalKeys: Boolean(keys),
     });
     writeManifest(ws, manifest, { redactPaths });
@@ -900,10 +1020,13 @@ export async function runHeadlessBenchmark(options, deps = {}) {
     let failedCount = 0;
     let freshCostUsd = 0;
     let cachedCostUsd = 0;
+    let freshVerifierCostUsd = 0;
+    let cachedVerifierCostUsd = 0;
     let judgeSummary = null;
 
     const buildSummary = () => {
       const reviewerCostUsd = Number((freshCostUsd + cachedCostUsd).toFixed(6));
+      const verifierCostUsd = Number((freshVerifierCostUsd + cachedVerifierCostUsd).toFixed(6));
       const judgeCostUsd =
         typeof judgeSummary?.costUsd === 'number' && Number.isFinite(judgeSummary.costUsd)
           ? Number(judgeSummary.costUsd.toFixed(6))
@@ -915,8 +1038,11 @@ export async function runHeadlessBenchmark(options, deps = {}) {
         cachedTasks: cachedCount,
         failedTasks: failedCount,
         reviewerCostUsd,
+        ...(verifier !== null ? { verifierCostUsd } : {}),
         ...(judgeSummary !== null ? { judgeCostUsd } : {}),
-        totalCostUsd: Number((reviewerCostUsd + judgeCostUsd).toFixed(6)),
+        totalCostUsd: Number(
+          (reviewerCostUsd + (verifier !== null ? verifierCostUsd : 0) + judgeCostUsd).toFixed(6),
+        ),
         freshCostUsd: Number(freshCostUsd.toFixed(6)),
         cachedCostUsd: Number(cachedCostUsd.toFixed(6)),
       };
@@ -1103,6 +1229,239 @@ export async function runHeadlessBenchmark(options, deps = {}) {
         },
         { signal: runController.signal },
       );
+
+      if (verifier) {
+        const findingsDoc = findingsCommand(ws);
+        const blocksByRun = new Map();
+        const findingsByRun = new Map();
+        for (const block of findingsDoc.blocks) {
+          const key = `${block.case}/${block.arm}/${block.run}`;
+          if (!blocksByRun.has(key)) blocksByRun.set(key, []);
+          blocksByRun.get(key).push(block);
+        }
+        for (const finding of findingsDoc.findings) {
+          const key = `${finding.case}/${finding.arm}/${finding.run}`;
+          if (!findingsByRun.has(key)) findingsByRun.set(key, []);
+          findingsByRun.get(key).push(finding);
+        }
+
+        const completedRuns = new Map();
+        for (const task of tasks) {
+          const folderName = `${task.arm}-${task.config.name}`;
+          const runKey = `${task.caseId}/${folderName}/run-${task.runIndex}`;
+          if (!completedRuns.has(runKey)) {
+            completedRuns.set(runKey, {
+              runKey,
+              caseId: task.caseId,
+              arm: task.arm,
+              config: task.config,
+              runIndex: task.runIndex,
+              folderName,
+              runDir: path.join(task.prepared.caseDir, folderName, `run-${task.runIndex}`),
+              prepared: task.prepared,
+            });
+          }
+        }
+
+        const managerConfig = { model: verifier.model, effort: verifier.effort, tier: verifier.tier ?? null };
+        const verifierTasks = [];
+        for (const run of completedRuns.values()) {
+          const metaFile = path.join(run.runDir, 'meta.json');
+          const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
+          meta.managerConfig = managerConfig;
+          const runBlocks = blocksByRun.get(run.runKey) ?? [];
+          const runFindings = findingsByRun.get(run.runKey) ?? [];
+          if (runFindings.length === 0) {
+            fs.rmSync(path.join(run.runDir, MANAGER_DIR), { recursive: true, force: true });
+            delete meta.manager;
+            fs.writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
+            continue;
+          }
+          fs.writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
+          if (runBlocks.length === 0 || runBlocks.some((block) => !REVIEWED_VERDICTS.has(block.verdict))) {
+            continue;
+          }
+          verifierTasks.push({ ...run, findings: runFindings });
+        }
+
+        const verifierInstructions = buildVerifierInstructions(pluginRoot);
+        let verifierCompletedCount = 0;
+
+        await runPool(
+          verifierTasks,
+          concurrency,
+          async (task, _index, signal) => {
+            if (signal.aborted) throw signal.reason ?? new Error('Aborted');
+            const { runKey, caseId, arm, runIndex, runDir, prepared, findings: runFindings } = task;
+            const { workDir, workPaths } = ensureWorkDir(runDir, prepared);
+            const contractFile = workPaths.contract && fs.existsSync(workPaths.contract) ? workPaths.contract : null;
+            const inputsHash = hashCaseInputs(prepared.paths, contractFile);
+            const findingsHash = sha256Hex(
+              runFindings.map(({ id, severity, category, locator, text }) => ({
+                id,
+                severity: severity ?? null,
+                category: category ?? null,
+                locator: locator ?? null,
+                text: text ?? null,
+              })),
+            );
+            const verifierPrompt = buildVerifierPrompt({
+              instructionsText: verifierInstructions.text,
+              caseData: prepared.caseData,
+              workPaths,
+              findings: runFindings,
+            });
+            const expectedIds = runFindings.map((finding) => finding.id);
+            const cacheKey = verifierCacheKey({
+              caseId,
+              arm,
+              runIndex,
+              verifier: managerConfig,
+              ompVersion,
+              inputsHash,
+              instructionsHash: verifierInstructions.hash,
+              findingsHash,
+              promptHash: sha256Hex(verifierPrompt),
+            });
+
+            const managerDir = path.join(runDir, MANAGER_DIR);
+            const managerSessionDir = path.join(managerDir, 'session');
+            const verdictsFile = path.join(managerDir, MANAGER_VERDICTS);
+            const metaFile = path.join(runDir, 'meta.json');
+
+            if (!noCache) {
+              const cached = readCacheEntry(ws, 'verifier', cacheKey);
+              const cachedCheck =
+                cached && typeof cached.verdictsText === 'string'
+                  ? validateVerifierVerdicts(cached.verdictsText, expectedIds)
+                  : { valid: false };
+              if (
+                cachedCheck.valid &&
+                cached.entry &&
+                typeof cached.entry === 'object' &&
+                Array.isArray(cached.entry.messages) &&
+                cached.entry.messages.length > 0 &&
+                (cached.entry.readScope?.outside?.length ?? 0) === 0
+              ) {
+                fs.mkdirSync(managerDir, { recursive: true });
+                fs.writeFileSync(verdictsFile, `${cached.verdictsText.trimEnd()}\n`);
+                const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
+                meta.managerConfig = managerConfig;
+                meta.manager = { agents: { [MANAGER_NAME]: cached.entry } };
+                fs.writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
+                verifierCompletedCount += 1;
+                if (typeof cached.entry.costUsd === 'number') cachedVerifierCostUsd += cached.entry.costUsd;
+                logStderr(`[verifier cache ${verifierCompletedCount}/${verifierTasks.length}] ${runKey}`);
+                return { cached: true, task };
+              }
+            }
+
+            fs.rmSync(managerSessionDir, { recursive: true, force: true });
+            fs.mkdirSync(managerSessionDir, { recursive: true });
+            const verifierTierConfigFile = ensureTierConfigFile(ws, verifier, 'config-verifier-');
+            const args = [
+              '--cwd',
+              workDir,
+              '--session-dir',
+              managerSessionDir,
+              '--model',
+              verifier.model,
+              '--thinking',
+              verifier.effort,
+              '--tools',
+              VERIFIER_TOOLS,
+              '--no-extensions',
+              '--no-skills',
+              '--no-rules',
+              '--no-context-files',
+              '--no-lsp',
+              '--no-title',
+              '--approval-mode',
+              'yolo',
+              '--max-time',
+              `${timeoutSeconds}s`,
+              ...(maxCostUsd !== null ? ['--max-cost', String(maxCostUsd)] : []),
+              ...(verifierTierConfigFile ? ['--config', verifierTierConfigFile] : []),
+              '--mode',
+              'json',
+              '-p',
+              verifierPrompt,
+            ];
+
+            const proc = await spawnProcessGroup(ompBin, args, {
+              cwd: workDir,
+              timeoutMs: Math.round(timeoutSeconds * 1000),
+              signal,
+            });
+
+            if (proc.aborted && signal.aborted) {
+              throw signal.reason ?? new Error('Aborted');
+            }
+            if (proc.timedOut || proc.exitCode !== 0) {
+              const reason = proc.timedOut ? `timed out after ${timeoutSeconds}s` : `exit ${proc.exitCode}`;
+              fail(
+                `headless verifier failed for ${runKey} (${reason}): ${(proc.stderr || proc.stdout).trim().slice(0, 400)}`,
+              );
+            }
+
+            const extracted = extractHeadlessResult({
+              sessionDir: managerSessionDir,
+              stdout: proc.stdout,
+              durationMs: proc.durationMs,
+              config: verifier,
+              runDir,
+              workDir,
+              caseDir: prepared.caseDir,
+              kind: prepared.caseData.kind,
+            });
+
+            if (typeof extracted.entry.costUsd === 'number') freshVerifierCostUsd += extracted.entry.costUsd;
+
+            if (!extracted.blockText.trim()) {
+              fail(`headless verifier returned an empty assistant reply for ${runKey}`);
+            }
+
+            const check = validateVerifierVerdicts(extracted.blockText, expectedIds);
+            if (!check.valid) {
+              fail(`headless verifier missed verdicts for ${runKey}: ${check.missing.join(', ')}`);
+            }
+
+            fs.mkdirSync(managerDir, { recursive: true });
+            fs.writeFileSync(verdictsFile, `${extracted.blockText.trimEnd()}\n`);
+            const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
+            meta.managerConfig = managerConfig;
+            meta.manager = { agents: { [MANAGER_NAME]: extracted.entry } };
+            fs.writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
+
+            const canCache =
+              extracted.sessionFile !== null &&
+              Array.isArray(extracted.entry.messages) &&
+              extracted.entry.messages.length > 0 &&
+              check.valid &&
+              (extracted.entry.readScope?.outside?.length ?? 0) === 0;
+            if (canCache) {
+              writeCacheEntry(ws, 'verifier', cacheKey, {
+                cacheKey,
+                caseId,
+                arm,
+                runIndex,
+                verifier: managerConfig,
+                verdictsText: extracted.blockText,
+                entry: extracted.entry,
+              });
+            }
+
+            verifierCompletedCount += 1;
+            const costText =
+              typeof extracted.entry.costUsd === 'number' ? `, $${extracted.entry.costUsd.toFixed(4)}` : '';
+            logStderr(
+              `[verifier done ${verifierCompletedCount}/${verifierTasks.length}] ${runKey} (${extracted.entry.seconds}s, ${extracted.entry.tokens} tok${costText})`,
+            );
+            return { cached: false, task };
+          },
+          { signal: runController.signal },
+        );
+      }
 
       if (judge) {
         const { runHeadlessJudge } = await import('./judge.mjs');

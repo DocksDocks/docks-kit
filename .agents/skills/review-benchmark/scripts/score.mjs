@@ -1556,6 +1556,10 @@ function managerReasons(setting, label, entry) {
   const reasons = entry?.revived ? [`${label}: ${REVIVED_AGENT}`] : [];
   if (setting) reasons.push(...configReasons(setting, label, entry));
   reasons.push(...pinReasons(label, entry));
+  const outside = entry?.readScope?.outside ?? [];
+  if (outside.length) {
+    reasons.push(`${label}: read outside its inputs: ${listSome(outside.map(refusalField), LISTED_READS)}`);
+  }
   return reasons;
 }
 
@@ -1597,27 +1601,74 @@ function runFacts(entries) {
 // or `complete`; `reasons` names what keeps a run that takes part from a complete stage. A complete stage gives `kept`,
 // the known defects that a reproduced finding matched, and `rejectedTrue`, the count of rejected findings that matched
 // a known defect or that the judge rated valid. A run without findings needs no manager, so its stage is complete.
+const isKeptVerdict = (verdict) => verdict === 'reproduced' || verdict === 'keep';
+const isFilteredVerdict = (verdict) => verdict === 'rejected' || verdict === 'reject' || verdict === 'downgrade';
+
 function managerStage({ findings, metaOf, judged, knownIds, config, managerConfig, hasRounds }) {
-  if (!managerConfig) return { status: 'none', reasons: [], kept: null, rejectedTrue: null };
+  const empty = {
+    kept: null,
+    rejectedTrue: null,
+    rejectedKnown: null,
+    keptDefects: null,
+    rejectedDefects: null,
+    rejectedPlausible: null,
+    rejectedNits: null,
+    rejectedWrong: null,
+    keptWrong: null,
+    downgraded: null,
+    verifierSeconds: null,
+    verifierCostUsd: null,
+  };
+  if (!managerConfig) return { status: 'none', reasons: [], ...empty };
   const verdictOf = (finding) => metaOf(finding.round ?? 1)?.managerVerdicts?.[finding.id];
   const open = findings.filter((finding) => verdictOf(finding) === undefined).map((finding) => finding.id);
   const reasons = open.length ? [`no manager verdict for ${listSome(open, LISTED_READS)}`] : [];
-  for (const round of distinct(findings.map((finding) => finding.round ?? 1))) {
+  const findingRounds = distinct(findings.map((finding) => finding.round ?? 1));
+  for (const round of findingRounds) {
     const label = hasRounds ? `round-${round}/${MANAGER_NAME}` : MANAGER_NAME;
     const entry = metaOf(round)?.manager?.agents?.[MANAGER_NAME];
     reasons.push(...managerReasons(config && open.length === 0 ? managerConfig : null, label, entry));
   }
-  if (reasons.length) return { status: 'incomplete', reasons, kept: null, rejectedTrue: null };
+  if (reasons.length) return { status: 'incomplete', reasons, ...empty };
   const kept = judgeFindings(
-    findings.filter((finding) => verdictOf(finding) === 'reproduced'),
+    findings.filter((finding) => isKeptVerdict(verdictOf(finding))),
     judged,
   ).found;
-  const isTrue = (finding) => judged.matched.has(finding.blind) || judged.ratings.get(finding.blind) === 'valid';
+  const isKnown = (finding) => judged.matched.has(finding.blind);
+  const isValidExtra = (finding) => !isKnown(finding) && judged.ratings.get(finding.blind) === 'valid';
+  const isWrongExtra = (finding) => !isKnown(finding) && judged.ratings.get(finding.blind) === 'wrong';
+  const qualityOf = (finding) => judged.qualities?.get(finding.blind);
+  const isTrue = (finding) => isKnown(finding) || judged.ratings.get(finding.blind) === 'valid';
+  const managerEntries = findingRounds.map((round) => metaOf(round)?.manager?.agents?.[MANAGER_NAME]);
+  const secondsValues = managerEntries
+    .map((entry) => entry?.seconds)
+    .filter((value) => typeof value === 'number' && Number.isFinite(value));
+  const costValues = managerEntries
+    .map((entry) => entry?.costUsd)
+    .filter((value) => typeof value === 'number' && Number.isFinite(value));
   return {
     status: 'complete',
     reasons: [],
     kept: knownIds.filter((id) => kept.has(id)),
-    rejectedTrue: findings.filter((finding) => verdictOf(finding) === 'rejected' && isTrue(finding)).length,
+    rejectedTrue: findings.filter((finding) => isFilteredVerdict(verdictOf(finding)) && isTrue(finding)).length,
+    rejectedKnown: findings.filter((finding) => isFilteredVerdict(verdictOf(finding)) && isKnown(finding)).length,
+    keptDefects: findings.filter(
+      (finding) => isKeptVerdict(verdictOf(finding)) && isValidExtra(finding) && qualityOf(finding) === 'defect',
+    ).length,
+    rejectedDefects: findings.filter(
+      (finding) => isFilteredVerdict(verdictOf(finding)) && isValidExtra(finding) && qualityOf(finding) === 'defect',
+    ).length,
+    rejectedPlausible: findings.filter(
+      (finding) => isFilteredVerdict(verdictOf(finding)) && isValidExtra(finding) && qualityOf(finding) === 'plausible',
+    ).length,
+    rejectedNits: findings.filter(
+      (finding) => isFilteredVerdict(verdictOf(finding)) && isValidExtra(finding) && qualityOf(finding) === 'nit',
+    ).length,
+    rejectedWrong: findings.filter((finding) => isFilteredVerdict(verdictOf(finding)) && isWrongExtra(finding)).length,
+    keptWrong: findings.filter((finding) => isKeptVerdict(verdictOf(finding)) && isWrongExtra(finding)).length,
+    downgraded: findings.filter((finding) => verdictOf(finding) === 'downgrade').length,
+    verifierSeconds: findingRounds.length === 0 ? 0 : secondsValues.length > 0 ? sum(secondsValues) : null,
+    verifierCostUsd: costValues.length > 0 ? Number(sum(costValues).toFixed(6)) : null,
   };
 }
 
@@ -3054,16 +3105,47 @@ function stageTable(runs) {
   const runsOf = columnRuns(runs, armColumn);
   const managed = (list) => list.length > 0 && list.every((run) => run.manager.status === 'complete');
   const loops = (list) => list.length > 0 && list.every((run) => run.loop);
+  const managedPerRun = (label, field) => [
+    label,
+    (list) => (managed(list) ? ratio(perRun(list, (run) => run.manager[field])) : NOT_AVAILABLE),
+  ];
+  const hasQualityManaged =
+    runs.some((run) => run.qualityRated > 0) && runs.some((run) => run.manager.status === 'complete');
   const rows = [
     ['Runs', (list) => list.length],
     ['Runs with a complete manager stage', (list) => list.filter((run) => run.manager.status === 'complete').length],
     ['Raw recall', (list) => ratio(pooledRecall(list, (run) => run.found))],
     ['Kept recall', (list) => (managed(list) ? ratio(pooledRecall(list, (run) => run.manager.kept)) : NOT_AVAILABLE)],
     ['Final loop recall', (list) => (loops(list) ? ratio(pooledRecall(list, (run) => run.finalFound)) : NOT_AVAILABLE)],
-    [
-      'True findings rejected per run',
-      (list) => (managed(list) ? ratio(perRun(list, (run) => run.manager.rejectedTrue)) : NOT_AVAILABLE),
-    ],
+    managedPerRun('True findings rejected per run', 'rejectedTrue'),
+    ...(hasQualityManaged
+      ? [
+          managedPerRun('Known defects rejected per run', 'rejectedKnown'),
+          managedPerRun('Kept extra defects per run', 'keptDefects'),
+          managedPerRun('Extra defects rejected per run', 'rejectedDefects'),
+          managedPerRun('Extra plausible rejected per run', 'rejectedPlausible'),
+          managedPerRun('Extra nits rejected per run', 'rejectedNits'),
+          managedPerRun('Wrong rejected per run', 'rejectedWrong'),
+          managedPerRun('Wrong kept per run', 'keptWrong'),
+          [
+            'Verifier seconds median',
+            (list) =>
+              managed(list)
+                ? oneDecimal(summarize(list.map((run) => run.manager.verifierSeconds)).median)
+                : NOT_AVAILABLE,
+          ],
+          [
+            'Verifier cost USD total',
+            (list) => {
+              if (!managed(list)) return NOT_AVAILABLE;
+              const costs = list
+                .map((run) => run.manager.verifierCostUsd)
+                .filter((value) => typeof value === 'number' && Number.isFinite(value));
+              return costs.length ? formatUsd(sum(costs)) : NOT_AVAILABLE;
+            },
+          ],
+        ]
+      : []),
   ];
   return measureTable(rows, columns, runsOf);
 }
@@ -3077,7 +3159,7 @@ function stageSection(runs) {
   return [
     '## Stages',
     '',
-    'A column holds the valid runs of one arm folder in one case group, without control cases. Raw recall is the known defects that the reviewer findings of all rounds of a run matched, pooled over the runs: their sum divided by the sum of the known defects. Kept recall counts only the findings that the manager reproduced. True findings rejected per run counts the findings that matched a known defect or that the judge rated valid and that the manager rejected. These two rows need a complete manager stage in every run of the column, else they show n/a. Final loop recall is the known defects that a fix step of a review loop repaired; it needs a loop in every run of the column, else it shows n/a.',
+    'A column holds the valid runs of one arm folder in one case group, without control cases. Raw recall is the known defects that the reviewer findings of all rounds of a run matched, pooled over the runs: their sum divided by the sum of the known defects. Kept recall counts only the findings that the manager or verifier kept (`reproduced` or `keep`). True findings rejected per run counts the findings that matched a known defect or that the judge rated valid and that the manager or verifier filtered (`rejected`, `reject`, or `downgrade`). When quality-rated valid extras and a complete manager or verifier stage are present, the table adds quality-aware verifier breakdown rows, median verifier seconds, and total verifier USD cost. All manager and verifier rows need a complete stage in every run of the column, else they show n/a. Final loop recall is the known defects that a fix step of a review loop repaired; it needs a loop in every run of the column, else it shows n/a.',
     '',
     ...bySplit(shown).flatMap(([group, groupRuns]) => [`### Stages: ${group}`, '', ...stageTable(groupRuns), '']),
     ...(incomplete.length
@@ -5692,7 +5774,7 @@ function requireCurrentKeys(pairsDoc, keys) {
 
 // A line of the verdict file of a manager: `<finding id>: reproduced - <evidence>` or `<finding id>: rejected -
 // <evidence>` (see prepare.mjs managerPrompt), maybe after a list marker and with the id in backticks.
-const MANAGER_VERDICT = /^\s*(?:[-*+]\s+)?`?([^\s`:]+#\d+)`?\s*:\s*(reproduced|rejected)\b/i;
+const MANAGER_VERDICT = /^\s*(?:[-*+]\s+)?`?([^\s`:]+#\d+)`?\s*:\s*`?(reproduced|rejected|keep|downgrade|reject)\b`?(?!\w)/i;
 
 // The verdicts of a manager verdict file: each finding id that a line names, with `reproduced` or `rejected`; a later
 // line of an id wins.

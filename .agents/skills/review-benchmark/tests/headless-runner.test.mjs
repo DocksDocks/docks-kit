@@ -79,6 +79,7 @@ function createSyntheticRepo(root, { includePlanCase = false, includePlugin = fa
     put(repo, 'SoT/.omp/plugin/skills/plan-reviewer/SKILL.md', '---\nname: plan-reviewer\n---\n# Plan Skill\n');
     put(repo, 'SoT/.omp/plugin/skills/plan-reviewer/references/checklist.md', 'PLAN_CHECKLIST_MARKER\n');
     put(repo, 'SoT/.omp/plugin/skills/plan-reviewer/references/delta.md', 'PLAN_DELTA_MARKER\n');
+    put(repo, 'SoT/.omp/plugin/agents/review-verifier.md', '---\nname: review-verifier\n---\n# Review Verifier Agent\n');
   }
 
   const casesDir = path.join(root, 'cases');
@@ -691,7 +692,11 @@ test('run.mjs uses isolated work cwd, exact tools (no find), injects full code l
   const dispatches = entries.filter((item) => !item.isProbe);
   assert.equal(probes.length, 2);
   for (const probe of probes) {
-    assert.equal(probe.toolsArg, 'read,grep,glob,web_search', 'probe must pass exact reviewer tools (no find)');
+    assert.equal(
+      probe.toolsArg,
+      'read,grep,glob,ast_grep,web_search',
+      'probe must pass exact reviewer tools (no find)',
+    );
   }
   assert.equal(dispatches.length, 4);
   assert.deepEqual(
@@ -716,13 +721,21 @@ test('run.mjs uses isolated work cwd, exact tools (no find), injects full code l
   const codeDispatches = dispatches.filter((item) => item.caseId === 'code-1');
   const planDispatches = dispatches.filter((item) => item.caseId === 'plan-1');
   for (const d of codeDispatches) {
-    assert.equal(d.toolsArg, 'read,grep,glob', 'code reviewer must use read,grep,glob without find');
+    assert.equal(
+      d.toolsArg,
+      'read,grep,glob,ast_grep,web_search',
+      'code reviewer must use read,grep,glob,ast_grep,web_search without find',
+    );
     assert.equal(d.hasCorrectnessLens, true, 'code reviewer must receive correctness.md');
     assert.equal(d.hasSpecLens, true, 'code reviewer must receive spec-and-tests.md');
     assert.equal(d.hasTextSafetyLens, true, 'code reviewer must receive text-and-safety.md');
   }
   for (const d of planDispatches) {
-    assert.equal(d.toolsArg, 'read,grep,glob,web_search', 'plan reviewer must include web_search without find');
+    assert.equal(
+      d.toolsArg,
+      'read,grep,glob,ast_grep,web_search',
+      'plan reviewer must use read,grep,glob,ast_grep,web_search without find',
+    );
   }
 
   const planMeta = readJson(path.join(ws, 'plan-1', 'P1-gpt-6.3-astra-medium', 'run-1', 'meta.json'));
@@ -1718,4 +1731,461 @@ test('evaluateHeadlessReadScope allows headless stem url-search grep results for
     sessionFile: linkedSessionFile,
   });
   assert.ok(linkedDirScope.outside.includes(`grep result: ${linkedDirFile}`));
+});
+
+function writeMockVerifierOmp(
+  root,
+  {
+    verifierMode = 'keep',
+    codeBlock = CODE_BLOCK,
+    verifierReadOutside = null,
+    logFile = null,
+    servedTier = 'default',
+  } = {},
+) {
+  const script = path.join(root, `mock-verifier-omp-${Math.random().toString(36).slice(2, 8)}.mjs`);
+  const code = `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const version = ${JSON.stringify(VERIFIED_OMP)};
+const verifierMode = ${JSON.stringify(verifierMode)};
+const codeBlock = ${JSON.stringify(codeBlock)};
+const verifierReadOutside = ${JSON.stringify(verifierReadOutside)};
+const logFile = ${JSON.stringify(logFile)};
+const servedTier = ${JSON.stringify(servedTier)};
+
+if (args[0] === '--version') {
+  console.log('omp/' + version);
+  process.exit(0);
+}
+if (args[0] === 'models' && args[1] === 'find') {
+  const selector = args[2];
+  const slash = selector.indexOf('/');
+  console.log(JSON.stringify({
+    models: [{ selector, provider: selector.slice(0, slash), id: selector.slice(slash + 1), thinking: ['low', 'medium', 'high'] }],
+  }));
+  process.exit(0);
+}
+const getFlag = (flag) => {
+  const idx = args.indexOf(flag);
+  return idx >= 0 ? args[idx + 1] : null;
+};
+const modelSelector = getFlag('--model') ?? 'openai-codex/gpt-6.3-astra';
+const thinking = getFlag('--thinking') ?? 'medium';
+const sessionDir = getFlag('--session-dir');
+const cwd = getFlag('--cwd') ?? process.cwd();
+const toolsArg = getFlag('--tools');
+const configArg = getFlag('--config');
+const prompt = args[args.length - 1] ?? '';
+const slash = modelSelector.indexOf('/');
+const provider = modelSelector.slice(0, slash);
+const modelId = modelSelector.slice(slash + 1);
+
+const isProbe = prompt.trim() === 'Reply with ok.';
+const isVerifier = !isProbe && prompt.includes('Verify each candidate finding of review round');
+const isJudge = !isProbe && !isVerifier && /Shard input file: ([^\\n]+)/.test(prompt);
+
+if (logFile) {
+  fs.appendFileSync(
+    logFile,
+    JSON.stringify({
+      role: isProbe ? 'probe' : isVerifier ? 'verifier' : isJudge ? 'judge' : 'reviewer',
+      modelSelector,
+      thinking,
+      toolsArg,
+      configArg: configArg ? path.basename(configArg) : null,
+      cwd,
+      sessionDir,
+      promptHasVerifierHeader: prompt.includes('# Review Verifier Agent') || prompt.includes('# Review Verifier'),
+    }) + '\\n',
+  );
+}
+
+let replyText;
+let costTotal;
+const toolCalls = [];
+if (isProbe) {
+  replyText = 'ok';
+  costTotal = 0.001;
+} else if (isJudge) {
+  const shardMatch = /Shard input file: ([^\\n]+)/.exec(prompt);
+  const shard = JSON.parse(fs.readFileSync(path.join(cwd, shardMatch[1].trim()), 'utf8'));
+  const matches = [];
+  for (const c of shard.cases) {
+    for (const r of c.runs) {
+      for (const pair of r.pairs) {
+        matches.push({ finding: pair.finding, known: pair.known, verdict: 'match', reason: 'matched defect' });
+      }
+    }
+  }
+  replyText = JSON.stringify({ matches, reargued: [], adjudications: [] });
+  costTotal = 0.02;
+} else if (isVerifier) {
+  const findingIds = [...prompt.matchAll(/^Finding ([^\\s:]+):/gm)].map((match) => match[1]);
+  toolCalls.push({ type: 'toolCall', id: 'vtc1', name: 'read', arguments: { path: path.join(cwd, 'snapshot', 'src', 'app.mjs') } });
+  if (verifierReadOutside) {
+    toolCalls.push({ type: 'toolCall', id: 'vtc2', name: 'read', arguments: { path: verifierReadOutside } });
+  }
+  if (verifierMode === 'missing') {
+    replyText = '### Review verification\\n\\nNo verdicts emitted.';
+  } else if (verifierMode === 'keep') {
+    replyText = [
+      '### Review verification',
+      '',
+      ...findingIds.map((id) => '- \`' + id + '\`: keep - snapshot/src/app.mjs:1 returns 1 instead of 2.'),
+    ].join('\\n');
+  } else {
+    replyText = [
+      '### Review verification',
+      '',
+      ...findingIds.map((id) => '- \`' + id + '\`: ' + verifierMode + ' - snapshot/src/app.mjs:1 checked.'),
+    ].join('\\n');
+  }
+  costTotal = 0.008;
+} else {
+  const isPlan = prompt.includes('Plan review of plan issue');
+  toolCalls.push({ type: 'toolCall', id: 'rtc1', name: 'read', arguments: { path: path.join(cwd, 'plan.md') } });
+  replyText = isPlan ? ${JSON.stringify(PLAN_BLOCK)} : codeBlock;
+  costTotal = 0.015;
+}
+
+const assistantEntries = [];
+const stdoutMessages = [];
+if (toolCalls.length > 0) {
+  const toolTurnMsg = {
+    role: 'assistant',
+    provider,
+    model: modelId,
+    serviceTier: servedTier,
+    stopReason: 'toolUse',
+    usage: { input: 100, cacheRead: 0, cacheWrite: 0, output: 20, cost: { total: 0.002 } },
+    content: toolCalls,
+  };
+  assistantEntries.push({ type: 'message', timestamp: '2026-12-23T12:00:01.000Z', runtime: { version }, message: toolTurnMsg });
+  for (const call of toolCalls) {
+    assistantEntries.push({
+      type: 'message',
+      timestamp: '2026-12-23T12:00:02.000Z',
+      runtime: { version },
+      message: { role: 'toolResult', toolCallId: call.id, isError: false, content: [{ type: 'text', text: 'ok' }] },
+    });
+  }
+  stdoutMessages.push(toolTurnMsg);
+  costTotal = Number((costTotal - 0.002).toFixed(6));
+}
+const finalMsg = {
+  role: 'assistant',
+  provider,
+  model: modelId,
+  serviceTier: servedTier,
+  stopReason: 'stop',
+  usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 40, cost: { total: costTotal } },
+  content: [{ type: 'text', text: replyText }],
+};
+assistantEntries.push({ type: 'message', timestamp: '2026-12-23T12:00:04.000Z', runtime: { version }, message: finalMsg });
+stdoutMessages.push(finalMsg);
+
+const entries = [
+  { type: 'session', version: 1, cwd },
+  { type: 'model_change', model: modelSelector, runtime: { version } },
+  { type: 'thinking_level_change', thinkingLevel: thinking, runtime: { version } },
+  { type: 'message', timestamp: '2026-12-23T12:00:00.000Z', runtime: { version }, message: { role: 'user', content: prompt } },
+  ...assistantEntries,
+];
+if (sessionDir) {
+  fs.mkdirSync(sessionDir, { recursive: true });
+  fs.writeFileSync(path.join(sessionDir, 'run.jsonl'), entries.map((e) => JSON.stringify(e)).join('\\n') + '\\n');
+}
+for (const message of stdoutMessages) {
+  console.log(JSON.stringify({ type: 'message_end', message }));
+}
+`;
+  fs.writeFileSync(script, code);
+  fs.chmodSync(script, 0o755);
+  return script;
+}
+
+test('run.mjs validates --verifier selector arguments', () => {
+  const root = makeTempRoot();
+  const ws = path.join(root, 'ws-verifier-args');
+
+  assert.throws(
+    () =>
+      parseRunArgs([
+        '--out',
+        ws,
+        '--configs',
+        'openai-codex/gpt-6.3-astra:medium',
+        '--cases',
+        'code-1',
+        '--verifier',
+        'openai-codex/gpt-6.3-astra:medium,openai-codex/gpt-6.2-sol:medium',
+      ]),
+    /--verifier takes exactly one/,
+  );
+
+  assert.throws(
+    () =>
+      parseRunArgs([
+        '--out',
+        ws,
+        '--configs',
+        'openai-codex/gpt-6.3-astra:medium',
+        '--cases',
+        'code-1',
+        '--verifier',
+        'openai-codex/gpt-6.3-astra:bogus',
+      ]),
+    /unknown effort bogus/,
+  );
+
+  const valid = parseRunArgs([
+    '--out',
+    ws,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium',
+    '--cases',
+    'code-1',
+    '--verifier',
+    'openai-codex/gpt-6.2-sol:high@default',
+  ]);
+  assert.deepEqual(valid.verifier, {
+    name: 'gpt-6.2-sol-high',
+    model: 'openai-codex/gpt-6.2-sol',
+    effort: 'high',
+    tier: 'default',
+  });
+});
+
+test('run.mjs probes verifier with VERIFIER_TOOLS, runs fresh and cached Stage 2 verifier, and skips 0-finding runs', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root, { includePlanCase: true, includePlugin: true });
+  const ws = path.join(root, 'ws-verifier-e2e');
+  const logFile = path.join(root, 'verifier-e2e.log');
+  const mockOmp = writeMockVerifierOmp(root, { logFile, servedTier: 'default' });
+
+  const options = parseRunArgs([
+    '--out',
+    ws,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium@default',
+    '--cases',
+    'code-1,plan-1',
+    '--cases-dir',
+    casesDir,
+    '--verifier',
+    'openai-codex/gpt-6.3-astra:medium@default',
+    '--concurrency',
+    '2',
+  ]);
+
+  const planRunManagerDir = path.join(ws, 'plan-1', 'P1-gpt-6.3-astra-medium', 'run-1', 'manager');
+  put(planRunManagerDir, 'verdicts.md', 'stale verdict\n');
+
+  const first = await runHeadlessBenchmark(options, { repoRoot: repo, ompBin: mockOmp });
+  assert.equal(first.status, 'completed');
+  assert.deepEqual(first.verifier, {
+    name: 'gpt-6.3-astra-medium',
+    model: 'openai-codex/gpt-6.3-astra',
+    effort: 'medium',
+    tier: 'default',
+  });
+  assert.equal(first.summary.reviewerCostUsd, 0.03);
+  assert.equal(first.summary.verifierCostUsd, 0.008);
+  assert.equal(first.summary.totalCostUsd, 0.038);
+
+  const logs = fs
+    .readFileSync(logFile, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const probeLogs = logs.filter((entry) => entry.role === 'probe');
+  const verifierLogs = logs.filter((entry) => entry.role === 'verifier');
+  assert.equal(probeLogs.length, 2);
+  assert.equal(probeLogs[0].configArg, 'config-gpt-6.3-astra-medium.yml');
+  assert.equal(probeLogs[1].configArg, 'config-verifier-gpt-6.3-astra-medium.yml');
+  assert.equal(probeLogs[1].toolsArg, 'read,grep,glob,ast_grep,web_search');
+
+  assert.equal(verifierLogs.length, 1, 'only code-1 has findings; 0-finding plan-1 must skip verifier');
+  assert.equal(verifierLogs[0].toolsArg, 'read,grep,glob,ast_grep,web_search');
+  assert.equal(verifierLogs[0].configArg, 'config-verifier-gpt-6.3-astra-medium.yml');
+  assert.equal(verifierLogs[0].promptHasVerifierHeader, true);
+
+  const codeRunDir = path.join(ws, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1');
+  const codeVerdicts = fs.readFileSync(path.join(codeRunDir, 'manager', 'verdicts.md'), 'utf8');
+  assert.match(codeVerdicts, /`code-1\/C1-gpt-6\.3-astra-medium\/run-1\/full#1`: keep - /);
+  const codeMeta = readJson(path.join(codeRunDir, 'meta.json'));
+  assert.deepEqual(codeMeta.managerConfig, {
+    model: 'openai-codex/gpt-6.3-astra',
+    effort: 'medium',
+    tier: 'default',
+  });
+  assert.equal(codeMeta.manager.agents['manager-1'].ompVersion, VERIFIED_OMP);
+  assert.deepEqual(codeMeta.manager.agents['manager-1'].readScope.outside, []);
+
+  const planRunDir = path.join(ws, 'plan-1', 'P1-gpt-6.3-astra-medium', 'run-1');
+  const planMeta = readJson(path.join(planRunDir, 'meta.json'));
+  assert.deepEqual(planMeta.managerConfig, {
+    model: 'openai-codex/gpt-6.3-astra',
+    effort: 'medium',
+    tier: 'default',
+  });
+  assert.equal(fs.existsSync(path.join(planRunDir, 'manager')), false, 'stale manager files must be cleaned on 0-finding run');
+
+  const findingsDoc = score.findingsCommand(ws);
+  const pairsDoc = score.pairsCommand(ws, casesDir);
+  const judgments = {
+    matches: [{ finding: findingsDoc.findings[0].blind, known: 'D101', verdict: 'match', reason: 'matched' }],
+    adjudications: [],
+  };
+  const metas = {
+    'code-1/C1-gpt-6.3-astra-medium/run-1': {
+      ...codeMeta,
+      managerVerdicts: score.managerVerdicts(codeVerdicts),
+    },
+    'plan-1/P1-gpt-6.3-astra-medium/run-1': planMeta,
+  };
+  const scored = score.scoreRuns({ findings: findingsDoc, pairs: pairsDoc, judgments, metas });
+  for (const run of scored.runs) {
+    assert.equal(run.manager.status, 'complete', `${run.case} manager stage must be complete`);
+  }
+
+  fs.rmSync(path.join(codeRunDir, 'manager'), { recursive: true, force: true });
+  const beforeSecondCalls = logs.length;
+  const second = await runHeadlessBenchmark({ ...options, skipProbe: true }, { repoRoot: repo, ompBin: mockOmp });
+  const afterLogs = fs
+    .readFileSync(logFile, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.equal(afterLogs.length, beforeSecondCalls, 'cache hit must restore verdicts and meta without spawning omp');
+  assert.equal(fs.existsSync(path.join(codeRunDir, 'manager', 'verdicts.md')), true);
+  assert.equal(readJson(path.join(codeRunDir, 'meta.json')).manager.agents['manager-1'].ompVersion, VERIFIED_OMP);
+  assert.equal(second.summary.verifierCostUsd, 0.008);
+  assert.equal(second.summary.totalCostUsd, 0.038);
+});
+
+test('run.mjs fails cleanly when verifier misses finding IDs and refuses to cache out-of-scope verifier reads', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root, { includePlugin: true });
+
+  const wsMissing = path.join(root, 'ws-verifier-missing');
+  const missingOmp = writeMockVerifierOmp(root, { verifierMode: 'missing' });
+  await assert.rejects(
+    () =>
+      runHeadlessBenchmark(
+        parseRunArgs([
+          '--out',
+          wsMissing,
+          '--configs',
+          'openai-codex/gpt-6.3-astra:medium',
+          '--cases',
+          'code-1',
+          '--cases-dir',
+          casesDir,
+          '--verifier',
+          'openai-codex/gpt-6.2-sol:high',
+          '--skip-probe',
+        ]),
+        { repoRoot: repo, ompBin: missingOmp },
+      ),
+    /headless verifier missed verdicts.*code-1\/C1-gpt-6\.3-astra-medium\/run-1\/full#1/,
+  );
+  assert.equal(fs.existsSync(path.join(wsMissing, '.cache', 'verifier')), false);
+
+  const wsEscape = path.join(root, 'ws-verifier-escape');
+  const escapeOmp = writeMockVerifierOmp(root, { verifierReadOutside: '../../../case.json' });
+  await runHeadlessBenchmark(
+    parseRunArgs([
+      '--out',
+      wsEscape,
+      '--configs',
+      'openai-codex/gpt-6.3-astra:medium',
+      '--cases',
+      'code-1',
+      '--cases-dir',
+      casesDir,
+      '--verifier',
+      'openai-codex/gpt-6.2-sol:high',
+      '--skip-probe',
+    ]),
+    { repoRoot: repo, ompBin: escapeOmp },
+  );
+  assert.equal(
+    fs.existsSync(path.join(wsEscape, '.cache', 'verifier')),
+    false,
+    'out-of-scope verifier read must not be cached',
+  );
+  const runDir = path.join(wsEscape, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1');
+  const meta = readJson(path.join(runDir, 'meta.json'));
+  assert.ok(meta.manager.agents['manager-1'].readScope.outside.length > 0);
+  const findingsDoc = score.findingsCommand(wsEscape);
+  const pairsDoc = score.pairsCommand(wsEscape, casesDir);
+  const verdicts = score.managerVerdicts(fs.readFileSync(path.join(runDir, 'manager', 'verdicts.md'), 'utf8'));
+  const scored = score.scoreRuns({
+    findings: findingsDoc,
+    pairs: pairsDoc,
+    judgments: {
+      matches: [{ finding: findingsDoc.findings[0].blind, known: 'D101', verdict: 'match', reason: 'matched' }],
+      adjudications: [],
+    },
+    metas: { 'code-1/C1-gpt-6.3-astra-medium/run-1': { ...meta, managerVerdicts: verdicts } },
+  });
+  assert.equal(scored.runs[0].manager.status, 'incomplete');
+  assert.ok(scored.runs[0].manager.reasons.some((reason) => reason.includes('read outside its inputs')));
+});
+
+test('run.mjs allows judge and verifier to share a model family with a stderr note', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root, { includePlugin: true });
+  const ws = path.join(root, 'ws-shared-family');
+  const outReport = path.join(root, 'shared-family-report.md');
+  const mockOmp = writeMockVerifierOmp(root);
+
+  const stderrLines = [];
+  const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+    stderrLines.push(String(chunk));
+    return true;
+  });
+
+  try {
+    const manifest = await runHeadlessBenchmark(
+      parseRunArgs([
+        '--out',
+        ws,
+        '--configs',
+        'openai-codex/gpt-6.3-astra:medium',
+        '--cases',
+        'code-1',
+        '--cases-dir',
+        casesDir,
+        '--verifier',
+        'anthropic/claude-sonnet-5-5:high',
+        '--judge-model',
+        'anthropic/claude-opus-5-6',
+        '--judge-effort',
+        'high',
+        '--out-report',
+        outReport,
+        '--skip-probe',
+      ]),
+      { repoRoot: repo, ompBin: mockOmp },
+    );
+    assert.equal(manifest.status, 'completed');
+    assert.equal(manifest.summary.reviewerCostUsd, 0.015);
+    assert.equal(manifest.summary.verifierCostUsd, 0.008);
+    assert.equal(manifest.summary.judgeCostUsd, 0.02);
+    assert.equal(manifest.summary.totalCostUsd, 0.043);
+    assert.equal(fs.existsSync(outReport), true);
+  } finally {
+    stderrSpy.mockRestore();
+  }
+
+  const combined = stderrLines.join('');
+  assert.match(
+    combined,
+    /\[note\] judge anthropic\/claude-opus-5-6 shares family anthropic with verifier anthropic\/claude-sonnet-5-5; judge evaluates blinded Stage 1 findings only/,
+  );
 });
