@@ -738,7 +738,15 @@ function expandJudgeCallPaths(call, realRoot = null) {
     const addExtra = (candidate) => {
       if (!candidate) return;
       const normalized = normalizeJudgeTargetInput(candidate);
-      if (!normalized || rawNormalized.has(normalized) || seenExtra.has(normalized)) return;
+      const edgeNormalized = normalizeJudgeTargetInput(stripEdgeQuotes(normalized));
+      if (
+        !normalized ||
+        rawNormalized.has(normalized) ||
+        (edgeNormalized && rawNormalized.has(edgeNormalized)) ||
+        seenExtra.has(normalized)
+      ) {
+        return;
+      }
       seenExtra.add(normalized);
       extraCheckPaths.push(candidate);
     };

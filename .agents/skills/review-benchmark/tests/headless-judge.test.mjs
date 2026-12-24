@@ -2402,6 +2402,153 @@ test('judgeReadScope deduplicates quoted path-list targets for skipped-missing a
   }
 });
 
+test('judgeReadScope deduplicates peeled edge-quoted fragments for last-position quoted path-list targets while keeping negative controls strict', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'shards/shard-1.json', '{"cases":[]}\n');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+
+  for (const name of ['grep', 'glob']) {
+    const failedLastRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/snapshot/src/app.mjs";"code-1/case.json"',
+          error: true,
+        },
+      ],
+      viewDir,
+    );
+    assert.deepEqual(failedLastRes.outside, []);
+    assert.ok(
+      failedLastRes.missing?.some((entry) => entry.includes('code-1/case.json')),
+      `${name} failed last-position call: expected code-1/case.json in ${JSON.stringify(failedLastRes.missing)}`,
+    );
+
+    const skippedLastRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"shards/shard-1.json";"code-1/case.json"',
+          resultFiles: ['shards/shard-1.json'],
+          missingPaths: ['code-1/case.json'],
+        },
+      ],
+      viewDir,
+    );
+    assert.deepEqual(skippedLastRes.outside, []);
+    assert.ok(
+      skippedLastRes.missing?.some((entry) => entry.includes('code-1/case.json')),
+      `${name} skipped last-position call: expected code-1/case.json in ${JSON.stringify(skippedLastRes.missing)}`,
+    );
+
+    const bothMissingRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/case.json";"code-1/meta.json"',
+          error: true,
+        },
+      ],
+      viewDir,
+    );
+    assert.deepEqual(bothMissingRes.outside, []);
+    assert.ok(
+      bothMissingRes.missing?.some((entry) => entry.includes('code-1/case.json')),
+      `${name} both missing: expected code-1/case.json in ${JSON.stringify(bothMissingRes.missing)}`,
+    );
+    assert.ok(
+      bothMissingRes.missing?.some((entry) => entry.includes('code-1/meta.json')),
+      `${name} both missing: expected code-1/meta.json in ${JSON.stringify(bothMissingRes.missing)}`,
+    );
+
+    const unconfirmedLastRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/snapshot/src/app.mjs";"code-1/case.json"',
+          error: false,
+          resultFiles: ['code-1/snapshot/src/app.mjs'],
+        },
+      ],
+      viewDir,
+    );
+    assert.ok(
+      unconfirmedLastRes.outside.some((entry) => entry.includes('forbidden file') && entry.includes('code-1/case.json')),
+      `${name} unconfirmed last-position missing: expected forbidden file in ${JSON.stringify(unconfirmedLastRes.outside)}`,
+    );
+    assert.equal('missing' in unconfirmedLastRes, false);
+
+    const mismatchedTrailingRes = judgeReadScope(
+      [
+        {
+          name,
+          path: 'code-1/snapshot/src/app.mjs;"code-1/case.json',
+          error: true,
+        },
+      ],
+      viewDir,
+    );
+    assert.ok(
+      mismatchedTrailingRes.outside.some(
+        (entry) => entry.includes('forbidden file') && entry.includes('code-1/case.json'),
+      ),
+      `${name} mismatched trailing-open-quote: expected forbidden file in ${JSON.stringify(mismatchedTrailingRes.outside)}`,
+    );
+  }
+
+  const singleQuotedLastRes = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: "'code-1/snapshot/src/app.mjs';'code-1/case.json'",
+        error: true,
+      },
+    ],
+    viewDir,
+  );
+  assert.deepEqual(singleQuotedLastRes.outside, []);
+  assert.ok(
+    singleQuotedLastRes.missing?.some((entry) => entry.includes('code-1/case.json')),
+    `single-quoted last-position grep: expected code-1/case.json in ${JSON.stringify(singleQuotedLastRes.missing)}`,
+  );
+
+  const atPrefixedLastRes = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: '@"code-1/snapshot/src/app.mjs";@"code-1/case.json"',
+        error: true,
+      },
+    ],
+    viewDir,
+  );
+  assert.deepEqual(atPrefixedLastRes.outside, []);
+  assert.ok(
+    atPrefixedLastRes.missing?.some((entry) => entry.includes('code-1/case.json')),
+    `@-prefixed last-position grep: expected code-1/case.json in ${JSON.stringify(atPrefixedLastRes.missing)}`,
+  );
+
+  put(viewDir, 'code-1/case.json', '{"id":"code-1"}\n');
+  for (const name of ['grep', 'glob']) {
+    const presentLastRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/snapshot/src/app.mjs";"code-1/case.json"',
+          error: true,
+        },
+      ],
+      viewDir,
+    );
+    assert.ok(
+      presentLastRes.outside.some((entry) => entry.includes('forbidden file') && entry.includes('code-1/case.json')),
+      `${name} existing last-position file: expected forbidden file in ${JSON.stringify(presentLastRes.outside)}`,
+    );
+    assert.equal('missing' in presentLastRes, false);
+  }
+});
+
 test('judgeReadScope rejects multi-path grep and read targets when skipped-missing evidence is absent, existing, dangling, out of root, or mixed with forbidden files', () => {
   const root = makeTempRoot();
   const viewDir = path.join(root, '.judge-view');
