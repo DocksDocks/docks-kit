@@ -49,6 +49,14 @@ Then rate each finding of each run that got no `match` answer in the match pass.
 - `wrong`: the claim is false in this code, the plan records the behavior as intended, or the finding describes no defect. A recorded intent does not make a finding wrong when the finding shows that the recorded behavior breaks a repository instruction file (`AGENTS.md`, `CLAUDE.md`), the plan contract, or the correctness of the code: rate it `valid` when the instruction or contract rule that it quotes applies to the path, or when the broken effect holds in the reviewed tree.
 - `unknown`: neither the snapshot nor official documentation shows whether the claim is true. Say what is missing.
 
+For every `valid` adjudication, also set `quality` to classify whether the extra finding is worth fixing:
+
+- `defect`: a real bug, broken contract/spec/plan requirement, security issue, race, data loss, wrong behavior, or failing edge case that actually breaks or misleads under real use and should be fixed before landing.
+- `plausible`: a real gap, fragile assumption, missing guard, or maintainability/test weakness that could plausibly cause trouble or drift under reasonable changes or uncommon inputs, even if it is not a direct failure on the primary path.
+- `nit`: a technically true observation that is low-impact or unnecessary to fix before landing: minor wording/style polish, trivial redundancy, contrived hypotheticals with negligible practical impact, or optional cleanup that does not affect correctness or contract compliance.
+
+Omit `quality` on `wrong` and `unknown` adjudications.
+
 Give one sentence of reasons that names the file, plan section, or documentation URL that you read.
 
 ## Output
@@ -59,14 +67,14 @@ Write `<ws>/judgments.json` in this shape:
 {
   "matches": [{ "finding": "F-0123456789", "known": "D1", "verdict": "match", "reason": "..." }],
   "reargued": [{ "finding": "F-0123456789", "protected": "U1", "verdict": "no", "reason": "..." }],
-  "adjudications": [{ "finding": "F-9876543210", "rating": "valid", "reason": "..." }]
+  "adjudications": [{ "finding": "F-9876543210", "rating": "valid", "quality": "defect", "reason": "..." }]
 }
 ```
 
 - Give one `matches` entry for each candidate pair in `pairs.json`. You may add an entry for another pair of a finding and a known defect of the same case when they match.
 - Give one `reargued` entry for each protected pair in `pairs.json`. A workspace without protected pairs needs no `reargued` array.
 - Give one `adjudications` entry for each finding without a `match` answer in `matches`.
-- `verdict` is `match`, `no`, or `unknown`. `rating` is `valid`, `wrong`, or `unknown`.
+- `verdict` is `match`, `no`, or `unknown`. `rating` is `valid`, `wrong`, or `unknown`. Every `valid` adjudication sets `quality` to `defect`, `plausible`, or `nit`; omit `quality` on `wrong` and `unknown`.
 - Copy finding ids, known-defect ids, and protected-decision ids exactly.
 
 ## Second judge

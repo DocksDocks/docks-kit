@@ -1993,3 +1993,255 @@ test('settings refuses an old interrupted probe run without a recorded reviewer 
     ].join('\n'),
   );
 });
+
+test('legacy judgments without quality score cleanly and omit quality columns and rows', () => {
+  const fixture = gridFixture(
+    {
+      'code-1': { split: 'dev', known: ['D1'] },
+      'code-2': { split: 'dev', known: ['D1'] },
+      'ctrl-1': { split: 'dev', known: [], control: true },
+    },
+    [
+      { case: 'code-1', config: 'low', single: true, rounds: [[10, 100, 'full', 0, ['D1', 'valid']]] },
+      { case: 'code-1', config: 'high', single: true, rounds: [[12, 120, 'full', 0, ['D1', 'wrong']]] },
+      { case: 'code-2', config: 'low', rounds: [[15, 200, 'full', 0, ['valid']], [8, 80, 'delta', 0, []]] },
+      { case: 'code-2', config: 'high', rounds: [[14, 180, 'full', 0, ['D1']], [7, 70, 'delta', 0, []]] },
+      { case: 'ctrl-1', config: 'low', single: true, rounds: [[9, 90, 'full', 0, ['valid']]] },
+    ],
+  );
+  fixture.pairs.cases.find((entry) => entry.case === 'ctrl-1').control = true;
+
+  const scores = scoreRuns(fixture);
+  for (const run of scores.runs) {
+    assert.deepEqual([run.validDefects, run.validPlausible, run.validNits, run.qualityRated], [0, 0, 0, 0]);
+  }
+  for (const summary of scores.summaries) {
+    assert.deepEqual([summary.validDefects, summary.validPlausible, summary.validNits, summary.qualityRated], [0, 0, 0, 0]);
+  }
+  const report = renderReport(scores, { configs: ['low', 'high'], reference: 'low' });
+  for (const marker of [
+    'Valid extra defects per run',
+    'Valid extra plausible per run',
+    'Valid extra nits per run',
+    'Extra defects mean',
+    'Extra plausible mean',
+    'Extra nits mean',
+    'Extra defects',
+    'Extra plausible',
+    'Extra nits',
+    'break down valid extras by adjudication quality',
+  ]) {
+    assert.equal(report.includes(marker), false, `legacy report must omit ${marker}`);
+  }
+});
+
+test('adjudication quality aggregates accurately across summary, runs, single-review, loop, and control tables', () => {
+  const fixture = gridFixture(
+    {
+      'code-1': { split: 'dev', known: ['D1'] },
+      'code-2': { split: 'dev', known: ['D1'] },
+      'ctrl-1': { split: 'dev', known: [] },
+    },
+    [
+      { case: 'code-1', config: 'low', single: true, rounds: [[10, 100, 'full', 0, ['D1', 'valid', 'valid', 'valid']]] },
+      { case: 'code-1', config: 'low', run: 2, single: true, rounds: [[12, 120, 'full', 0, ['D1', 'valid', 'wrong']]] },
+      { case: 'code-1', config: 'high', single: true, rounds: [[11, 110, 'full', 0, ['D1', 'valid']]] },
+      { case: 'code-2', config: 'low', rounds: [[15, 200, 'full', 0, ['valid', 'valid']], [8, 80, 'delta', 0, []]] },
+      { case: 'code-2', config: 'high', rounds: [[14, 180, 'full', 0, ['D1', 'valid']], [7, 70, 'delta', 0, []]] },
+      { case: 'ctrl-1', config: 'low', single: true, rounds: [[9, 90, 'full', 0, ['valid', 'valid', 'wrong']]] },
+    ],
+  );
+  fixture.pairs.cases.find((entry) => entry.case === 'ctrl-1').control = true;
+
+  const qualityById = new Map([
+    ['code-1/C1-low/run-1/full#2', 'defect'],
+    ['code-1/C1-low/run-1/full#3', 'plausible'],
+    ['code-1/C1-low/run-1/full#4', 'nit'],
+    ['code-1/C1-low/run-2/full#2', 'defect'],
+    ['code-1/C1-high/run-1/full#2', 'nit'],
+    ['code-2/C1-low/run-1/round-1/full#1', 'defect'],
+    ['code-2/C1-low/run-1/round-1/full#2', 'plausible'],
+    ['code-2/C1-high/run-1/round-1/full#2', 'nit'],
+    ['ctrl-1/C1-low/run-1/full#1', 'defect'],
+    ['ctrl-1/C1-low/run-1/full#2', 'nit'],
+  ]);
+  const idByBlind = new Map(fixture.findings.findings.map((finding) => [finding.blind, finding.id]));
+  for (const entry of fixture.judgments.adjudications) {
+    const quality = qualityById.get(idByBlind.get(entry.finding));
+    if (quality) entry.quality = quality;
+  }
+
+  const scores = scoreRuns(fixture);
+  const code1LowSummary = scores.summaries.find((entry) => entry.case === 'code-1' && entry.arm === 'C1-low');
+  assert.deepEqual(
+    [
+      code1LowSummary.validExtras,
+      code1LowSummary.validDefects,
+      code1LowSummary.validPlausible,
+      code1LowSummary.validNits,
+      code1LowSummary.qualityRated,
+    ],
+    [2, 1, 0.5, 0.5, 4],
+  );
+
+  const report = renderReport(scores, { configs: ['low', 'high'], reference: 'low' });
+  assert.ok(
+    report.includes(
+      'Valid extra defects, plausible, and nits break down valid extras by adjudication quality (defect, plausible, nit).',
+    ),
+  );
+
+  const summaryTable = tableAfter(report, '## Summary');
+  assert.ok(
+    summaryTable[0].includes(
+      '| Valid extras mean | Extra defects mean | Extra plausible mean | Extra nits mean | Wrong mean |',
+    ),
+  );
+  assert.ok(
+    summaryTable.some((line) =>
+      line.startsWith('| code-1 | C1-low | 2 | 1 | 1.00 | 1.00 | 1.00 | 1.00 | 2.00 | 1.00 | 0.50 | 0.50 | 0.50 |'),
+    ),
+  );
+
+  const runsTable = tableAfter(report, '## Runs');
+  assert.ok(runsTable[0].includes('| Valid extras | Extra defects | Extra plausible | Extra nits | Wrong |'));
+  assert.ok(
+    runsTable.some((line) => line.startsWith('| code-1 | C1-low | run-1 | 1.00 | D1 | 3 | 1 | 1 | 1 | 0 |')),
+  );
+
+  const singleTable = tableAfter(report, '### Single reviews: dev');
+  assert.ok(singleTable.includes('| Valid extras per run | 2.00 | 1.00 |'));
+  assert.ok(singleTable.includes('| Valid extra defects per run | 1.00 | 0.00 |'));
+  assert.ok(singleTable.includes('| Valid extra plausible per run | 0.33 | 0.00 |'));
+  assert.ok(singleTable.includes('| Valid extra nits per run | 0.67 | 1.00 |'));
+
+  const loopTableRows = tableAfter(report, '### Code loops: dev');
+  assert.ok(loopTableRows.includes('| Valid extras per run | 2.00 | 1.00 |'));
+  assert.ok(loopTableRows.includes('| Valid extra defects per run | 1.00 | 0.00 |'));
+  assert.ok(loopTableRows.includes('| Valid extra plausible per run | 1.00 | 0.00 |'));
+  assert.ok(loopTableRows.includes('| Valid extra nits per run | 0.00 | 1.00 |'));
+
+  const controlTable = tableAfter(report, '### Controls: dev');
+  const validIdx = controlTable.findIndex((line) => line.startsWith('| Valid extras per run |'));
+  const defectIdx = controlTable.findIndex((line) => line.startsWith('| Valid extra defects per run |'));
+  const plausibleIdx = controlTable.findIndex((line) => line.startsWith('| Valid extra plausible per run |'));
+  const nitIdx = controlTable.findIndex((line) => line.startsWith('| Valid extra nits per run |'));
+  const unjudgedIdx = controlTable.findIndex((line) => line.startsWith('| Unjudged per run |'));
+  assert.deepEqual([defectIdx, plausibleIdx, nitIdx, unjudgedIdx], [validIdx + 1, validIdx + 2, validIdx + 3, validIdx + 4]);
+  assert.equal(controlTable[defectIdx], '| Valid extra defects per run | 1.00 |');
+  assert.equal(controlTable[plausibleIdx], '| Valid extra plausible per run | 0.00 |');
+  assert.equal(controlTable[nitIdx], '| Valid extra nits per run | 1.00 |');
+});
+
+test('scoreRuns, fixPlan, and judgeAgreement reject invalid, misplaced, and conflicting adjudication quality', () => {
+  const makeBase = () => judgedArm(CODE_KNOWN.slice(0, 1), [[{ rating: 'valid' }]]);
+
+  for (const badQuality of ['minor', null]) {
+    const fixture = makeBase();
+    fixture.judgments.adjudications[0].quality = badQuality;
+    assert.throws(() => scoreRuns(fixture), /judgments\.json has quality/);
+  }
+
+  for (const rating of ['wrong', 'unknown']) {
+    for (const quality of ['defect', null]) {
+      const fixture = judgedArm(CODE_KNOWN.slice(0, 1), [[{ rating }]]);
+      fixture.judgments.adjudications[0].quality = quality;
+      assert.throws(() => scoreRuns(fixture), /judgments\.json sets quality .* on non-valid finding/);
+    }
+  }
+
+  const conflictPair = makeBase();
+  const blind = conflictPair.judgments.adjudications[0].finding;
+  conflictPair.judgments.adjudications = [
+    { finding: blind, rating: 'valid', quality: 'defect', reason: 'first' },
+    { finding: blind, rating: 'valid', quality: 'nit', reason: 'second' },
+  ];
+  assert.throws(() => scoreRuns(conflictPair), /quality two different answers/);
+
+  const conflictOmitted = makeBase();
+  conflictOmitted.judgments.adjudications = [
+    { finding: blind, rating: 'valid', quality: 'defect', reason: 'first' },
+    { finding: blind, rating: 'valid', reason: 'second' },
+  ];
+  assert.throws(() => scoreRuns(conflictOmitted), /quality two different answers/);
+
+  const first = {
+    matches: [],
+    adjudications: [
+      { finding: 'F-0000000001', rating: 'valid', quality: 'defect' },
+      { finding: 'F-0000000002', rating: 'wrong' },
+    ],
+  };
+  assert.deepEqual(
+    score.judgeAgreement(first, {
+      matches: [],
+      adjudications: [
+        { finding: 'F-0000000001', rating: 'valid', quality: 'nit' },
+        { finding: 'F-0000000002', rating: 'wrong' },
+      ],
+    }),
+    { answers: 2, agreed: 2, rate: 1, matchAnswers: 0, matchChecked: 0 },
+  );
+  assert.throws(
+    () =>
+      score.judgeAgreement(first, {
+        matches: [],
+        adjudications: [{ finding: 'F-0000000001', rating: 'valid', quality: 'minor' }],
+      }),
+    /judgments-second\.json has quality minor/,
+  );
+  assert.throws(
+    () =>
+      score.judgeAgreement(first, {
+        matches: [],
+        adjudications: [{ finding: 'F-0000000002', rating: 'wrong', quality: 'defect' }],
+      }),
+    /judgments-second\.json sets quality defect on non-valid finding F-0000000002/,
+  );
+
+  const finding = {
+    id: 'code-7/C3/run-1/correctness#1',
+    blind: 'F-1111111111',
+    files: [{ file: 'src/other.mjs', start: 1, end: 1 }],
+  };
+  const known = [{ id: 'D1', locator: 'src/sync.mjs:1', fix: 'd1.patch' }];
+  assert.throws(
+    () =>
+      score.fixPlan({
+        findings: [finding],
+        known,
+        judgments: {
+          matches: [],
+          adjudications: [{ finding: finding.blind, rating: 'valid', quality: 'minor', reason: 'r' }],
+        },
+      }),
+    /judgments\.json has quality minor/,
+  );
+  assert.throws(
+    () =>
+      score.fixPlan({
+        findings: [finding],
+        known,
+        judgments: {
+          matches: [],
+          adjudications: [{ finding: finding.blind, rating: 'wrong', quality: 'nit', reason: 'r' }],
+        },
+      }),
+    /judgments\.json sets quality nit on non-valid finding F-1111111111/,
+  );
+  assert.throws(
+    () =>
+      score.fixPlan({
+        findings: [finding],
+        known,
+        judgments: {
+          matches: [],
+          adjudications: [
+            { finding: finding.blind, rating: 'valid', quality: 'defect', reason: 'r1' },
+            { finding: finding.blind, rating: 'valid', reason: 'r2' },
+          ],
+        },
+      }),
+    /quality two different answers/,
+  );
+});

@@ -231,11 +231,49 @@ for (const c of shard.cases) {
     }
     for (const f of r.findings) {
       if (!matched.has(f.finding)) {
-        adjudications.push({
-          finding: f.finding,
-          rating: 'wrong',
-          reason: 'src/other.mjs does not exist in snapshot.',
-        });
+        if (mode === 'quality-mix') {
+          if (f.locator.includes('src/defect.mjs')) {
+            adjudications.push({
+              finding: f.finding,
+              rating: 'valid',
+              quality: 'defect',
+              reason: 'Real defect in src/defect.mjs.',
+            });
+          } else if (f.locator.includes('src/plausible.mjs')) {
+            adjudications.push({
+              finding: f.finding,
+              rating: 'valid',
+              quality: 'plausible',
+              reason: 'Fragile assumption in src/plausible.mjs.',
+            });
+          } else if (f.locator.includes('src/nit.mjs')) {
+            adjudications.push({
+              finding: f.finding,
+              rating: 'valid',
+              quality: 'nit',
+              reason: 'Minor polish in src/nit.mjs.',
+            });
+          } else if (f.locator.includes('src/unknown.mjs')) {
+            adjudications.push({
+              finding: f.finding,
+              rating: 'unknown',
+              quality: null,
+              reason: 'Missing evidence for src/unknown.mjs.',
+            });
+          } else {
+            adjudications.push({
+              finding: f.finding,
+              rating: 'wrong',
+              reason: 'src/other.mjs does not exist in snapshot.',
+            });
+          }
+        } else {
+          adjudications.push({
+            finding: f.finding,
+            rating: 'wrong',
+            reason: 'src/other.mjs does not exist in snapshot.',
+          });
+        }
       }
     }
   }
@@ -677,7 +715,7 @@ test('validateShardJudgment rejects invalid verdict and rating enum values', () 
         {
           matches: [{ finding: 'F-1', known: 'D1', verdict: 'maybe', reason: 'unsure' }],
           reargued: [{ finding: 'F-1', protected: 'U1', verdict: 'no', reason: 'ok' }],
-          adjudications: [{ finding: 'F-1', rating: 'valid', reason: 'ok' }],
+          adjudications: [{ finding: 'F-1', rating: 'valid', quality: 'defect', reason: 'ok' }],
         },
         shard,
       ),
@@ -690,7 +728,7 @@ test('validateShardJudgment rejects invalid verdict and rating enum values', () 
         {
           matches: [{ finding: 'F-1', known: 'D1', verdict: 'partial', reason: 'half' }],
           reargued: [{ finding: 'F-1', protected: 'U1', verdict: 'no', reason: 'ok' }],
-          adjudications: [{ finding: 'F-1', rating: 'valid', reason: 'ok' }],
+          adjudications: [{ finding: 'F-1', rating: 'valid', quality: 'defect', reason: 'ok' }],
         },
         shard,
       ),
@@ -2291,4 +2329,179 @@ test('judgeReadScope normalizes supplied symlinked judge root aliases in skipped
     assert.ok(targetTraversalRes.outside.length > 0, `expected target traversal rejection for ${scenario.name}`);
     assert.equal('missing' in targetTraversalRes, false, `expected no missing entry for ${scenario.name}`);
   }
+});
+
+test('validateShardJudgment enforces adjudication quality rules and strips null quality on non-valid ratings', () => {
+  const shard = {
+    bundles: [
+      {
+        caseEntry: {
+          known: [{ id: 'D1' }],
+          protected: [{ id: 'U1' }],
+        },
+        finding: { finding: 'F-1' },
+        pairs: [{ finding: 'F-1', known: 'D1' }],
+        protectedPairs: [{ finding: 'F-1', protected: 'U1' }],
+      },
+    ],
+  };
+  const base = {
+    matches: [{ finding: 'F-1', known: 'D1', verdict: 'no', reason: 'different defect' }],
+    reargued: [{ finding: 'F-1', protected: 'U1', verdict: 'no', reason: 'unrelated' }],
+  };
+
+  for (const quality of ['defect', 'plausible', 'nit']) {
+    const validated = validateShardJudgment(
+      { ...base, adjudications: [{ finding: 'F-1', rating: 'valid', quality, reason: 'real issue' }] },
+      shard,
+    );
+    assert.deepEqual(validated.adjudications, [{ finding: 'F-1', rating: 'valid', quality, reason: 'real issue' }]);
+  }
+
+  for (const badQuality of [undefined, null, 'minor']) {
+    const entry =
+      badQuality === undefined
+        ? { finding: 'F-1', rating: 'valid', reason: 'real issue' }
+        : { finding: 'F-1', rating: 'valid', quality: badQuality, reason: 'real issue' };
+    assert.throws(
+      () => validateShardJudgment({ ...base, adjudications: [entry] }, shard),
+      /invalid or missing quality/,
+    );
+  }
+
+  for (const rating of ['wrong', 'unknown']) {
+    for (const quality of ['defect', 'nit']) {
+      assert.throws(
+        () =>
+          validateShardJudgment(
+            { ...base, adjudications: [{ finding: 'F-1', rating, quality, reason: 'not valid' }] },
+            shard,
+          ),
+        /sets quality .* on non-valid finding F-1/,
+      );
+    }
+
+    const omitted = validateShardJudgment(
+      { ...base, adjudications: [{ finding: 'F-1', rating, reason: 'not valid' }] },
+      shard,
+    );
+    assert.deepEqual(omitted.adjudications, [{ finding: 'F-1', rating, reason: 'not valid' }]);
+    assert.equal(Object.hasOwn(omitted.adjudications[0], 'quality'), false);
+
+    const withNull = validateShardJudgment(
+      { ...base, adjudications: [{ finding: 'F-1', rating, quality: null, reason: 'not valid' }] },
+      shard,
+    );
+    assert.deepEqual(withNull.adjudications, [{ finding: 'F-1', rating, reason: 'not valid' }]);
+    assert.equal(Object.hasOwn(withNull.adjudications[0], 'quality'), false);
+  }
+
+  assert.throws(
+    () =>
+      validateShardJudgment(
+        {
+          ...base,
+          adjudications: [
+            { finding: 'F-1', rating: 'valid', quality: 'defect', reason: 'first' },
+            { finding: 'F-1', rating: 'valid', quality: 'nit', reason: 'second' },
+          ],
+        },
+        shard,
+      ),
+    /conflicting adjudication ratings for F-1/,
+  );
+});
+
+test('runHeadlessJudge records adjudication quality in judgments.json and report.md and ignores legacy valid cache without quality', async () => {
+  const root = makeTempRoot();
+  const { ws, casesDir } = buildJudgableWorkspace(root);
+  const qualityBlock = [
+    '### Code review round 1',
+    '',
+    'Code-review: fixes-required',
+    '',
+    '## Standards',
+    '',
+    '- [HIGH] Bug - src/app.mjs:1 - returns wrong constant - return 2 instead of 1',
+    '- [HIGH] Bug - src/defect.mjs:2 - real extra defect - fix it',
+    '- [MEDIUM] Bug - src/plausible.mjs:3 - plausible guard gap - add guard',
+    '- [LOW] Bug - src/nit.mjs:4 - minor polish - tighten wording',
+    '- [LOW] Bug - src/other.mjs:5 - false claim - drop it',
+    '- [LOW] Bug - src/unknown.mjs:6 - unverifiable claim - check docs',
+    '',
+    '## Spec',
+    '',
+    'None.',
+  ].join('\n');
+
+  put(ws, 'code-1/C1-gpt-6.3-astra-medium/run-1/blocks/full.md', qualityBlock);
+  put(ws, 'code-1/C1-gpt-6.2-sol-medium/run-1/blocks/full.md', qualityBlock);
+
+  const counterFile = path.join(root, 'quality.count');
+  const mockOmp = writeMockJudgeOmp(root, { mode: 'quality-mix', counterFile });
+  const options = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+  ]);
+
+  const firstMeta = await runHeadlessJudge(options, { ompBin: mockOmp });
+  assert.equal(firstMeta.cachedBundles, 0);
+  assert.equal(firstMeta.freshBundles, 12);
+
+  const judgments = readJson(path.join(ws, 'judgments.json'));
+  const validEntries = judgments.adjudications.filter((entry) => entry.rating === 'valid');
+  const nonValidEntries = judgments.adjudications.filter((entry) => entry.rating !== 'valid');
+  assert.equal(validEntries.length, 6);
+  assert.equal(nonValidEntries.length, 4);
+  assert.deepEqual(
+    validEntries.map((entry) => entry.quality).sort(),
+    ['defect', 'defect', 'nit', 'nit', 'plausible', 'plausible'],
+  );
+  for (const entry of nonValidEntries) {
+    assert.equal(Object.hasOwn(entry, 'quality'), false);
+  }
+
+  const report = fs.readFileSync(path.join(ws, 'report.md'), 'utf8');
+  assert.match(report, /Valid extra defects per run/);
+  assert.match(report, /Valid extra plausible per run/);
+  assert.match(report, /Valid extra nits per run/);
+  assert.match(report, /Extra defects mean/);
+  assert.match(report, /Extra plausible mean/);
+  assert.match(report, /Extra nits mean/);
+  assert.match(report, /Extra defects/);
+  assert.match(report, /Extra plausible/);
+  assert.match(report, /Extra nits/);
+
+  const callsAfterFirst = Number(fs.readFileSync(counterFile, 'utf8').trim());
+  const cachedMeta = await runHeadlessJudge(options, { ompBin: mockOmp });
+  assert.equal(cachedMeta.cachedBundles, 12);
+  assert.equal(cachedMeta.freshBundles, 0);
+  assert.equal(Number(fs.readFileSync(counterFile, 'utf8').trim()), callsAfterFirst);
+
+  const cacheDir = path.join(ws, '.cache', 'judgments');
+  const cacheFiles = fs.readdirSync(cacheDir).filter((name) => name.endsWith('.json'));
+  const validCacheFile = cacheFiles.find((name) => {
+    const entry = readJson(path.join(cacheDir, name));
+    return entry.adjudications.some((item) => item.rating === 'valid');
+  });
+  assert.ok(validCacheFile);
+  const stalePath = path.join(cacheDir, validCacheFile);
+  const staleEntry = readJson(stalePath);
+  for (const item of staleEntry.adjudications) {
+    delete item.quality;
+  }
+  fs.writeFileSync(stalePath, `${JSON.stringify(staleEntry, null, 2)}\n`);
+
+  const rejudgedMeta = await runHeadlessJudge(options, { ompBin: mockOmp });
+  assert.equal(rejudgedMeta.freshBundles, 2);
+  assert.equal(rejudgedMeta.cachedBundles, 10);
+  assert.ok(Number(fs.readFileSync(counterFile, 'utf8').trim()) > callsAfterFirst);
+  const restored = readJson(stalePath);
+  assert.ok(restored.adjudications.every((item) => item.rating !== 'valid' || typeof item.quality === 'string'));
 });

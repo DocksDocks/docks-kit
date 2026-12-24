@@ -46,6 +46,7 @@ const MAX_CONCURRENCY = 4;
 const DEFAULT_TIMEOUT_SECONDS = 300;
 const MATCH_VERDICTS = new Set(['match', 'no', 'unknown']);
 const ADJUDICATION_RATINGS = new Set(['valid', 'wrong', 'unknown']);
+const ADJUDICATION_QUALITIES = new Set(['defect', 'plausible', 'nit']);
 const FORBIDDEN_JUDGE_FILES = new Set([
   'findings.json',
   'meta.json',
@@ -1272,13 +1273,32 @@ export function validateShardJudgment(parsed, shard) {
     if (typeof entry.rating !== 'string' || !ADJUDICATION_RATINGS.has(entry.rating)) {
       throw new Error(`adjudications has invalid rating ${String(entry.rating)} for ${entry.finding}`);
     }
+    if (entry.rating === 'valid') {
+      if (typeof entry.quality !== 'string' || !ADJUDICATION_QUALITIES.has(entry.quality)) {
+        throw new Error(
+          `adjudications has invalid or missing quality ${String(entry.quality)} for valid finding ${entry.finding}`,
+        );
+      }
+    } else if (entry.quality !== undefined && entry.quality !== null) {
+      throw new Error(`adjudications sets quality ${String(entry.quality)} on non-valid finding ${entry.finding}`);
+    }
     if (typeof entry.reason !== 'string' || !entry.reason.trim()) {
       throw new Error(`adjudications entry for ${entry.finding} needs a non-empty string reason`);
     }
-    if (adjudicationMap.has(entry.finding) && adjudicationMap.get(entry.finding).rating !== entry.rating) {
+    const quality = entry.rating === 'valid' ? entry.quality : undefined;
+    if (
+      adjudicationMap.has(entry.finding) &&
+      (adjudicationMap.get(entry.finding).rating !== entry.rating ||
+        adjudicationMap.get(entry.finding).quality !== quality)
+    ) {
       throw new Error(`conflicting adjudication ratings for ${entry.finding}`);
     }
-    adjudicationMap.set(entry.finding, { finding: entry.finding, rating: entry.rating, reason: entry.reason });
+    adjudicationMap.set(entry.finding, {
+      finding: entry.finding,
+      rating: entry.rating,
+      ...(quality !== undefined ? { quality } : {}),
+      reason: entry.reason,
+    });
   }
 
   for (const bundle of shard.bundles) {
@@ -1517,7 +1537,7 @@ function buildShardPrompt(judgeInstructions, shardRelPath, shardPayload, retryEr
     '- Your current working directory is the blinded judge view root.',
     '- Read case snapshots, plans, diffs, base-instructions, trees, and contracts strictly inside the current working directory.',
     '- The blinded judge view omits the workspace and case-level case.json, findings.json, meta.json, report.md, manifest.json, judgments.json, judge-meta.json, and any snapshot review-benchmark/results.md or review-benchmark/cases/; all known defects and protected decisions are already inline in the shard JSON below, so do not read or search those omitted files.',
-    '- Do not write any file. Return ONLY one raw JSON object in your final message with keys "matches", "reargued", and "adjudications", with no surrounding prose.',
+    '- Do not write any file. Return ONLY one raw JSON object in your final message with keys "matches", "reargued", and "adjudications", with no surrounding prose. Every "valid" adjudication must set "quality" to "defect", "plausible", or "nit"; omit "quality" on "wrong" and "unknown".',
     `- Shard input file: ${shardRelPath}`,
     '',
     '```json',
@@ -1544,6 +1564,20 @@ function splitValidatedByBundle(validated, shard) {
     perBundle.get(item.finding)?.adjudications.push(item);
   }
   return perBundle;
+}
+
+function isValidCachedAdjudication(item) {
+  return Boolean(
+    item &&
+      typeof item === 'object' &&
+      typeof item.rating === 'string' &&
+      ADJUDICATION_RATINGS.has(item.rating) &&
+      typeof item.reason === 'string' &&
+      item.reason.trim().length > 0 &&
+      (item.rating === 'valid'
+        ? typeof item.quality === 'string' && ADJUDICATION_QUALITIES.has(item.quality)
+        : item.quality === undefined || item.quality === null),
+  );
 }
 
 export async function runHeadlessJudge(options, deps = {}) {
@@ -1612,13 +1646,21 @@ export async function runHeadlessJudge(options, deps = {}) {
           servedModelsValid &&
           Array.isArray(cached.matches) &&
           Array.isArray(cached.reargued) &&
-          Array.isArray(cached.adjudications)
+          Array.isArray(cached.adjudications) &&
+          cached.adjudications.every(isValidCachedAdjudication)
         ) {
           for (const servedModel of cachedServedModels) allServedModels.add(servedModel);
           for (const servedEffort of cachedServedEfforts) allServedEfforts.add(servedEffort);
           for (const item of cached.matches) allMatches.push({ ...item, finding: bundle.finding.finding });
           for (const item of cached.reargued) allReargued.push({ ...item, finding: bundle.finding.finding });
-          for (const item of cached.adjudications) allAdjudications.push({ ...item, finding: bundle.finding.finding });
+          for (const item of cached.adjudications) {
+            allAdjudications.push({
+              finding: bundle.finding.finding,
+              rating: item.rating,
+              ...(item.rating === 'valid' ? { quality: item.quality } : {}),
+              reason: item.reason,
+            });
+          }
           cachedBundles += 1;
           continue;
         }
@@ -1744,7 +1786,11 @@ export async function runHeadlessJudge(options, deps = {}) {
                   verdict,
                   reason,
                 })),
-                adjudications: item.adjudications.map(({ rating, reason }) => ({ rating, reason })),
+                adjudications: item.adjudications.map(({ rating, quality, reason }) => ({
+                  rating,
+                  ...(rating === 'valid' ? { quality } : {}),
+                  reason,
+                })),
               });
             }
             allMatches.push(...validated.matches);
