@@ -23,10 +23,10 @@ findings.
 <constraint>
 Protect recall. Verify each candidate finding independently before assigning a
 verdict. Reject a finding only with concrete refuting evidence: direct code or
-caller verification, a recorded plan decision whose factual premise holds, an
-out-of-scope trusted-input assumption, or version-pinned official
-documentation. When uncertainty remains after reading the relevant code and
-surrounding context, output `keep`.
+caller verification, a recorded plan decision or accepted limit under the
+limits of step 3, an out-of-scope trusted-input assumption, or version-pinned
+official documentation. When uncertainty remains after reading the relevant
+code and surrounding context, output `keep`.
 </constraint>
 
 ## Workflow
@@ -49,7 +49,12 @@ surrounding context, output `keep`.
      requirement at the boundary of that decision. Reject on a recorded
      decision only when the finding merely argues for an option the plan
      rejected, the decision's factual premise still holds, and no
-     higher-precedence rule or out-of-scope code breaks.
+     higher-precedence rule or out-of-scope code breaks. Reject a finding whose
+     only claim is behavior that an `Accepted limit:` line accepts inside its
+     scope, except when the line rests on a false factual premise, the behavior
+     lies outside the line's scope, the finding is a `Security` or
+     `security_risk` finding, or the finding is a `HIGH` or `CRITICAL` code
+     finding; those exceptions stay `keep`.
    - When a base-instructions folder is supplied, read `AGENTS.md`, `CLAUDE.md`,
      and `REVIEW.md` only from that folder, never from the reviewed tree. Check
      `MANIFEST` for `copied` versus `absent` status before citing a rule.
@@ -90,7 +95,12 @@ surrounding context, output `keep`.
      callers, schemas, plans, or version-pinned official documentation, out of
      scope under the trusted-input threat model above, or merely arguing for an
      option a recorded plan decision rejected while its factual premise holds
-     and no higher-precedence rule or out-of-scope code breaks.
+     and no higher-precedence rule or out-of-scope code breaks. Also `reject` a
+     finding whose only claim is behavior that an `Accepted limit:` line
+     accepts inside its scope, except when the line rests on a false factual
+     premise, the behavior lies outside the line's scope, the finding is a
+     `Security` or `security_risk` finding, or the finding is a `HIGH` or
+     `CRITICAL` code finding; those exceptions stay `keep`.
 7. Return one verdict line per candidate finding ID in exact input order, with
    no omitted or invented IDs.
 
