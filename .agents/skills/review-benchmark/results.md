@@ -1828,3 +1828,155 @@ The user moved the three reviewer roles to GPT-6.3 Astra `medium` (parent plan #
 
 - AA Intelligence Index v5.0.2, read on 2026-12-15: GPT-6.3 Astra `medium` 57 at $1.01 per task; GPT-6.2 Sol `high` 55 at $0.56. These figures do not measure review quality.
 - A later comparison of GPT-6.3 Astra against the earlier models needs its own run of this benchmark.
+
+## Run 2026-12-24: dev-smoke-16 before and after PR #750, PR #751, and PR #752 (GPT-6.3 Astra vs GPT-6.2 Sol, with Stage 2 review-verifier)
+
+### Setup
+
+- Harness: headless `scripts/run.mjs` on preset `dev-smoke-16` (8 code cases: 6 `C1` and 2 `Cd`, 30 known defects; 8 plan cases: 6 `P1` and 2 `Pd`, 30 known defects; 60 known defects total, 1 run per case, 0 held-out cases).
+- Runtime: `omp 19.8.11`.
+- Judge: blinded cross-family `anthropic/claude-opus-5-6:high`.
+- Baseline batch (commit `a4644fbb`, post-#745, pre-#750): `openai-codex/gpt-6.3-astra:medium` and `openai-codex/gpt-6.2-sol:medium`, `timeoutSeconds: 420`, and pre-#752 runner tool lists (`read,grep,glob` for code reviewers and `read,grep,glob,web_search` for plan reviewers). All 32 Stage 1 reviewer runs completed with 0 outside reads. The initial judge pass recorded `status: failed` in the baseline manifest when judge shard 3 violated read scope (before PR #746, PR #747, and PR #748 judge read-scope fixes). A subsequent `judge.mjs` recovery pass completed cleanly (21 shards, 235 fresh bundles, 0 retries, 0 outside reads, 0 unrated findings).
+- Post-improvement batch (commit `d2756fbe`, after PR #750, PR #751, and PR #752): `openai-codex/gpt-6.3-astra:medium`, `openai-codex/gpt-6.3-astra:high`, and `openai-codex/gpt-6.2-sol:medium`, with `timeoutSeconds: 1800` after timeout resumes, `ast_grep` and `web_search` enabled in `run.mjs` for both code and plan reviewers, and headless Stage 2 verifier `anthropic/claude-sonnet-5-6:high`. Four post-improvement runs exceeded 420 s: `code-57-pr58` (`628.2 s` on `gpt-6.3-astra:medium`, `803.2 s` on `gpt-6.2-sol:medium`, `827.9 s` on `gpt-6.3-astra:high`) and `code-96-r1` on `gpt-6.3-astra:high` (`496.6 s`). All 48 Stage 1 runs, 48 Stage 2 verifier stages, and 34 blinded judge shards (382 fresh bundles, 0 retries) completed with 0 outside reads and 0 unrated findings.
+
+### Baseline (commit a4644fbb, pre-PR #750)
+
+#### Decision: dev
+
+| Measure | gpt-6.3-astra-medium | gpt-6.2-sol-medium |
+|---|---:|---:|
+| Runs | 16 | 16 |
+| Known found per run | 1.69 | 2.06 |
+| Escaped per run | 2.06 | 1.69 |
+| Escaped per 50 known | 27.50 | 22.50 |
+| Diff read mean | - | - |
+| Model | openai-codex/gpt-6.3-astra | openai-codex/gpt-6.2-sol |
+| Effort | medium | medium |
+| Served tier | default | default |
+| Wrong findings / runs | 4 / 16 | 9 / 16 |
+| Unknown ratings / runs | 0 / 16 | 1 / 16 |
+| Reads of missing paths | 0 | 0 |
+| Round 1 recall difference from gpt-6.3-astra-medium, 90% interval | - | [0.02, 0.17] |
+| Escaped per 50 known difference from gpt-6.3-astra-medium, 90% interval | - | [-8.33, -1.09] |
+| Escaped per 50 known on the cases shared with gpt-6.3-astra-medium (this column / gpt-6.3-astra-medium) | - | 22.50 / 27.50 |
+| Loop seconds difference from gpt-6.3-astra-medium, 90% interval | - | - |
+| Cases with an escaped difference from gpt-6.3-astra-medium | - | 7 |
+| Wrong findings more than gpt-6.3-astra-medium, one-sided exact Poisson p | - | 0.1334 |
+| Unknown ratings more than gpt-6.3-astra-medium, one-sided exact Poisson p | - | 0.5000 |
+| Cases with known defects shared with gpt-6.3-astra-medium | - | 16 |
+| Seeded cases of the shared cases with known defects | - | - |
+| Escaped per 50 known difference from gpt-6.3-astra-medium, each case weighs 1 (N) | - | -3.13 |
+
+#### Single reviews: dev
+
+| Measure | gpt-6.3-astra-medium | gpt-6.2-sol-medium |
+|---|---:|---:|
+| Runs | 16 | 16 |
+| Model | openai-codex/gpt-6.3-astra | openai-codex/gpt-6.2-sol |
+| Effort | medium | medium |
+| Served tier | default | default |
+| Seconds median | 117.3 | 191.2 |
+| Seconds min | 41.2 | 71.3 |
+| Seconds max | 186.6 | 256.4 |
+| Known found per run | 1.69 | 2.06 |
+| Escaped per run | 2.06 | 1.69 |
+| Valid extras per run | 5.13 | 5.00 |
+| Valid extra defects per run | 1.44 | 1.44 |
+| Valid extra plausible per run | 2.56 | 3.00 |
+| Valid extra nits per run | 1.13 | 0.56 |
+| Wrong per run | 0.25 | 0.56 |
+| Unjudged per run | 0.00 | 0.00 |
+| Unknown ratings per run | 0.00 | 0.06 |
+| Unknown pairs per run | 0.00 | 0.00 |
+| Doubtful extras per run | 0.00 | 0.00 |
+| Tokens median | 488532 | 929831 |
+| Cost USD total | $16.3762 | $6.3446 |
+
+Baseline cost: `$42.50` combined, covering Stage 1 reviewer spend (`$22.72`, from `$16.38` for `gpt-6.3-astra:medium` plus `$6.34` for `gpt-6.2-sol:medium`, Stage 1 only in `manifest.json`) plus the completed `judge.mjs` recovery pass (`$19.78` in `judge-meta.json`, 21 shards, 235 bundles), excluding unrecorded spend from the failed initial judge pass.
+
+### Post-improvement (commit d2756fbe, post-PR #750/#751/#752)
+
+#### Decision: dev
+
+| Measure | gpt-6.3-astra-medium | gpt-6.3-astra-high | gpt-6.2-sol-medium |
+|---|---:|---:|---:|
+| Runs | 16 | 16 | 16 |
+| Known found per run | 1.94 | 2.19 | 2.06 |
+| Escaped per run | 1.81 | 1.56 | 1.69 |
+| Escaped per 50 known | 24.17 | 20.83 | 22.50 |
+| Diff read mean | - | - | - |
+| Model | openai-codex/gpt-6.3-astra | openai-codex/gpt-6.3-astra | openai-codex/gpt-6.2-sol |
+| Effort | medium | high | medium |
+| Served tier | default | default | default |
+| Wrong findings / runs | 5 / 16 | 5 / 16 | 6 / 16 |
+| Unknown ratings / runs | 0 / 16 | 0 / 16 | 0 / 16 |
+| Reads of missing paths | 0 | 0 | 0 |
+| Round 1 recall difference from gpt-6.3-astra-medium, 90% interval | - | [-0.01, 0.15] | [-0.04, 0.11] |
+| Escaped per 50 known difference from gpt-6.3-astra-medium, 90% interval | - | [-7.26, 0.75] | [-5.30, 2.11] |
+| Escaped per 50 known on the cases shared with gpt-6.3-astra-medium (this column / gpt-6.3-astra-medium) | - | 20.83 / 24.17 | 22.50 / 24.17 |
+| Loop seconds difference from gpt-6.3-astra-medium, 90% interval | - | - | - |
+| Cases with an escaped difference from gpt-6.3-astra-medium | - | 4 | 5 |
+| Wrong findings more than gpt-6.3-astra-medium, one-sided exact Poisson p | - | 0.6230 | 0.5000 |
+| Unknown ratings more than gpt-6.3-astra-medium, one-sided exact Poisson p | - | 1.0000 | 1.0000 |
+| Cases with known defects shared with gpt-6.3-astra-medium | - | 16 | 16 |
+| Seeded cases of the shared cases with known defects | - | - | - |
+| Escaped per 50 known difference from gpt-6.3-astra-medium, each case weighs 1 (N) | - | -2.29 | -0.21 |
+
+#### Single reviews: dev
+
+| Measure | gpt-6.3-astra-medium | gpt-6.3-astra-high | gpt-6.2-sol-medium |
+|---|---:|---:|---:|
+| Runs | 16 | 16 | 16 |
+| Model | openai-codex/gpt-6.3-astra | openai-codex/gpt-6.3-astra | openai-codex/gpt-6.2-sol |
+| Effort | medium | high | medium |
+| Served tier | default | default | default |
+| Seconds median | 127.8 | 254.8 | 214.8 |
+| Seconds min | 46.4 | 52.9 | 57.7 |
+| Seconds max | 628.2 | 827.9 | 803.2 |
+| Known found per run | 1.94 | 2.19 | 2.06 |
+| Escaped per run | 1.81 | 1.56 | 1.69 |
+| Valid extras per run | 4.88 | 7.13 | 5.00 |
+| Valid extra defects per run | 1.38 | 1.88 | 1.00 |
+| Valid extra plausible per run | 2.63 | 3.63 | 3.38 |
+| Valid extra nits per run | 0.88 | 1.63 | 0.63 |
+| Wrong per run | 0.31 | 0.31 | 0.38 |
+| Unjudged per run | 0.00 | 0.00 | 0.00 |
+| Unknown ratings per run | 0.00 | 0.00 | 0.00 |
+| Unknown pairs per run | 0.00 | 0.00 | 0.00 |
+| Doubtful extras per run | 0.00 | 0.00 | 0.00 |
+| Tokens median | 568705 | 1303699 | 1016677 |
+| Cost USD total | $16.9256 | $32.8791 | $6.4039 |
+
+#### Stages: dev
+
+| Measure | Cd-gpt-6.2-sol-medium | Cd-gpt-6.3-astra-high | Cd-gpt-6.3-astra-medium | C1-gpt-6.2-sol-medium | C1-gpt-6.3-astra-high | C1-gpt-6.3-astra-medium | Pd-gpt-6.2-sol-medium | Pd-gpt-6.3-astra-high | Pd-gpt-6.3-astra-medium | P1-gpt-6.2-sol-medium | P1-gpt-6.3-astra-high | P1-gpt-6.3-astra-medium |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Runs | 2 | 2 | 2 | 6 | 6 | 6 | 2 | 2 | 2 | 6 | 6 | 6 |
+| Runs with a complete manager stage | 2 | 2 | 2 | 6 | 6 | 6 | 2 | 2 | 2 | 6 | 6 | 6 |
+| Raw recall | 0.57 | 0.57 | 0.57 | 0.26 | 0.43 | 0.30 | 1.00 | 1.00 | 1.00 | 0.75 | 0.68 | 0.64 |
+| Kept recall | 0.57 | 0.57 | 0.57 | 0.22 | 0.43 | 0.30 | 1.00 | 1.00 | 1.00 | 0.75 | 0.68 | 0.64 |
+| Final loop recall | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
+| True findings rejected per run | 0.00 | 0.00 | 0.00 | 0.17 | 0.67 | 0.83 | 0.00 | 0.00 | 0.00 | 0.00 | 0.17 | 0.17 |
+| Known defects rejected per run | 0.00 | 0.00 | 0.00 | 0.17 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
+| Kept extra defects per run | 0.00 | 0.50 | 0.00 | 1.50 | 3.33 | 2.33 | 0.50 | 0.50 | 0.50 | 1.00 | 1.33 | 1.17 |
+| Extra defects rejected per run | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
+| Extra plausible rejected per run | 0.00 | 0.00 | 0.00 | 0.00 | 0.17 | 0.33 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
+| Extra nits rejected per run | 0.00 | 0.00 | 0.00 | 0.00 | 0.50 | 0.50 | 0.00 | 0.00 | 0.00 | 0.00 | 0.17 | 0.17 |
+| Wrong rejected per run | 0.00 | 0.50 | 0.00 | 0.00 | 0.00 | 0.17 | 0.00 | 0.00 | 0.00 | 0.17 | 0.33 | 0.50 |
+| Wrong kept per run | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.83 | 0.33 | 0.17 |
+| Verifier seconds median | 47.0 | 81.4 | 43.6 | 93.8 | 114.3 | 108.0 | 26.1 | 29.4 | 22.0 | 75.1 | 85.2 | 72.8 |
+| Verifier cost USD total | $0.7816 | $1.1850 | $0.6662 | $3.6629 | $4.6951 | $3.6637 | $0.3765 | $0.4314 | $0.3014 | $2.9065 | $3.5505 | $2.6209 |
+
+Post-improvement aggregate task cost across the 48 runs (not fresh-only batch spend): `$109.77` total, consisting of `$56.21` Stage 1 reviewer aggregate (`$16.93` for `gpt-6.3-astra:medium`, `$32.88` for `gpt-6.3-astra:high`, and `$6.40` for `gpt-6.2-sol:medium`; `$21.59` across 24 fresh reviewer tasks plus `$34.62` across 24 cached reviewer tasks reused across timeout resumes in the same workspace), `$24.84` Stage 2 verifier, and `$28.72` blinded judge.
+
+### Observations and limits
+
+- Between the two batches (n=1 per case, separate judge passes, changed runner tools and timeouts, and no cross-batch control), `gpt-6.3-astra:medium` recall rose from 27/60 (45.0%) to 31/60 (51.7%) and extra nits fell from 18 to 14, while wrong findings rose from 4 to 5, extra defects moved from 23 to 22, and extra plausible moved from 41 to 42 (`$16.38` to `$16.93` Stage 1). `gpt-6.2-sol:medium` stayed flat at 33/60 (55.0%) raw recall, while wrong findings fell from 9 to 6, unknown ratings fell from 1 to 0, re-argued decisions fell from 2 to 1, extra defects fell from 23 to 16, extra plausible rose from 48 to 54, and extra nits moved from 9 to 10 (`$6.34` to `$6.40` Stage 1).
+- `gpt-6.3-astra:high` led recall at 35/60 (58.3%; 14/30 code, 21/30 plan) and 30 extra defects, with pooled `W` difference `-3.33` escaped per 50 known (`20.83` vs `24.17`, 90% paired bootstrap interval `[-7.26, 0.75]`) and equal-case-weight decision measure `N = -2.29` (no interval reported; directional only at n=1 on 16 dev cases).
+- Stage 2 `review-verifier` (`anthropic/claude-sonnet-5-6:high`) kept 68/68 extra defects across all 48 runs and lost 0 known defects on both Astra configs and 1 known defect on `gpt-6.2-sol:medium` (`D96-D3` on `code-96-r1`). Across the remaining findings, it filtered (rejected or downgraded) valid `plausible` extras (2/42 on `gpt-6.3-astra:medium`, 1/58 on `gpt-6.3-astra:high` via `downgrade`, 0/54 on `gpt-6.2-sol:medium`), nits (4/14 on `gpt-6.3-astra:medium`, 4/26 on `gpt-6.3-astra:high`, 0/10 on `gpt-6.2-sol:medium`), and wrong findings (4/5 on `gpt-6.3-astra:medium`, 3/5 on `gpt-6.3-astra:high`, 1/6 on `gpt-6.2-sol:medium`).
+- Tool and latency notes: Stage 1 `web_search` ran 25 queries cleanly (14 on `gpt-6.3-astra:high`, 9 on `gpt-6.2-sol:medium`, 2 on `gpt-6.3-astra:medium`, 0 read-scope violations; Stage 2 verifier ran 27 additional `web_search` queries). Neither Stage 1 reviewers nor Stage 2 verifiers invoked `ast_grep` on these 16 cases. `www.gnu.org` URL fetches timed out (about 120 s per failed fetch, headless fallback included) 18 times in Stage 1: 14 times on `code-57-pr58` (4 on `gpt-6.3-astra:medium`, 4 on `gpt-6.3-astra:high`, 6 on `gpt-6.2-sol:medium`), driving the max-seconds tail (628.2 s to 827.9 s), plus 1 on each config in `code-96-r1` and 1 on `gpt-6.3-astra:high` in `plan-57-r1`.
+- Judge and verifier family overlap: the judge (`anthropic/claude-opus-5-6:high`) stayed cross-family relative to all Stage 1 reviewers (`openai-codex`) and blinded from `manager/verdicts.md`, but shared the Anthropic family with the Stage 2 verifier (`anthropic/claude-sonnet-5-6:high`) because no third-family judge provider was active in `omp` during the run.
+
+### Decision
+
+Keep `code_reviewer` and `plan_reviewer` at `openai-codex/gpt-6.3-astra:medium` for routine rounds. Use `review-verifier` selectively for high-stakes or noisy rounds. Confirm `gpt-6.3-astra:high` for `code_reviewer` with multi-run testing before any default config change.

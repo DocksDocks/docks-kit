@@ -3,7 +3,7 @@ name: yolo
 description: "Use when the user explicitly invokes yolo with a request and wants the whole plan lifecycle run without questions: issue, linked branch, codebase and web research, plan review, implementation with docks engineering skills, code review until pass, and a pull request, then one merge question with a run summary. Not for a merge without the merge question (use ultra-yolo), user checkpoints (use plan-manager), workspace setup (use plan-workspace), or production deploys, publishing, and releases."
 disable-model-invocation: true
 metadata:
-  updated: "2026-12-23"
+  updated: "2026-12-24"
 ---
 
 # Yolo
@@ -21,8 +21,9 @@ skill as its base. Otherwise stop and use `plan-manager`. Do not call `ask`
 before the merge question. The only exception is a stall question, which this
 run asks as the contract's Round ceiling says. After the merge, each production
 cleanup in the contract's Teardown needs its own question. Resolve every
-unknown from the codebase, current official documentation on the web, or a
-throwaway experiment.
+unknown from the codebase, official documentation for the version pinned in
+the repository (or current official documentation when no version is pinned),
+or a throwaway experiment.
 </constraint>
 
 <constraint>

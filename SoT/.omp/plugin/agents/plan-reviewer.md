@@ -73,7 +73,8 @@ or a gate that must pass before and after the change, is not a finding.
    official documentation for the version pinned in the repository, such as
    `package.json`, a toolchain manifest, lockfiles, or plan Research. Fall back
    to current official documentation only when the repository pins no version.
-   Use web search only to locate an official source.
+   Use web search only to locate the official source, put no private code,
+   path, or secret in a query, and cite the URL in the finding.
 7. Keep each observation that meets the finding bar, in one of the three kinds:
    - `goal_fit`: The Steps, taken together, do not achieve `## Goal`, or a step
      contradicts the goal, another step, or a recorded decision. This includes
