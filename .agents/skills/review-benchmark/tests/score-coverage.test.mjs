@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'vitest';
 import * as prepare from '../scripts/prepare.mjs';
@@ -1117,5 +1118,94 @@ test('evaluateHeadlessDiffCoverage computes full, delta, and focus coverage and 
       workDir,
     }),
     null,
+  );
+});
+
+test('evaluateHeadlessDiffCoverage unions line reads across symlinked and canonical diff aliases including focus and full diffs', () => {
+  const root = scratch();
+  const caseDir = path.join(root, 'code-1');
+  const workDir = path.join(root, 'code-1', 'C1-low', 'run-1', 'work');
+  const tenLineDiff = [
+    'diff --git a/src/a.mjs b/src/a.mjs',
+    '--- a/src/a.mjs',
+    '+++ b/src/a.mjs',
+    '@@ -1,3 +1,7 @@',
+    '+line 5',
+    '+line 6',
+    '+line 7',
+    '+line 8',
+    '+line 9',
+    '+line 10',
+    '',
+  ].join('\n');
+  put(caseDir, 'full.diff', tenLineDiff);
+  put(caseDir, 'focus-correctness.diff', tenLineDiff);
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.symlinkSync(path.join(caseDir, 'full.diff'), path.join(workDir, 'full.diff'));
+  fs.symlinkSync(path.join(caseDir, 'focus-correctness.diff'), path.join(workDir, 'focus-correctness.diff'));
+
+  const makeMultiReadEntries = (cwd, reads) => [
+    { type: 'session', version: 1, cwd },
+    ...reads.flatMap(([readPath, totalLines], idx) => [
+      {
+        type: 'message',
+        timestamp: `2026-12-23T12:00:0${idx * 2 + 1}.000Z`,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: `tc${idx + 1}`, name: 'read', arguments: { path: readPath } }],
+        },
+      },
+      {
+        type: 'message',
+        timestamp: `2026-12-23T12:00:0${idx * 2 + 2}.000Z`,
+        message: {
+          role: 'toolResult',
+          toolCallId: `tc${idx + 1}`,
+          isError: false,
+          details: { totalLines },
+          content: [{ type: 'text', text: 'diff' }],
+        },
+      },
+    ]),
+  ];
+
+  const splitFullEntries = makeMultiReadEntries(workDir, [
+    [`${path.join(workDir, 'full.diff')}:1-5`, 10],
+    [`${path.join(caseDir, 'full.diff')}:6-10`, 10],
+  ]);
+  assert.equal(
+    score.evaluateHeadlessDiffCoverage(splitFullEntries, {
+      reviewer: 'full',
+      caseDir,
+      workDir,
+    }),
+    1,
+  );
+
+  const mixedFocusFullEntries = makeMultiReadEntries(workDir, [
+    [`${path.join(workDir, 'focus-correctness.diff')}:1-5`, 10],
+    [`${path.join(caseDir, 'full.diff')}:6-10`, 10],
+  ]);
+  assert.equal(
+    score.evaluateHeadlessDiffCoverage(mixedFocusFullEntries, {
+      reviewer: 'correctness',
+      caseDir,
+      workDir,
+    }),
+    1,
+  );
+
+  const threeWayEntries = makeMultiReadEntries(workDir, [
+    [`${path.join(workDir, 'focus-correctness.diff')}:1-4`, 10],
+    [`${path.join(workDir, 'full.diff')}:5-7`, 10],
+    [`${path.join(caseDir, 'full.diff')}:8-10`, 10],
+  ]);
+  assert.equal(
+    score.evaluateHeadlessDiffCoverage(threeWayEntries, {
+      reviewer: 'correctness',
+      caseDir,
+      workDir,
+    }),
+    1,
   );
 });

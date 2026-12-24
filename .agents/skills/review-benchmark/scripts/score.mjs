@@ -5310,6 +5310,40 @@ function diffCoverage(tools, file, cwd, probe) {
   return shown.size / lines.length;
 }
 
+function diffCoverageAliases(tools, files, cwd, probe) {
+  let text = null;
+  for (const file of files) {
+    text = presentText(file, probe);
+    if (text !== null) break;
+  }
+  if (text === null) return null;
+  const lines = textLines(text);
+  if (lines.length === 0) return null;
+  const shown = new Set();
+  for (const file of files) {
+    for (const line of shownLines(tools, file, lines, cwd, probe)) shown.add(line);
+  }
+  if (files.some((file) => path.basename(file).startsWith('focus-'))) {
+    const fullFiles = distinct(
+      files.flatMap((file) => {
+        const full = path.join(path.dirname(file), 'full.diff');
+        const canonical = linkedPath(full);
+        return canonical !== null ? [full, canonical] : [full];
+      }),
+    );
+    for (const full of fullFiles) {
+      const fullText = presentText(full, probe);
+      if (fullText === null) continue;
+      const fullLines = textLines(fullText);
+      const fullShown = shownLines(tools, full, fullLines, cwd, probe);
+      for (const [line, fullLine] of sharedSectionLines(lines, fullLines)) {
+        if (fullShown.has(fullLine)) shown.add(line);
+      }
+    }
+  }
+  return shown.size / lines.length;
+}
+
 // The reviewers run in the live checkout, which holds the fixes of the corpus defects, so a reviewer that reads a
 // file outside the inputs of its run can see a fix. readScope gives the targets of the tool calls that are outside,
 // each once, in call order: a target as the reviewer wrote it without the read selector, and a list target (see below)
@@ -5639,11 +5673,19 @@ export function evaluateHeadlessDiffCoverage(entries, { reviewer, caseDir, workD
       .filter((dir) => typeof dir === 'string' && dir.length > 0)
       .map((dir) => path.resolve(dir)),
   );
-  let best = null;
+  const groups = new Map();
   for (const dir of candidateDirs) {
     const ownDiff = ownDiffFile(reviewer, dir);
     if (ownDiff === null) continue;
-    const coverage = diffCoverage(tools, ownDiff, cwd, probe);
+    const canonical = linkedPath(ownDiff) ?? ownDiff;
+    if (!groups.has(canonical)) groups.set(canonical, []);
+    const list = groups.get(canonical);
+    if (!list.includes(ownDiff)) list.push(ownDiff);
+    if (!list.includes(canonical)) list.push(canonical);
+  }
+  let best = null;
+  for (const files of groups.values()) {
+    const coverage = diffCoverageAliases(tools, files, cwd, probe);
     if (coverage !== null && (best === null || coverage > best)) {
       best = coverage;
       if (best === 1) break;

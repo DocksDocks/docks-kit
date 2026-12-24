@@ -1610,24 +1610,31 @@ export async function runHeadlessBenchmark(options, deps = {}) {
 
       if (judge) {
         const { runHeadlessJudge } = await import('./judge.mjs');
-        judgeSummary = await runHeadlessJudge(
-          {
-            ws,
-            model: judge.model,
-            effort: judge.effort,
-            concurrency: judge.concurrency,
-            casesDir,
-            keys,
-            keysRaw,
-            noCache,
-            outReport,
-            timeoutSeconds,
-            maxCostUsd,
-            configs: configs.map((config) => config.name),
-            reference: configs[0]?.name,
-          },
-          deps,
-        );
+        try {
+          judgeSummary = await runHeadlessJudge(
+            {
+              ws,
+              model: judge.model,
+              effort: judge.effort,
+              concurrency: judge.concurrency,
+              casesDir,
+              keys,
+              keysRaw,
+              noCache,
+              outReport,
+              timeoutSeconds,
+              maxCostUsd,
+              configs: configs.map((config) => config.name),
+              reference: configs[0]?.name,
+            },
+            deps,
+          );
+        } catch (error) {
+          if (error && typeof error === 'object' && error.judgeSummary && typeof error.judgeSummary === 'object') {
+            judgeSummary = error.judgeSummary;
+          }
+          throw error;
+        }
       } else if (outReport) {
         findingsCommand(ws);
         reportCommand(ws, {
@@ -1658,6 +1665,7 @@ export async function runHeadlessBenchmark(options, deps = {}) {
           endedAt: new Date().toISOString(),
           error: safeMessage,
           summary: buildSummary(),
+          ...(judgeSummary !== null ? { judgeSummary } : {}),
         },
         { redactPaths },
       );

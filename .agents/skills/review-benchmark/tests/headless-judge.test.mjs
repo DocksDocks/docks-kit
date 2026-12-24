@@ -1015,6 +1015,9 @@ test('judge.mjs rejects tool-use preamble followed by empty discarded-turn and r
   assert.equal(Number(fs.readFileSync(retryCounter, 'utf8').trim()), 2);
   assert.equal(recoveredMeta.costUsd, 0.025);
   assert.equal(recoveredMeta.discardedCostUsd, 0.015);
+  assert.equal(recoveredMeta.tokens, 650);
+  assert.equal(recoveredMeta.discardedTokens, 850);
+  assert.equal(recoveredMeta.cumulativeTokens, 3200);
   assert.equal(
     Number((recoveredMeta.costUsd + recoveredMeta.discardedCostUsd).toFixed(6)),
     0.04,
@@ -1023,11 +1026,17 @@ test('judge.mjs rejects tool-use preamble followed by empty discarded-turn and r
   const judgeMetaFile = readJson(path.join(ws, 'judge-meta.json'));
   assert.equal(judgeMetaFile.costUsd, 0.025);
   assert.equal(judgeMetaFile.discardedCostUsd, 0.015);
+  assert.equal(judgeMetaFile.tokens, 650);
+  assert.equal(judgeMetaFile.discardedTokens, 850);
   assert.equal(judgeMetaFile.passes.length, 2);
   assert.equal(judgeMetaFile.passes[0].status, 'failed');
   assert.equal(judgeMetaFile.passes[0].discardedCostUsd, 0.03);
+  assert.equal(judgeMetaFile.passes[0].discardedTokens, 1700);
   assert.equal(judgeMetaFile.passes[1].status, 'complete');
+  assert.equal(judgeMetaFile.passes[1].tokens, 650);
+  assert.equal(judgeMetaFile.passes[1].discardedTokens, 850);
   assert.equal(judgeMetaFile.cumulativeCostUsd, 0.07);
+  assert.equal(judgeMetaFile.cumulativeTokens, 3200);
 });
 
 test('judgeReadScope allows public http(s) URLs and headless grep url-search results while rejecting forbidden URLs, bad schemes, direct cache reads, and symlinks', () => {
@@ -3259,7 +3268,8 @@ test('runHeadlessJudge records failed-pass discarded costs, appends cumulative p
   assert.equal(migratedMeta.passes[0].status, 'complete');
   assert.equal(migratedMeta.passes[0].costUsd, 0.02);
   assert.equal(migratedMeta.passes[0].tokens, 500);
-  assert.equal(Object.hasOwn(migratedMeta.passes[0], 'servedModels'), false);
+  assert.deepEqual(migratedMeta.passes[0].servedModels, ['anthropic/claude-opus-5-6']);
+  assert.deepEqual(migratedMeta.passes[0].servedEfforts, []);
   assert.equal(migratedMeta.cumulativeCostUsd, 0.045);
   assert.equal(migratedMeta.cumulativeTokens, 1150);
 
@@ -3281,4 +3291,274 @@ test('runHeadlessJudge records failed-pass discarded costs, appends cumulative p
   assert.equal(afterBadPassesMeta.passes.length, 2);
   assert.equal(afterBadPassesMeta.cumulativeCostUsd, 0.01);
   assert.equal(afterBadPassesMeta.cumulativeTokens, 200);
+});
+
+test('runHeadlessJudge recovers discarded tokens and cost from truncated JSONL on non-zero exit, timeout, and concurrent shard abort', async () => {
+  const root = makeTempRoot();
+  const makeTruncatedOmp = (behavior, extra = {}) => {
+    const script = path.join(root, `mock-trunc-${behavior}-${Math.random().toString(36).slice(2, 8)}.mjs`);
+    const code = `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const behavior = ${JSON.stringify(behavior)};
+const readyFile = ${JSON.stringify(extra.readyFile ?? null)};
+const version = ${JSON.stringify(VERIFIED_OMP)};
+const getFlag = (flag) => {
+  const idx = args.indexOf(flag);
+  return idx >= 0 ? args[idx + 1] : null;
+};
+const modelSelector = getFlag('--model') ?? 'anthropic/claude-opus-5-6';
+const thinking = getFlag('--thinking') ?? 'high';
+const sessionDir = getFlag('--session-dir');
+const prompt = args[args.length - 1] ?? '';
+const shardMatch = /Shard input file: ([^\\n]+)/.exec(prompt);
+const shardRel = shardMatch ? shardMatch[1].trim() : 'shards/shard-1.json';
+const isShard2 = shardRel.endsWith('shard-2.json');
+const slash = modelSelector.indexOf('/');
+const provider = modelSelector.slice(0, slash);
+const modelId = modelSelector.slice(slash + 1);
+
+const writeTruncatedAndStream = (tokensIn, tokensOut, costTotal, afterWrite) => {
+  const msg = {
+    role: 'assistant',
+    provider,
+    model: modelId,
+    serviceTier: 'default',
+    stopReason: 'stop',
+    usage: { input: tokensIn, cacheRead: 0, cacheWrite: 0, output: tokensOut, cost: { total: costTotal } },
+    content: [{ type: 'text', text: '{}' }],
+  };
+  const validLines = [
+    JSON.stringify({ type: 'session', version: 1 }),
+    JSON.stringify({ type: 'model_change', model: modelSelector, runtime: { version } }),
+    JSON.stringify({ type: 'thinking_level_change', thinkingLevel: thinking, runtime: { version } }),
+    JSON.stringify({
+      type: 'message',
+      timestamp: '2026-12-23T12:10:00.000Z',
+      runtime: { version },
+      message: { role: 'user', content: 'judge' },
+    }),
+    '{"type":"message","truncated":',
+  ];
+  if (sessionDir) {
+    fs.mkdirSync(sessionDir, { recursive: true });
+    fs.writeFileSync(path.join(sessionDir, 'judge.jsonl'), validLines.join('\\n'));
+  }
+  process.stdout.write(JSON.stringify({ type: 'message_end', message: msg }) + '\\n', () => {
+    afterWrite();
+  });
+};
+
+if (behavior === 'nonzero') {
+  writeTruncatedAndStream(500, 150, 0.025, () => {
+    console.error('crash with truncated jsonl');
+    process.exit(1);
+  });
+} else if (behavior === 'timeout') {
+  writeTruncatedAndStream(400, 120, 0.018, () => {
+    setInterval(() => {}, 10000);
+  });
+} else if (behavior === 'concurrent-abort') {
+  if (isShard2) {
+    writeTruncatedAndStream(500, 150, 0.025, () => {
+      fs.writeFileSync(readyFile, 'ready');
+      setInterval(() => {}, 10000);
+    });
+  } else {
+    const start = Date.now();
+    const waitReady = () => {
+      if (fs.existsSync(readyFile) || Date.now() - start > 5000) {
+        writeTruncatedAndStream(300, 100, 0.01, () => {
+          console.error('shard 1 failed');
+          process.exit(1);
+        });
+      } else {
+        setTimeout(waitReady, 10);
+      }
+    };
+    waitReady();
+  }
+}
+`;
+    fs.writeFileSync(script, code);
+    fs.chmodSync(script, 0o755);
+    return script;
+  };
+
+  const { ws: wsNonZero, casesDir: casesNonZero } = buildJudgableWorkspace(path.join(root, 'nz'));
+  const nonZeroOpts = parseJudgeArgs([
+    '--ws',
+    wsNonZero,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesNonZero,
+  ]);
+  await assert.rejects(() => runHeadlessJudge(nonZeroOpts, { ompBin: makeTruncatedOmp('nonzero') }), /exit 1/);
+  const nzMeta = readJson(path.join(wsNonZero, 'judge-meta.json'));
+  assert.equal(nzMeta.status, 'failed');
+  assert.equal(nzMeta.discardedShards, 1);
+  assert.equal(nzMeta.discardedTokens, 650);
+  assert.equal(nzMeta.discardedCostUsd, 0.025);
+  assert.equal(nzMeta.cumulativeTokens, 650);
+  assert.equal(nzMeta.cumulativeCostUsd, 0.025);
+
+  const { ws: wsTimeout, casesDir: casesTimeout } = buildJudgableWorkspace(path.join(root, 'to'));
+  const timeoutOpts = parseJudgeArgs([
+    '--ws',
+    wsTimeout,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesTimeout,
+    '--timeout',
+    '0.4',
+  ]);
+  await assert.rejects(() => runHeadlessJudge(timeoutOpts, { ompBin: makeTruncatedOmp('timeout') }), /timed out/);
+  const toMeta = readJson(path.join(wsTimeout, 'judge-meta.json'));
+  assert.equal(toMeta.status, 'failed');
+  assert.equal(toMeta.discardedShards, 1);
+  assert.equal(toMeta.discardedTokens, 520);
+  assert.equal(toMeta.discardedCostUsd, 0.018);
+  assert.equal(toMeta.cumulativeTokens, 520);
+  assert.equal(toMeta.cumulativeCostUsd, 0.018);
+
+  const { ws: wsConcurrent, casesDir: casesConcurrent } = buildJudgableWorkspace(path.join(root, 'cc'));
+  const manyFindings = [
+    '### Code review round 1',
+    '',
+    'Code-review: fixes-required',
+    '',
+    '## Standards',
+    '',
+    ...Array.from(
+      { length: 8 },
+      (_, idx) => `- [MEDIUM] Bug - src/file-${idx + 1}.mjs:${idx + 1} - finding ${idx + 1} - fix ${idx + 1}`,
+    ),
+    '',
+    '## Spec',
+    '',
+    'None.',
+  ].join('\n');
+  put(wsConcurrent, 'code-1/C1-gpt-6.3-astra-medium/run-1/blocks/full.md', manyFindings);
+  put(wsConcurrent, 'code-1/C1-gpt-6.2-sol-medium/run-1/blocks/full.md', manyFindings);
+
+  const readyFile = path.join(root, 'shard2.ready');
+  const concurrentOpts = parseJudgeArgs([
+    '--ws',
+    wsConcurrent,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesConcurrent,
+    '--concurrency',
+    '2',
+  ]);
+  await assert.rejects(
+    () => runHeadlessJudge(concurrentOpts, { ompBin: makeTruncatedOmp('concurrent-abort', { readyFile }) }),
+    /exit 1/,
+  );
+  const ccMeta = readJson(path.join(wsConcurrent, 'judge-meta.json'));
+  assert.equal(ccMeta.status, 'failed');
+  assert.equal(ccMeta.shards, 2);
+  assert.equal(ccMeta.discardedShards, 2);
+  assert.equal(ccMeta.discardedTokens, 1050);
+  assert.equal(ccMeta.discardedCostUsd, 0.035);
+  assert.equal(ccMeta.cumulativeTokens, 1050);
+  assert.equal(ccMeta.cumulativeCostUsd, 0.035);
+});
+
+test('runHeadlessJudge preserves judgments.json and per-pass servedModels and servedEfforts across failed --no-cache reruns and legacy migration', async () => {
+  const root = makeTempRoot();
+  const { ws, casesDir } = buildJudgableWorkspace(root);
+  const validOmp = writeMockJudgeOmp(root, {
+    mode: 'valid',
+    servedFallbackModel: 'google/gemini-3-pro',
+  });
+  const baseOpts = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+  ]);
+
+  const firstMeta = await runHeadlessJudge(baseOpts, { ompBin: validOmp });
+  assert.equal(firstMeta.status, 'complete');
+  assert.deepEqual(firstMeta.servedModels, ['anthropic/claude-opus-5-6', 'google/gemini-3-pro']);
+  assert.deepEqual(firstMeta.servedEfforts, ['high']);
+  assert.deepEqual(firstMeta.passes[0].servedModels, ['anthropic/claude-opus-5-6', 'google/gemini-3-pro']);
+  assert.deepEqual(firstMeta.passes[0].servedEfforts, ['high']);
+  const savedJudgments = fs.readFileSync(path.join(ws, 'judgments.json'), 'utf8');
+
+  const failingOmp = writeMockJudgeOmp(root, { mode: 'exit-after-session' });
+  const rerunOpts = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+    '--no-cache',
+  ]);
+  await assert.rejects(() => runHeadlessJudge(rerunOpts, { ompBin: failingOmp }), /exit 1/);
+
+  assert.equal(fs.readFileSync(path.join(ws, 'judgments.json'), 'utf8'), savedJudgments);
+  const afterFailMeta = readJson(path.join(ws, 'judge-meta.json'));
+  assert.equal(afterFailMeta.status, 'failed');
+  assert.equal(afterFailMeta.passes.length, 2);
+  assert.equal(afterFailMeta.passes[0].status, 'complete');
+  assert.deepEqual(afterFailMeta.passes[0].servedModels, ['anthropic/claude-opus-5-6', 'google/gemini-3-pro']);
+  assert.deepEqual(afterFailMeta.passes[0].servedEfforts, ['high']);
+  assert.equal(afterFailMeta.passes[1].status, 'failed');
+  assert.deepEqual(afterFailMeta.passes[1].servedModels, []);
+  assert.deepEqual(afterFailMeta.passes[1].servedEfforts, []);
+
+  const { ws: legacyWs, casesDir: legacyCases } = buildJudgableWorkspace(path.join(root, 'legacy-served'));
+  put(legacyWs, 'judge-meta.json', {
+    model: 'anthropic/claude-opus-5-6',
+    family: 'claude',
+    effort: 'high',
+    servedModels: ['google/gemini-3-pro', 'anthropic/claude-opus-5-6', 'anthropic/claude-opus-5-6'],
+    servedEfforts: ['medium', 'high', 'high'],
+    reviewerModels: ['openai-codex/gpt-6.3-astra'],
+    shards: 1,
+    totalBundles: 4,
+    cachedBundles: 0,
+    freshBundles: 4,
+    retries: 0,
+    tokens: 500,
+    seconds: 2.5,
+    costUsd: 0.02,
+    completedAt: '2026-12-23T12:00:00.000Z',
+  });
+  const legacyOpts = parseJudgeArgs([
+    '--ws',
+    legacyWs,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    legacyCases,
+  ]);
+  const migrated = await runHeadlessJudge(legacyOpts, { ompBin: writeMockJudgeOmp(root, { mode: 'valid' }) });
+  assert.equal(migrated.passes.length, 2);
+  assert.deepEqual(migrated.passes[0].servedModels, ['anthropic/claude-opus-5-6', 'google/gemini-3-pro']);
+  assert.deepEqual(migrated.passes[0].servedEfforts, ['high', 'medium']);
+  assert.deepEqual(migrated.passes[1].servedModels, ['anthropic/claude-opus-5-6']);
+  assert.deepEqual(migrated.passes[1].servedEfforts, ['high']);
 });

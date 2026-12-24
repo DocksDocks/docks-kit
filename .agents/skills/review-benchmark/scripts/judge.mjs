@@ -1589,15 +1589,23 @@ function extractJudgeExecution({ sessionDir, stdout, durationMs, model }) {
     const servedModels = [...new Set(servedMessages.map((message) => message.model).filter(Boolean))];
     const servedEfforts = [...new Set(servedMessages.map((message) => message.effort).filter(Boolean))];
     const toolCalls = facts.toolCalls ? enrichToolCallsWithPatterns(entries, facts.toolCalls) : stream.toolCalls;
+    const sideCallTokens = (facts.sideCalls ?? []).reduce(
+      (sum, item) => sum + (typeof item.tokens === 'number' && Number.isFinite(item.tokens) ? item.tokens : 0),
+      0,
+    );
+    const transcriptTokens = (timing.tokens || 0) + sideCallTokens;
     return {
       sessionFile,
       text: resolvedText,
       toolCalls,
       servedModels,
       servedEfforts,
-      tokens: timing.tokens || stream.tokens,
+      tokens: Math.max(transcriptTokens, stream.tokens || 0),
       seconds: timing.seconds ?? Math.round(durationMs / 100) / 10,
-      costUsd: typeof facts.costUsd === 'number' ? facts.costUsd : stream.costUsd,
+      costUsd:
+        typeof facts.costUsd === 'number' && Number.isFinite(facts.costUsd)
+          ? Number(Math.max(facts.costUsd, stream.costUsd || 0).toFixed(6))
+          : stream.costUsd,
     };
   }
   return {
@@ -1674,12 +1682,20 @@ function compactPassRecord(record) {
     typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
   const int = (value, fallback = 0) =>
     typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : fallback;
+  const sortedStrings = (value) =>
+    Array.isArray(value)
+      ? [...new Set(value.filter((item) => typeof item === 'string' && item.trim().length > 0))].sort((left, right) =>
+          left.localeCompare(right),
+        )
+      : [];
   const status = record.status === 'failed' ? 'failed' : 'complete';
   return {
     status,
     model: typeof record.model === 'string' ? record.model : null,
     family: typeof record.family === 'string' ? record.family : null,
     effort: typeof record.effort === 'string' ? record.effort : null,
+    servedModels: sortedStrings(record.servedModels),
+    servedEfforts: sortedStrings(record.servedEfforts),
     shards: int(record.shards),
     completedShards: int(record.completedShards, status === 'complete' ? int(record.shards) : 0),
     totalBundles: int(record.totalBundles),
@@ -1727,11 +1743,50 @@ function safeExtractShardUsage({ sessionDir, stdout = '', durationMs = 0, model 
       hasSession: Boolean(execution.sessionFile),
     };
   } catch {
+    const sessionFile = findLatestSessionJsonl(sessionDir);
+    const stream = parseJudgeStreamOutput(stdout);
+    let validTokens = 0;
+    let validCostUsd = 0;
+    if (sessionFile) {
+      try {
+        const validEntries = [];
+        for (const line of fs.readFileSync(sessionFile, 'utf8').split('\n')) {
+          if (!line.trim()) continue;
+          try {
+            const parsed = JSON.parse(line);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) validEntries.push(parsed);
+          } catch {}
+        }
+        if (validEntries.length > 0) {
+          const facts = transcriptFacts(validEntries);
+          let timing = { tokens: 0 };
+          try {
+            timing = parseTranscript(validEntries, sessionFile, model);
+          } catch {}
+          const sideCallTokens = (facts.sideCalls ?? []).reduce(
+            (sum, item) => sum + (typeof item.tokens === 'number' && Number.isFinite(item.tokens) ? item.tokens : 0),
+            0,
+          );
+          validTokens = (timing.tokens || 0) + sideCallTokens;
+          if (typeof facts.costUsd === 'number' && Number.isFinite(facts.costUsd)) {
+            validCostUsd = facts.costUsd;
+          }
+        }
+      } catch {}
+    }
     return {
-      tokens: 0,
+      tokens: Math.max(
+        validTokens,
+        typeof stream.tokens === 'number' && Number.isFinite(stream.tokens) ? stream.tokens : 0,
+      ),
       seconds: Math.round(durationMs / 100) / 10,
-      costUsd: 0,
-      hasSession: false,
+      costUsd: Number(
+        Math.max(
+          validCostUsd,
+          typeof stream.costUsd === 'number' && Number.isFinite(stream.costUsd) ? stream.costUsd : 0,
+        ).toFixed(6),
+      ),
+      hasSession: Boolean(sessionFile),
     };
   }
 }
@@ -1777,6 +1832,7 @@ export async function runHeadlessJudge(options, deps = {}) {
   let retries = 0;
   let anyShardAttempted = false;
   let metaWritten = false;
+  let currentPassMeta = null;
   const allServedModels = new Set();
   const allServedEfforts = new Set();
 
@@ -1785,11 +1841,15 @@ export async function runHeadlessJudge(options, deps = {}) {
     const roundedSeconds = Number(totalSeconds.toFixed(1));
     const roundedCostUsd = Number(totalCostUsd.toFixed(6));
     const roundedDiscardedCostUsd = Number(discardedCostUsd.toFixed(6));
+    const servedModels = [...allServedModels].sort((left, right) => left.localeCompare(right));
+    const servedEfforts = [...allServedEfforts].sort((left, right) => left.localeCompare(right));
     const passRecord = {
       status,
       model,
       family: modelFamily(model),
       effort,
+      servedModels,
+      servedEfforts,
       shards: shards.length,
       completedShards,
       totalBundles: bundles.length,
@@ -1815,8 +1875,8 @@ export async function runHeadlessJudge(options, deps = {}) {
       model,
       family: modelFamily(model),
       effort,
-      servedModels: [...allServedModels].sort((left, right) => left.localeCompare(right)),
-      servedEfforts: [...allServedEfforts].sort((left, right) => left.localeCompare(right)),
+      servedModels,
+      servedEfforts,
       reviewerModels,
       shards: shards.length,
       totalBundles: bundles.length,
@@ -1991,11 +2051,16 @@ export async function runHeadlessJudge(options, deps = {}) {
               model,
             });
           } catch (error) {
-            const stream = parseJudgeStreamOutput(proc.stdout);
+            const usage = safeExtractShardUsage({
+              sessionDir,
+              stdout: proc.stdout,
+              durationMs: proc.durationMs,
+              model,
+            });
             discardedShards += 1;
-            discardedTokens += stream.tokens;
-            discardedCostUsd += stream.costUsd;
-            totalSeconds += Math.round(proc.durationMs / 100) / 10;
+            discardedTokens += usage.tokens;
+            discardedCostUsd += usage.costUsd;
+            totalSeconds += usage.seconds;
             throw error;
           }
 
@@ -2107,6 +2172,7 @@ export async function runHeadlessJudge(options, deps = {}) {
     fs.writeFileSync(path.join(ws, 'judgments.json'), `${JSON.stringify(mergedJudgments, null, 2)}\n`);
 
     const judgeMeta = buildJudgeMeta('complete');
+    currentPassMeta = judgeMeta;
     fs.writeFileSync(path.join(ws, 'judge-meta.json'), `${JSON.stringify(judgeMeta, null, 2)}\n`);
     metaWritten = true;
 
@@ -2134,14 +2200,15 @@ export async function runHeadlessJudge(options, deps = {}) {
     const safeMessage = redactSensitiveText(error instanceof Error ? error.message : String(error), redactPaths);
     if (!metaWritten && (anyShardAttempted || completedShards > 0 || discardedShards > 0)) {
       try {
-        const failedMeta = buildJudgeMeta('failed', safeMessage);
-        fs.writeFileSync(path.join(ws, 'judge-meta.json'), `${JSON.stringify(failedMeta, null, 2)}\n`);
+        currentPassMeta = buildJudgeMeta('failed', safeMessage);
+        fs.writeFileSync(path.join(ws, 'judge-meta.json'), `${JSON.stringify(currentPassMeta, null, 2)}\n`);
       } catch {}
     }
-    if (error instanceof Error && error.message !== safeMessage) {
-      fail(safeMessage);
+    const thrown = error instanceof Error && error.message !== safeMessage ? new Error(safeMessage) : error;
+    if (currentPassMeta !== null && thrown && typeof thrown === 'object') {
+      thrown.judgeSummary = currentPassMeta;
     }
-    throw error;
+    throw thrown;
   } finally {
     process.off('SIGINT', onSigint);
     process.off('SIGTERM', onSigterm);
