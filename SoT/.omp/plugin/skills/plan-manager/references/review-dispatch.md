@@ -303,12 +303,14 @@ round inputs and candidate findings. The verifier classifies each finding as
   modifying posted Stage 1 blocks, and pass each ID with its locator and full
   finding text.
 - Treat `review-verifier` verdicts as advisory only. They change no rating,
-  kind, or derived verdict, and close no finding. Every finding still receives
-  independent manager reproduction or grading and its contract-required
-  `Repaired`, `Rejected`, or `Transferred` line under `Plan pass`, `Code pass`,
-  and `Repairs`. Never alter posted Stage 1 reviewer blocks. On a trusted
-  checkout, targeted reproduction covers code findings as required by
-  `Code pass`, not limited only to `keep`.
+  kind, or derived verdict, and close no finding. Every finding still requires
+  independent manager reproduction and grading, and a `Repaired`, `Rejected`,
+  `Transferred`, or `Open` disposition wherever `Plan pass`, `Code pass`, and
+  `Repairs` require one. The `Repairs` item 3 exemptions still apply to open
+  findings on a landing code pass or completing plan pass, and to findings left
+  `Open` under `Code pass` item 5. Never alter posted Stage 1 reviewer blocks.
+  On a trusted checkout, targeted reproduction covers code findings as required
+  by `Code pass`, not limited only to `keep`.
 - A `review-verifier` dispatch carries no `Dispatch:` line and no `Children:`
   line. It is not a round dispatch, does not count toward the failed-dispatch
   stall, and is omitted from the round's `Models` list, preserving

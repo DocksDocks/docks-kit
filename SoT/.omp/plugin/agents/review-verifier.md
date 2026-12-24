@@ -66,7 +66,7 @@ surrounding context, output `keep`.
      assignee's comments or the run's own checkout, is out of scope and gets
      `reject`.
    - Every other input, including one of unresolved source, keeps its normal
-     rating and stays `keep`.
+     rating and is not rejected on threat-model grounds; classify it in step 6.
 6. Classify every candidate finding ID with exactly one verdict:
    - `keep`: A confirmed defect with a concrete failure scenario or spec,
      security, performance, or maintainability impact that meets the finding
