@@ -52,6 +52,7 @@ const ROUND_DIR = /^round-([1-9]\d*)$/;
 const PLAN_FINDING = /^\s*[-*+]\s+(?:\*\*|`)?(goal_fit|research_gap|security_risk)(?:\*\*|`)?(?=[\s:]|$)\s*:?\s*(.*)$/i;
 const MATCH_VERDICTS = new Set(['match', 'no', 'unknown']);
 const RATINGS = new Set(['valid', 'wrong', 'unknown']);
+const QUALITIES = new Set(['defect', 'plausible', 'nit']);
 // A round is as bad as its worst block, the rule that the plan helper applies to a comment with several blocks.
 const VERDICT_RANK = { pass: 0, repair: 1, 'fixes-required': 1, blocked: 2 };
 // The verdicts of a block that holds a review. A block without one of them (`missing`, `unreadable`, or `blocked`)
@@ -1162,6 +1163,17 @@ function recordOnce(map, key, value, label) {
   map.set(key, value);
 }
 
+function validateAdjudicationQuality(entry, sourceName) {
+  if (entry.quality === undefined) return null;
+  if (entry.rating !== 'valid') {
+    fail(`${sourceName} sets quality ${fieldOf(entry.quality)} on non-valid finding ${fieldOf(entry.finding)}`);
+  }
+  if (!QUALITIES.has(entry.quality)) {
+    fail(`${sourceName} has quality ${fieldOf(entry.quality)}`);
+  }
+  return entry.quality;
+}
+
 // `knownByCase` and `protectedByCase` map each case to the ids of its known defects and of its protected decisions.
 // The maps keep the ids of the answers as the judge wrote them, so a known-defect id can hold a space.
 function readJudgments(judgments, byBlind, knownByCase, protectedByCase) {
@@ -1171,6 +1183,7 @@ function readJudgments(judgments, byBlind, knownByCase, protectedByCase) {
   };
   const verdicts = new Map();
   const ratings = new Map();
+  const qualities = new Map();
   // `match` pairs count as found. `unknown` pairs stay, because a known defect that a run did not find can still
   // hide behind one of them.
   const matched = new Map();
@@ -1189,6 +1202,10 @@ function readJudgments(judgments, byBlind, knownByCase, protectedByCase) {
     if (!byBlind.has(entry.finding)) fail(`judgments.json names unknown finding ${fieldOf(entry.finding)}`);
     if (!RATINGS.has(entry.rating)) fail(`judgments.json has rating ${fieldOf(entry.rating)}`);
     recordOnce(ratings, entry.finding, entry.rating, fieldOf(entry.finding));
+    const quality = validateAdjudicationQuality(entry, 'judgments.json');
+    if (entry.rating === 'valid') {
+      recordOnce(qualities, entry.finding, quality, `${fieldOf(entry.finding)} quality`);
+    }
   }
   // A reargued `match` names a protected decision that the finding re-argues. It finds no known defect and does not
   // judge the finding, so the finding still needs a `match` answer for a known defect or a rating. A reargued
@@ -1207,7 +1224,7 @@ function readJudgments(judgments, byBlind, knownByCase, protectedByCase) {
     recordOnce(rearguedAnswers, pair, entry.verdict, `${fieldOf(entry.finding)} and ${fieldOf(entry.protected)}`);
     if (entry.verdict === 'match') add(reargued, entry.finding, entry.protected);
   }
-  return { verdicts, matched, unsure, ratings, rearguedAnswers, reargued };
+  return { verdicts, matched, unsure, ratings, qualities, rearguedAnswers, reargued };
 }
 
 // The judge's answers in `<ws>/judgments.json`. The operator skips the judge when no finding needs an answer, so a
@@ -1292,9 +1309,14 @@ export function fixPlan({ findings, judgments, known, applied = [] }) {
     matched.get(entry.finding).push(entry.known);
   }
   const ratings = new Map();
+  const qualities = new Map();
   for (const entry of judgments.adjudications ?? []) {
     if (!RATINGS.has(entry.rating)) fail(`judgments.json has rating ${fieldOf(entry.rating)}`);
     recordOnce(ratings, entry.finding, entry.rating, fieldOf(entry.finding));
+    const quality = validateAdjudicationQuality(entry, 'judgments.json');
+    if (entry.rating === 'valid') {
+      recordOnce(qualities, entry.finding, quality, `${fieldOf(entry.finding)} quality`);
+    }
   }
   const reasons = new Map((judgments.adjudications ?? []).map((entry) => [entry.finding, entry.reason]));
   const done = new Set(applied);
@@ -1352,13 +1374,17 @@ export function loopEnds(round, { fixes, extras }) {
 // pairs, the count of `unknown` pairs, the protected decisions that they re-argue, and the ratings of the findings
 // without a `match` answer. A re-argued decision changes no other count, so the finding keeps its rating.
 // `doubtfulExtras` counts the valid extras that have an `unknown` pair: such an extra can repeat a known defect.
-function judgeFindings(findings, { matched, unsure, ratings, reargued }) {
+function judgeFindings(findings, { matched, unsure, ratings, qualities, reargued }) {
   const result = {
     found: new Set(),
     doubtful: new Set(),
     unknownPairs: 0,
     reargued: new Set(),
     validExtras: 0,
+    validDefects: 0,
+    validPlausible: 0,
+    validNits: 0,
+    qualityRated: 0,
     doubtfulExtras: 0,
     wrong: 0,
     unknown: 0,
@@ -1378,6 +1404,17 @@ function judgeFindings(findings, { matched, unsure, ratings, reargued }) {
     const rating = ratings.get(finding.blind);
     if (rating === 'valid') {
       result.validExtras += 1;
+      const quality = qualities?.get(finding.blind);
+      if (quality === 'defect') {
+        result.validDefects += 1;
+        result.qualityRated += 1;
+      } else if (quality === 'plausible') {
+        result.validPlausible += 1;
+        result.qualityRated += 1;
+      } else if (quality === 'nit') {
+        result.validNits += 1;
+        result.qualityRated += 1;
+      }
       if (unsure.has(finding.blind)) result.doubtfulExtras += 1;
     } else if (rating === 'wrong') result.wrong += 1;
     else if (rating === 'unknown') result.unknown += 1;
@@ -1683,6 +1720,10 @@ function scoreRun(run, caseEntry, judged, metas) {
     recall: knownIds.length ? all.found.size / knownIds.length : null,
     escaped: knownIds.filter((id) => !all.found.has(id)).length,
     validExtras: all.validExtras,
+    validDefects: all.validDefects,
+    validPlausible: all.validPlausible,
+    validNits: all.validNits,
+    qualityRated: all.qualityRated,
     doubtfulExtras: all.doubtfulExtras,
     wrong: all.wrong,
     unknown: all.unknown,
@@ -1777,6 +1818,10 @@ export function scoreRuns({ findings: findingsDoc, pairs: pairsDoc, judgments, m
     known: runsOfArm[0].known,
     recall: summarize(runsOfArm.map((run) => run.recall)),
     validExtras: mean(runsOfArm, 'validExtras'),
+    validDefects: mean(runsOfArm, 'validDefects'),
+    validPlausible: mean(runsOfArm, 'validPlausible'),
+    validNits: mean(runsOfArm, 'validNits'),
+    qualityRated: sum(runsOfArm.map((run) => run.qualityRated)),
     doubtfulExtras: mean(runsOfArm, 'doubtfulExtras'),
     wrong: mean(runsOfArm, 'wrong'),
     unknown: mean(runsOfArm, 'unknown'),
@@ -2121,10 +2166,19 @@ export function judgeAgreement(judgments, second) {
     if (verdicts.get(pair) === entry.verdict) agreed += 1;
     if (verdicts.get(pair) === 'match') matchChecked += 1;
   }
+  const secondRatings = new Map();
+  const secondQualities = new Map();
   for (const entry of second.adjudications ?? []) {
     if (!ratings.has(entry.finding))
       fail(`judgments-second.json answers ${fieldOf(entry.finding)}, which judgments.json does not answer`);
     if (!RATINGS.has(entry.rating)) fail(`judgments-second.json has rating ${fieldOf(entry.rating)}`);
+    const quality = validateAdjudicationQuality(entry, 'judgments-second.json');
+    const seen = secondRatings.has(entry.finding);
+    recordOnce(secondRatings, entry.finding, entry.rating, fieldOf(entry.finding));
+    if (entry.rating === 'valid') {
+      recordOnce(secondQualities, entry.finding, quality, `${fieldOf(entry.finding)} quality`);
+    }
+    if (seen) continue;
     answers += 1;
     if (ratings.get(entry.finding) === entry.rating) agreed += 1;
   }
@@ -2250,6 +2304,20 @@ const RUN_COLUMNS = [
   ['Round verdict', (run) => run.roundVerdict],
   ['Block verdicts', (run) => run.verdicts.map(({ reviewer, verdict }) => `${reviewer}: ${verdict}`).join(', ')],
 ];
+const QUALITY_SUMMARY_COLUMNS = [
+  ['Extra defects mean', (entry) => ratio(entry.validDefects), true],
+  ['Extra plausible mean', (entry) => ratio(entry.validPlausible), true],
+  ['Extra nits mean', (entry) => ratio(entry.validNits), true],
+];
+const QUALITY_RUN_COLUMNS = [
+  ['Extra defects', (run) => run.validDefects, true],
+  ['Extra plausible', (run) => run.validPlausible, true],
+  ['Extra nits', (run) => run.validNits, true],
+];
+function insertAfterColumn(columns, heading, extra) {
+  const index = columns.findIndex(([name]) => name === heading);
+  return [...columns.slice(0, index + 1), ...extra, ...columns.slice(index + 1)];
+}
 function table(columns, entries) {
   return [
     row(columns.map(([heading]) => heading)),
@@ -2305,6 +2373,14 @@ const ANSWER_ROWS = [
   ['Doubtful extras per run', (run) => run.doubtfulExtras],
 ];
 const perRunRow = ([label, value]) => [label, (runs) => ratio(perRun(runs, value))];
+function qualityRows(runs) {
+  if (!runs.some((run) => run.qualityRated > 0)) return [];
+  return [
+    ['Valid extra defects per run', (run) => run.validDefects],
+    ['Valid extra plausible per run', (run) => run.validPlausible],
+    ['Valid extra nits per run', (run) => run.validNits],
+  ].map(perRunRow);
+}
 const median = (runs, field) => summarize(runs.map((run) => run[field])).median;
 const FACT_ROWS = [
   ['Model', (runs) => joinValues(runs.flatMap((run) => run.models))],
@@ -2605,7 +2681,9 @@ function loopTable(runs, columns, columnOf) {
     ['Rounds median', (list) => oneDecimal(rounds(list).median)],
     ['Rounds max', (list) => whole(rounds(list).max)],
     ['Loop seconds median', (list) => oneDecimal(median(list, 'seconds'))],
-    ...[...KNOWN_ROWS, VALID_EXTRAS_ROW, EXTRA_ONLY_ROW, ...ANSWER_ROWS].map(perRunRow),
+    ...[...KNOWN_ROWS, VALID_EXTRAS_ROW].map(perRunRow),
+    ...qualityRows(runs),
+    ...[EXTRA_ONLY_ROW, ...ANSWER_ROWS].map(perRunRow),
     ['Tokens median', (list) => whole(median(list, 'tokens'))],
     ['Side-call tokens median', (list) => whole(median(list, 'sideCallTokens'))],
     ...costTotalRow(runs),
@@ -2626,7 +2704,9 @@ function singleReviewTable(runs, columns, columnOf) {
     ['Seconds median', (list) => oneDecimal(seconds(list).median)],
     ['Seconds min', (list) => oneDecimal(seconds(list).min)],
     ['Seconds max', (list) => oneDecimal(seconds(list).max)],
-    ...[...KNOWN_ROWS, VALID_EXTRAS_ROW, ...ANSWER_ROWS].map(perRunRow),
+    ...[...KNOWN_ROWS, VALID_EXTRAS_ROW].map(perRunRow),
+    ...qualityRows(runs),
+    ...ANSWER_ROWS.map(perRunRow),
     ['Tokens median', (list) => whole(median(list, 'tokens'))],
     ...costTotalRow(runs),
   ];
@@ -3017,23 +3097,24 @@ function controlSection(runs) {
   const shown = runs.filter((run) => run.invalid.length === 0 && run.control);
   if (shown.length === 0) return [];
   const findings = (run) => run.validExtras + run.wrong + run.unknown + run.unjudged;
-  const rows = [
-    ['Runs', (list) => list.length],
-    CASES_ROW,
-    ...[
-      ['Findings per run', findings],
-      ['Wrong per run', (run) => run.wrong],
-      ['Unknown ratings per run', (run) => run.unknown],
-      ['Valid extras per run', (run) => run.validExtras],
-      ['Unjudged per run', (run) => run.unjudged],
-    ].map(perRunRow),
-  ];
   return [
     '## Controls',
     '',
     'A control case is a change that landed without a later revert or defect fix, so it has no known defect. A column holds the valid runs of one arm folder on the control cases of one case group.',
     '',
     ...bySplit(shown).flatMap(([group, groupRuns]) => {
+      const rows = [
+        ['Runs', (list) => list.length],
+        CASES_ROW,
+        ...[
+          ['Findings per run', findings],
+          ['Wrong per run', (run) => run.wrong],
+          ['Unknown ratings per run', (run) => run.unknown],
+          ['Valid extras per run', (run) => run.validExtras],
+        ].map(perRunRow),
+        ...qualityRows(groupRuns),
+        ...[['Unjudged per run', (run) => run.unjudged]].map(perRunRow),
+      ];
       const columns = distinct(groupRuns.map(armColumn));
       return [`### Controls: ${group}`, '', ...measureTable(rows, columns, columnRuns(groupRuns, armColumn)), ''];
     }),
@@ -3136,12 +3217,22 @@ export function renderReport(
           equivalence: 'see sequential looks: equivalence decision',
         }
       : null;
+  const hasQuality = runs.some((run) => run.qualityRated > 0);
+  const summaryColumns = hasQuality
+    ? insertAfterColumn(SUMMARY_COLUMNS, 'Valid extras mean', QUALITY_SUMMARY_COLUMNS)
+    : SUMMARY_COLUMNS;
+  const runColumns = hasQuality ? insertAfterColumn(RUN_COLUMNS, 'Valid extras', QUALITY_RUN_COLUMNS) : RUN_COLUMNS;
   return [
     '# Review benchmark report',
     '',
     'Recall is the number of known defects that at least one reviewer of a run found, divided by the known defects of the case.',
     'Unresolved is the number of known defects that a run did not find, where the judge answered unknown for a pair of the defect with a finding of the run.',
     'Unknown pairs is the number of unknown answers for pairs of a finding of the run and a known defect. Unresolved counts the known defects of those answers that can change recall. Doubtful extras counts the valid extras that have an unknown pair, so they can repeat a known defect.',
+    ...(hasQuality
+      ? [
+          'Valid extra defects, plausible, and nits break down quality-rated valid extras by adjudication quality (defect, plausible, nit); unrated valid extras are omitted from those counts.',
+        ]
+      : []),
     'Diff read is the share of the lines of the own diff of a reviewer (its focus, full, or delta diff) that its read results showed whole; a line of a focus diff also counts when a read of the full diff showed it. The Runs table gives the lowest share of the reviewers of a run. The summary and the decision tables give the mean over the reviewers of their runs. It is an observation: it makes no run invalid.',
     'Seconds is the slowest reviewer of a round, added over the rounds of a run. Tokens is the sum over the reviewers and rounds of a run. A dash means no value.',
     'The Runs table lists every run. The summary, the configuration or arm tables, and the self-review lead leave out invalid runs: runs whose reviewer transcripts show another model, effort, or served tier than their configuration; loops whose fixer transcripts show another model, effort, or served tier than the fixer setting; runs with a configuration whose reviewer or fixer has no transcript facts or no served assistant message, also a loop round of such a run that gave findings to the fixer and has no transcript facts of its fixer (for example a repair with --fixer-patch); loops with a configuration and a fixer but without a fixer setting; runs without a configuration whose transcripts name no omp version (no omp version evidence); and, also without a configuration, runs with a reviewer or a fixer whose transcript shows a revived agent (more than one task in one transcript), runs with a reviewer that read a file outside the inputs of its run, and runs with a round in which a reviewer block holds no review (missing, unreadable, or blocked).',
@@ -3151,11 +3242,11 @@ export function renderReport(
     '',
     '## Summary',
     '',
-    ...table(SUMMARY_COLUMNS, summaries),
+    ...table(summaryColumns, summaries),
     '',
     '## Runs',
     '',
-    ...table(RUN_COLUMNS, runs),
+    ...table(runColumns, runs),
     '',
     ...(invalid.length === 0
       ? []
