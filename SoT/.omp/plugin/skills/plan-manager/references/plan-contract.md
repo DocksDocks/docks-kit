@@ -157,6 +157,12 @@ surface.
 | `release` | Create a release |
 | `deploy` | Deploy a system |
 
+A read-only subagent or model dispatch for local work or verification counts as
+`local` when it reads only the repository or official documentation. Any other
+access by the dispatched agent keeps its specific table token:
+`production_access`, `publish`, `push`, `release`, or `deploy` stays as listed,
+and any other external observation or request uses `probe`.
+
 Every non-local step needs an in-session `ask` immediately before running (a
 yolo run uses the effect table in Yolo runs instead). Persisted Effect records
 intent, not permission. If `ask` is unavailable, block the step, run Work

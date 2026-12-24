@@ -78,9 +78,11 @@ Acceptance checks. The Research and Whole plan checks apply.
 - Each load-bearing claim about the repository matches the repository: symbol
   names, signatures, callers, and the instruction files. (`research_gap`)
 - Each load-bearing claim about a library, tool, runtime, or external API
-  matches current official documentation. Check the semantics too: ordering,
-  defaults, parameter handling, error behavior, and version limits.
-  (`research_gap`)
+  matches official documentation for the version pinned in the repository, such
+  as `package.json`, a toolchain manifest, lockfiles, CI workflows, or plan
+  Research. Fall back to current official documentation only when no version is
+  pinned. Check the semantics too: ordering, defaults, parameter handling,
+  error behavior, and version limits. (`research_gap`)
 - No unchecked assumption carries a step. A step that relies on a fact that
   Research does not establish is a finding. (`research_gap`)
 - Research holds the threat-model line of the plan contract (Record and mode):

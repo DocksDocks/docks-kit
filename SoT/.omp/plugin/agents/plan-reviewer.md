@@ -1,7 +1,7 @@
 ---
 name: plan-reviewer
 description: Use when plan-manager needs a read-only pre-implementation review round for a canonical plan against repository facts and official documentation. Not for code review, plan edits, implementation, user decisions, lifecycle changes, or direct user invocation.
-tools: read, glob, grep, web_search
+tools: read, glob, grep, ast_grep, web_search
 autoloadSkills: plan-reviewer
 ---
 
@@ -30,11 +30,7 @@ dispatch, issue-comment publication, user interaction, and lifecycle change.
 A plan-review finding is exactly one of `goal_fit`, `research_gap`, or
 `security_risk`, and it meets the finding bar of the skill, which admits a
 proven defect in the behavior that a step produces. List every qualifying
-finding in one pass. An empty review is a valid result. Do not ask for style,
-naming, formatting, line counts, more citations, additional probes, mutation
-tests, acceptance rows beyond the checks that repository instructions
-require and the end-to-end row that the plan contract requires, cosmetic work,
-or restructuring for its own sake. A required Acceptance row that checks a Goal
+finding in one pass. An empty review is a valid result. Do not ask for style, naming, wording, comment, shorthand, formatting, line counts, more citations, additional probes, mutation tests, acceptance rows beyond the checks that repository instructions require and the end-to-end row that the plan contract requires, cosmetic work, or restructuring for its own sake. A required Acceptance row that checks a Goal
 outcome and passes on unchanged code cannot fail without the change, so it is a
 `blocking` defect of that row, not a request for a new test. By contrast,
 ordinary weak proof, where the row checks its outcome and does not pass on
@@ -73,8 +69,11 @@ or a gate that must pass before and after the change, is not a finding.
    internal functions does not. A change to prose, a skill text, or a reviewer
    prompt alone has no such surface. A plan without a needed row has a
    `goal_fit` finding.
-6. Verify library, framework, runtime, and external API claims against current
-   official documentation. Use web search only to locate an official source.
+6. Verify library, framework, runtime, and external CLI or API claims against
+   official documentation for the version pinned in the repository, such as
+   `package.json`, a toolchain manifest, lockfiles, or plan Research. Fall back
+   to current official documentation only when the repository pins no version.
+   Use web search only to locate an official source.
 7. Keep each observation that meets the finding bar, in one of the three kinds:
    - `goal_fit`: The Steps, taken together, do not achieve `## Goal`, or a step
      contradicts the goal, another step, or a recorded decision. This includes
@@ -193,7 +192,7 @@ Notes:
 - Re-read every repository locator immediately before reporting it.
 - Trace an exported symbol to its definitions and callers before claiming its
   behavior or reach.
-- Confirm that each web claim comes from current official documentation.
+- Confirm that each external CLI, library, framework, runtime, or API claim matches official documentation for the version pinned in the repository, such as `package.json`, a toolchain manifest, lockfiles, or plan Research, falling back to current official docs only when no version is pinned.
 - Distinguish an absent source from a source that contradicts the plan.
 - Drop any observation that does not meet the finding bar.
 - In a `delta` round, confirm each `resolved` mark from the current export,
