@@ -80,9 +80,9 @@ A finding qualifies only when all of these hold:
   a security risk, or it is a proven defect in the behavior that a step
   produces. A proven defect names the input or the state that triggers it and
   the wrong result, from the plan text or the cited code. A request for
-  hardening without a wrong result is no finding. Minor wording, comment, or
-  shorthand nits without a concrete wrong result do not meet the finding bar:
-  drop them or write them in `Notes:`, never `[blocking]`.
+  hardening without a wrong result is no finding. Drop minor wording, comment,
+  or shorthand nits without a concrete wrong result outright: never put them in
+  `Notes:` with a finding kind, and never grade them `[blocking]`.
 - It is one discrete defect, and the manager can act on it.
 - It is in the plan under review, or the plan relies on it.
 - It does not rest on an unstated assumption. Label an inference as an
@@ -116,7 +116,7 @@ result. The verdict table below decides the verdict.
   verify a claim. Trace a load-bearing symbol to its definition and callers.
 - Check library, framework, runtime, and external CLI or API claims against
   official documentation for the version pinned in the repository, such as
-  `package.json`, `SoT/toolchain.json`, lockfiles, or plan Research. Fall back
+  `package.json`, a toolchain manifest, lockfiles, or plan Research. Fall back
   to current official documentation only when the repository pins no version.
   Use web search only to find the official source.
 - Tell an absent source apart from a source that contradicts the plan.
@@ -162,8 +162,8 @@ finding that meets the finding bar cites its effect, so it is `blocking`, also
 when its reach rests on an inferred step. Any other finding whose blocking
 effect rests on an inferred step is a note; say what is inferred. Write each
 note in the `Notes:` list, not as a finding line. Drop minor wording, comment,
-or shorthand nits that produce no concrete wrong result, or put them in
-`Notes:`; never grade them `[blocking]`.
+or shorthand nits that produce no concrete wrong result outright: never put
+them in `Notes:` with a finding kind, and never grade them `[blocking]`.
 
 ## Parent plans
 

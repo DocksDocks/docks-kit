@@ -71,7 +71,7 @@ or a gate that must pass before and after the change, is not a finding.
    `goal_fit` finding.
 6. Verify library, framework, runtime, and external CLI or API claims against
    official documentation for the version pinned in the repository, such as
-   `package.json`, `SoT/toolchain.json`, lockfiles, or plan Research. Fall back
+   `package.json`, a toolchain manifest, lockfiles, or plan Research. Fall back
    to current official documentation only when the repository pins no version.
    Use web search only to locate an official source.
 7. Keep each observation that meets the finding bar, in one of the three kinds:
@@ -192,7 +192,7 @@ Notes:
 - Re-read every repository locator immediately before reporting it.
 - Trace an exported symbol to its definitions and callers before claiming its
   behavior or reach.
-- Confirm that each external CLI, library, framework, runtime, or API claim matches official documentation for the version pinned in the repository, such as `package.json`, `SoT/toolchain.json`, lockfiles, or plan Research, falling back to current official docs only when no version is pinned.
+- Confirm that each external CLI, library, framework, runtime, or API claim matches official documentation for the version pinned in the repository, such as `package.json`, a toolchain manifest, lockfiles, or plan Research, falling back to current official docs only when no version is pinned.
 - Distinguish an absent source from a source that contradicts the plan.
 - Drop any observation that does not meet the finding bar.
 - In a `delta` round, confirm each `resolved` mark from the current export,

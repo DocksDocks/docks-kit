@@ -157,10 +157,11 @@ surface.
 | `release` | Create a release |
 | `deploy` | Deploy a system |
 
-Read-only subagent or model dispatches performed as part of local work or
-verification count as `local`, not `probe` or a non-local external effect;
-external network or API requests outside read-only model or documentation lookup
-use `probe`.
+A read-only subagent or model dispatch for local work or verification counts as
+`local` when it reads only the repository or official documentation. Any other
+access by the dispatched agent keeps its specific table token:
+`production_access`, `publish`, `push`, `release`, or `deploy` stays as listed,
+and any other external observation or request uses `probe`.
 
 Every non-local step needs an in-session `ask` immediately before running (a
 yolo run uses the effect table in Yolo runs instead). Persisted Effect records
