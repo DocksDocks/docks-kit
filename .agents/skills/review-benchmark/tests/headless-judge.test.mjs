@@ -592,6 +592,10 @@ if (sessionDir) {
 for (const message of stdoutMessages) {
   console.log(JSON.stringify({ type: 'message_end', message }));
 }
+if (mode === 'exit-after-session') {
+  console.error('simulated crash after session write');
+  process.exit(1);
+}
 process.exit(0);
 `;
   fs.writeFileSync(script, code);
@@ -1009,13 +1013,21 @@ test('judge.mjs rejects tool-use preamble followed by empty discarded-turn and r
   const recoveredMeta = await runHeadlessJudge(options, { ompBin: emptyOnceOmp });
   assert.equal(recoveredMeta.retries, 1);
   assert.equal(Number(fs.readFileSync(retryCounter, 'utf8').trim()), 2);
+  assert.equal(recoveredMeta.costUsd, 0.025);
+  assert.equal(recoveredMeta.discardedCostUsd, 0.015);
   assert.equal(
-    recoveredMeta.costUsd,
+    Number((recoveredMeta.costUsd + recoveredMeta.discardedCostUsd).toFixed(6)),
     0.04,
-    'judge-meta costUsd must roll up preamble (0.005) + discarded-turn (0.01) + retry success (0.025)',
+    'judge-meta pass spend must roll up preamble (0.005) + discarded-turn (0.01) + retry success (0.025)',
   );
   const judgeMetaFile = readJson(path.join(ws, 'judge-meta.json'));
-  assert.equal(judgeMetaFile.costUsd, 0.04);
+  assert.equal(judgeMetaFile.costUsd, 0.025);
+  assert.equal(judgeMetaFile.discardedCostUsd, 0.015);
+  assert.equal(judgeMetaFile.passes.length, 2);
+  assert.equal(judgeMetaFile.passes[0].status, 'failed');
+  assert.equal(judgeMetaFile.passes[0].discardedCostUsd, 0.03);
+  assert.equal(judgeMetaFile.passes[1].status, 'complete');
+  assert.equal(judgeMetaFile.cumulativeCostUsd, 0.07);
 });
 
 test('judgeReadScope allows public http(s) URLs and headless grep url-search results while rejecting forbidden URLs, bad schemes, direct cache reads, and symlinks', () => {
@@ -3152,4 +3164,121 @@ test('runHeadlessJudge records adjudication quality in judgments.json and report
   assert.ok(Number(fs.readFileSync(counterFile, 'utf8').trim()) > callsAfterFirst);
   const restored = readJson(stalePath);
   assert.ok(restored.adjudications.every((item) => item.rating !== 'valid' || typeof item.quality === 'string'));
+});
+
+test('runHeadlessJudge records failed-pass discarded costs, appends cumulative passes across reruns, and migrates legacy or corrupt judge-meta.json', async () => {
+  const root = makeTempRoot();
+  const { ws, casesDir } = buildJudgableWorkspace(root);
+  const options = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+  ]);
+
+  const scopeEscapeOmp = writeMockJudgeOmp(root, { mode: 'scope-escape' });
+  await assert.rejects(() => runHeadlessJudge(options, { ompBin: scopeEscapeOmp }), /violated read scope/);
+  assert.equal(fs.existsSync(path.join(ws, 'judgments.json')), false);
+
+  const failedScopeMeta = readJson(path.join(ws, 'judge-meta.json'));
+  assert.equal(failedScopeMeta.status, 'failed');
+  assert.match(failedScopeMeta.error, /violated read scope/);
+  assert.equal(failedScopeMeta.costUsd, 0);
+  assert.equal(failedScopeMeta.tokens, 0);
+  assert.equal(failedScopeMeta.discardedShards, 1);
+  assert.equal(failedScopeMeta.discardedCostUsd, 0.025);
+  assert.equal(failedScopeMeta.discardedTokens, 650);
+  assert.equal(failedScopeMeta.cumulativeCostUsd, 0.025);
+  assert.equal(failedScopeMeta.cumulativeTokens, 650);
+  assert.equal(failedScopeMeta.passes.length, 1);
+  assert.equal(failedScopeMeta.passes[0].status, 'failed');
+  assert.equal(failedScopeMeta.passes[0].completedShards, 0);
+
+  const crashAfterSessionOmp = writeMockJudgeOmp(root, { mode: 'exit-after-session' });
+  await assert.rejects(() => runHeadlessJudge(options, { ompBin: crashAfterSessionOmp }), /exit 1/);
+  assert.equal(fs.existsSync(path.join(ws, 'judgments.json')), false);
+
+  const failedExitMeta = readJson(path.join(ws, 'judge-meta.json'));
+  assert.equal(failedExitMeta.status, 'failed');
+  assert.equal(failedExitMeta.discardedShards, 1);
+  assert.equal(failedExitMeta.discardedCostUsd, 0.025);
+  assert.equal(failedExitMeta.discardedTokens, 650);
+  assert.equal(failedExitMeta.passes.length, 2);
+  assert.equal(failedExitMeta.cumulativeCostUsd, 0.05);
+  assert.equal(failedExitMeta.cumulativeTokens, 1300);
+
+  const validOmp = writeMockJudgeOmp(root, { mode: 'valid' });
+  const resumedMeta = await runHeadlessJudge(options, { ompBin: validOmp });
+  assert.equal(fs.existsSync(path.join(ws, 'judgments.json')), true);
+  assert.equal(resumedMeta.status, 'complete');
+  assert.equal(resumedMeta.costUsd, 0.025);
+  assert.equal(resumedMeta.tokens, 650);
+  assert.equal(resumedMeta.discardedShards, 0);
+  assert.equal(resumedMeta.discardedCostUsd, 0);
+  assert.equal(resumedMeta.discardedTokens, 0);
+  assert.equal(resumedMeta.passes.length, 3);
+  assert.equal(resumedMeta.passes[2].status, 'complete');
+  assert.equal(resumedMeta.passes[2].completedShards, 1);
+  assert.equal(resumedMeta.cumulativeCostUsd, 0.075);
+  assert.equal(resumedMeta.cumulativeTokens, 1950);
+
+  const wsLegacy = path.join(root, 'ws-legacy');
+  const { ws: legacyWs, casesDir: legacyCases } = buildJudgableWorkspace(wsLegacy);
+  put(legacyWs, 'judge-meta.json', {
+    model: 'anthropic/claude-opus-5-6',
+    family: 'claude',
+    effort: 'high',
+    servedModels: ['anthropic/claude-opus-5-6'],
+    reviewerModels: ['openai-codex/gpt-6.3-astra'],
+    shards: 1,
+    totalBundles: 4,
+    cachedBundles: 0,
+    freshBundles: 4,
+    retries: 0,
+    tokens: 500,
+    seconds: 2.5,
+    costUsd: 0.02,
+    completedAt: '2026-12-23T12:00:00.000Z',
+  });
+  const legacyOpts = parseJudgeArgs([
+    '--ws',
+    legacyWs,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    legacyCases,
+  ]);
+  const migratedMeta = await runHeadlessJudge(legacyOpts, { ompBin: validOmp });
+  assert.equal(migratedMeta.passes.length, 2);
+  assert.equal(migratedMeta.passes[0].status, 'complete');
+  assert.equal(migratedMeta.passes[0].costUsd, 0.02);
+  assert.equal(migratedMeta.passes[0].tokens, 500);
+  assert.equal(Object.hasOwn(migratedMeta.passes[0], 'servedModels'), false);
+  assert.equal(migratedMeta.cumulativeCostUsd, 0.045);
+  assert.equal(migratedMeta.cumulativeTokens, 1150);
+
+  put(legacyWs, 'judge-meta.json', '{corrupt-json');
+  const afterCorruptMeta = await runHeadlessJudge(legacyOpts, { ompBin: validOmp });
+  assert.equal(afterCorruptMeta.passes.length, 1);
+  assert.equal(afterCorruptMeta.cumulativeCostUsd, 0);
+  assert.equal(afterCorruptMeta.cumulativeTokens, 0);
+
+  put(legacyWs, 'judge-meta.json', {
+    model: 'anthropic/claude-opus-5-6',
+    family: 'claude',
+    effort: 'high',
+    costUsd: 0.01,
+    tokens: 200,
+    passes: 'not-an-array',
+  });
+  const afterBadPassesMeta = await runHeadlessJudge(legacyOpts, { ompBin: validOmp });
+  assert.equal(afterBadPassesMeta.passes.length, 2);
+  assert.equal(afterBadPassesMeta.cumulativeCostUsd, 0.01);
+  assert.equal(afterBadPassesMeta.cumulativeTokens, 200);
 });

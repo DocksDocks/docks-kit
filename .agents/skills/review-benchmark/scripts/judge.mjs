@@ -1667,6 +1667,75 @@ function isValidCachedAdjudication(item) {
   );
 }
 
+function compactPassRecord(record) {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return null;
+  if (typeof record.costUsd !== 'number' && typeof record.discardedCostUsd !== 'number') return null;
+  const num = (value, fallback = 0) =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+  const int = (value, fallback = 0) =>
+    typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : fallback;
+  const status = record.status === 'failed' ? 'failed' : 'complete';
+  return {
+    status,
+    model: typeof record.model === 'string' ? record.model : null,
+    family: typeof record.family === 'string' ? record.family : null,
+    effort: typeof record.effort === 'string' ? record.effort : null,
+    shards: int(record.shards),
+    completedShards: int(record.completedShards, status === 'complete' ? int(record.shards) : 0),
+    totalBundles: int(record.totalBundles),
+    cachedBundles: int(record.cachedBundles),
+    freshBundles: int(record.freshBundles),
+    retries: int(record.retries),
+    tokens: num(record.tokens),
+    seconds: Number(num(record.seconds).toFixed(1)),
+    costUsd: Number(num(record.costUsd).toFixed(6)),
+    discardedShards: int(record.discardedShards),
+    discardedTokens: num(record.discardedTokens),
+    discardedCostUsd: Number(num(record.discardedCostUsd).toFixed(6)),
+    completedAt: typeof record.completedAt === 'string' ? record.completedAt : null,
+    ...(status === 'failed' && typeof record.error === 'string' && record.error ? { error: record.error } : {}),
+  };
+}
+
+function readPriorJudgePasses(ws) {
+  const metaFile = path.join(ws, 'judge-meta.json');
+  if (!fs.existsSync(metaFile)) return [];
+  let existing;
+  try {
+    existing = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+  } catch {
+    return [];
+  }
+  if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return [];
+  if (Array.isArray(existing.passes)) {
+    return existing.passes.map(compactPassRecord).filter(Boolean);
+  }
+  if (typeof existing.costUsd === 'number' && Number.isFinite(existing.costUsd)) {
+    const legacy = compactPassRecord(existing);
+    return legacy ? [legacy] : [];
+  }
+  return [];
+}
+
+function safeExtractShardUsage({ sessionDir, stdout = '', durationMs = 0, model }) {
+  try {
+    const execution = extractJudgeExecution({ sessionDir, stdout, durationMs, model });
+    return {
+      tokens: typeof execution.tokens === 'number' && Number.isFinite(execution.tokens) ? execution.tokens : 0,
+      seconds: typeof execution.seconds === 'number' && Number.isFinite(execution.seconds) ? execution.seconds : 0,
+      costUsd: typeof execution.costUsd === 'number' && Number.isFinite(execution.costUsd) ? execution.costUsd : 0,
+      hasSession: Boolean(execution.sessionFile),
+    };
+  } catch {
+    return {
+      tokens: 0,
+      seconds: Math.round(durationMs / 100) / 10,
+      costUsd: 0,
+      hasSession: false,
+    };
+  }
+}
+
 export async function runHeadlessJudge(options, deps = {}) {
   const ompBin = resolveOmpBin(deps.ompBin);
   const {
@@ -1685,6 +1754,7 @@ export async function runHeadlessJudge(options, deps = {}) {
     outReport,
   } = options;
   const redactPaths = [keysRaw, keys].filter(Boolean);
+  const priorPasses = readPriorJudgePasses(ws);
 
   const judgeController = new AbortController();
   const onSigint = () => judgeController.abort(new Error('Interrupted by SIGINT'));
@@ -1692,11 +1762,86 @@ export async function runHeadlessJudge(options, deps = {}) {
   process.on('SIGINT', onSigint);
   process.on('SIGTERM', onSigterm);
 
+  let reviewerModels = [];
+  let bundles = [];
+  let uncached = [];
+  let cachedBundles = 0;
+  let shards = [];
+  let completedShards = 0;
+  let totalTokens = 0;
+  let totalSeconds = 0;
+  let totalCostUsd = 0;
+  let discardedShards = 0;
+  let discardedTokens = 0;
+  let discardedCostUsd = 0;
+  let retries = 0;
+  let anyShardAttempted = false;
+  let metaWritten = false;
+  const allServedModels = new Set();
+  const allServedEfforts = new Set();
+
+  const buildJudgeMeta = (status, errorMessage = null) => {
+    const completedAt = new Date().toISOString();
+    const roundedSeconds = Number(totalSeconds.toFixed(1));
+    const roundedCostUsd = Number(totalCostUsd.toFixed(6));
+    const roundedDiscardedCostUsd = Number(discardedCostUsd.toFixed(6));
+    const passRecord = {
+      status,
+      model,
+      family: modelFamily(model),
+      effort,
+      shards: shards.length,
+      completedShards,
+      totalBundles: bundles.length,
+      cachedBundles,
+      freshBundles: uncached.length,
+      retries,
+      tokens: totalTokens,
+      seconds: roundedSeconds,
+      costUsd: roundedCostUsd,
+      discardedShards,
+      discardedTokens,
+      discardedCostUsd: roundedDiscardedCostUsd,
+      completedAt,
+      ...(status === 'failed' && errorMessage ? { error: errorMessage } : {}),
+    };
+    const passes = [...priorPasses, passRecord];
+    const cumulativeCostUsd = Number(
+      passes.reduce((acc, item) => acc + item.costUsd + (item.discardedCostUsd ?? 0), 0).toFixed(6),
+    );
+    const cumulativeTokens = passes.reduce((acc, item) => acc + item.tokens + (item.discardedTokens ?? 0), 0);
+    return {
+      status,
+      model,
+      family: modelFamily(model),
+      effort,
+      servedModels: [...allServedModels].sort((left, right) => left.localeCompare(right)),
+      servedEfforts: [...allServedEfforts].sort((left, right) => left.localeCompare(right)),
+      reviewerModels,
+      shards: shards.length,
+      totalBundles: bundles.length,
+      cachedBundles,
+      freshBundles: uncached.length,
+      retries,
+      tokens: totalTokens,
+      seconds: roundedSeconds,
+      costUsd: roundedCostUsd,
+      discardedShards,
+      discardedTokens,
+      discardedCostUsd: roundedDiscardedCostUsd,
+      cumulativeTokens,
+      cumulativeCostUsd,
+      completedAt,
+      ...(status === 'failed' && errorMessage ? { error: errorMessage } : {}),
+      passes,
+    };
+  };
+
   try {
     findingsCommand(ws);
     const pairsDoc = pairsCommand(ws, casesDir, { keys: keys ?? undefined });
 
-    const reviewerModels = collectReviewerModels(ws);
+    reviewerModels = collectReviewerModels(ws);
     assertCrossFamilyJudge(model, reviewerModels);
 
     const caseIds = pairsDoc.cases.map((entry) => entry.case);
@@ -1704,15 +1849,13 @@ export async function runHeadlessJudge(options, deps = {}) {
 
     const judgeInstructions = fs.readFileSync(JUDGE_INSTRUCTIONS_FILE, 'utf8');
     const instructionsHash = sha256Hex(judgeInstructions);
-    const bundles = buildFindingBundles(pairsDoc, viewDir, { model, effort, instructionsHash });
+    bundles = buildFindingBundles(pairsDoc, viewDir, { model, effort, instructionsHash });
 
     const allMatches = [];
     const allReargued = [];
     const allAdjudications = [];
-    const uncached = [];
-    let cachedBundles = 0;
-    const allServedModels = new Set();
-    const allServedEfforts = new Set();
+    uncached = [];
+    cachedBundles = 0;
 
     for (const bundle of bundles) {
       if (!noCache) {
@@ -1755,11 +1898,7 @@ export async function runHeadlessJudge(options, deps = {}) {
       uncached.push(bundle);
     }
 
-    const shards = packJudgeShards(uncached, MAX_ITEMS_PER_SHARD, MAX_FINDINGS_PER_SHARD);
-    let totalTokens = 0;
-    let totalSeconds = 0;
-    let totalCostUsd = 0;
-    let retries = 0;
+    shards = packJudgeShards(uncached, MAX_ITEMS_PER_SHARD, MAX_FINDINGS_PER_SHARD);
 
     await runPool(
       shards,
@@ -1807,44 +1946,84 @@ export async function runHeadlessJudge(options, deps = {}) {
             prompt,
           ];
 
+          anyShardAttempted = true;
           const proc = await spawnProcessGroup(ompBin, args, {
             cwd: viewDir,
             timeoutMs: Math.round(timeoutSeconds * 1000),
             signal,
           });
           if (proc.aborted && signal.aborted) {
+            const usage = safeExtractShardUsage({
+              sessionDir,
+              stdout: proc.stdout,
+              durationMs: proc.durationMs,
+              model,
+            });
+            if (usage.hasSession || usage.tokens > 0 || usage.costUsd > 0) {
+              discardedShards += 1;
+              discardedTokens += usage.tokens;
+              discardedCostUsd += usage.costUsd;
+              totalSeconds += usage.seconds;
+            }
             throw signal.reason ?? new Error('Aborted');
           }
           if (proc.timedOut || proc.exitCode !== 0) {
+            const usage = safeExtractShardUsage({
+              sessionDir,
+              stdout: proc.stdout,
+              durationMs: proc.durationMs,
+              model,
+            });
+            discardedShards += 1;
+            discardedTokens += usage.tokens;
+            discardedCostUsd += usage.costUsd;
+            totalSeconds += usage.seconds;
             const reason = proc.timedOut ? `timed out after ${timeoutSeconds}s` : `exit ${proc.exitCode}`;
             fail(`judge shard ${shard.index} failed (${reason}): ${(proc.stderr || proc.stdout).trim().slice(0, 400)}`);
           }
 
-          const execution = extractJudgeExecution({
-            sessionDir,
-            stdout: proc.stdout,
-            durationMs: proc.durationMs,
-            model,
-          });
-          totalTokens += execution.tokens;
-          totalSeconds += execution.seconds;
-          totalCostUsd += execution.costUsd;
+          let execution;
+          try {
+            execution = extractJudgeExecution({
+              sessionDir,
+              stdout: proc.stdout,
+              durationMs: proc.durationMs,
+              model,
+            });
+          } catch (error) {
+            const stream = parseJudgeStreamOutput(proc.stdout);
+            discardedShards += 1;
+            discardedTokens += stream.tokens;
+            discardedCostUsd += stream.costUsd;
+            totalSeconds += Math.round(proc.durationMs / 100) / 10;
+            throw error;
+          }
+
+          const recordDiscarded = () => {
+            discardedShards += 1;
+            discardedTokens += execution.tokens;
+            discardedCostUsd += execution.costUsd;
+            totalSeconds += execution.seconds;
+          };
 
           if (!execution.sessionFile || execution.servedModels.length === 0) {
+            recordDiscarded();
             fail(
               `judge shard ${shard.index} produced no session transcript with served model evidence; cannot verify cross-family execution`,
             );
           }
-          for (const servedModel of execution.servedModels) {
-            assertCrossFamilyJudge(servedModel, reviewerModels);
-            allServedModels.add(servedModel);
-          }
-          for (const servedEffort of execution.servedEfforts) {
-            allServedEfforts.add(servedEffort);
+          try {
+            for (const servedModel of execution.servedModels) {
+              assertCrossFamilyJudge(servedModel, reviewerModels);
+            }
+          } catch (error) {
+            recordDiscarded();
+            throw error;
           }
 
           const scope = judgeReadScope(execution.toolCalls, viewDir, { sessionFile: execution.sessionFile });
           if (scope.outside.length > 0) {
+            recordDiscarded();
             fail(`judge shard ${shard.index} violated read scope: ${scope.outside.join('; ')}`);
           }
 
@@ -1880,14 +2059,21 @@ export async function runHeadlessJudge(options, deps = {}) {
                 })),
               });
             }
+            for (const servedModel of execution.servedModels) allServedModels.add(servedModel);
+            for (const servedEffort of execution.servedEfforts) allServedEfforts.add(servedEffort);
             allMatches.push(...validated.matches);
             allReargued.push(...validated.reargued);
             allAdjudications.push(...validated.adjudications);
+            completedShards += 1;
+            totalTokens += execution.tokens;
+            totalSeconds += execution.seconds;
+            totalCostUsd += execution.costUsd;
             logStderr(
               `[judge shard ${shard.index}/${shards.length}] ${shard.bundles.length} findings (${execution.seconds}s, ${execution.tokens} tok, $${execution.costUsd.toFixed(4)})`,
             );
             return;
           } catch (error) {
+            recordDiscarded();
             lastError = error instanceof Error ? error.message : String(error);
             if (attempt === 2) {
               fail(`judge shard ${shard.index} returned invalid JSON after retry: ${lastError}`);
@@ -1920,24 +2106,9 @@ export async function runHeadlessJudge(options, deps = {}) {
 
     fs.writeFileSync(path.join(ws, 'judgments.json'), `${JSON.stringify(mergedJudgments, null, 2)}\n`);
 
-    const judgeMeta = {
-      model,
-      family: modelFamily(model),
-      effort,
-      servedModels: [...allServedModels].sort((left, right) => left.localeCompare(right)),
-      servedEfforts: [...allServedEfforts].sort((left, right) => left.localeCompare(right)),
-      reviewerModels,
-      shards: shards.length,
-      totalBundles: bundles.length,
-      cachedBundles,
-      freshBundles: uncached.length,
-      retries,
-      tokens: totalTokens,
-      seconds: Number(totalSeconds.toFixed(1)),
-      costUsd: Number(totalCostUsd.toFixed(6)),
-      completedAt: new Date().toISOString(),
-    };
+    const judgeMeta = buildJudgeMeta('complete');
     fs.writeFileSync(path.join(ws, 'judge-meta.json'), `${JSON.stringify(judgeMeta, null, 2)}\n`);
+    metaWritten = true;
 
     const manifest = readManifest(ws);
     const reportConfigs =
@@ -1961,6 +2132,12 @@ export async function runHeadlessJudge(options, deps = {}) {
     return judgeMeta;
   } catch (error) {
     const safeMessage = redactSensitiveText(error instanceof Error ? error.message : String(error), redactPaths);
+    if (!metaWritten && (anyShardAttempted || completedShards > 0 || discardedShards > 0)) {
+      try {
+        const failedMeta = buildJudgeMeta('failed', safeMessage);
+        fs.writeFileSync(path.join(ws, 'judge-meta.json'), `${JSON.stringify(failedMeta, null, 2)}\n`);
+      } catch {}
+    }
     if (error instanceof Error && error.message !== safeMessage) {
       fail(safeMessage);
     }

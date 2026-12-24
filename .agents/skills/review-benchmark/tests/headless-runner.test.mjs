@@ -158,6 +158,7 @@ function writeMockOmp(
     preambleThenEmptyFinal = false,
     grepPatterns = null,
     readOutside = null,
+    readOwnDiff = false,
     webSearchUrl = null,
     failAfterCount = null,
     failErrorText = null,
@@ -186,6 +187,7 @@ const emptyReply = ${JSON.stringify(emptyReply)};
 const preambleThenEmptyFinal = ${JSON.stringify(preambleThenEmptyFinal)};
 const grepPatterns = ${JSON.stringify(grepPatterns)};
 const readOutside = ${JSON.stringify(readOutside)};
+const readOwnDiff = ${JSON.stringify(readOwnDiff)};
 const webSearchUrl = ${JSON.stringify(webSearchUrl)};
 const failAfterCount = ${JSON.stringify(failAfterCount)};
 const failErrorText = ${JSON.stringify(failErrorText)};
@@ -342,6 +344,27 @@ if (sleepAndSpawn && !isProbe) {
     const toolResults = [];
     if (!isProbe) {
       toolCalls.push({ type: 'toolCall', id: 'tc1', name: 'read', arguments: { path: path.join(cwd, 'plan.md') } });
+      if (readOwnDiff && !isPlan) {
+        const diffName = prompt.includes('Delta diff:') ? 'delta.diff' : 'full.diff';
+        const diffPath = path.join(cwd, diffName);
+        if (fs.existsSync(diffPath)) {
+          const diffRaw = fs.readFileSync(diffPath, 'utf8');
+          const diffLines = diffRaw === '' ? [] : (diffRaw.endsWith('\\n') ? diffRaw.slice(0, -1) : diffRaw).split('\\n');
+          toolCalls.push({ type: 'toolCall', id: 'tc-diff', name: 'read', arguments: { path: diffPath } });
+          toolResults.push({
+            type: 'message',
+            timestamp: '2026-12-23T12:00:02.500Z',
+            runtime: { version },
+            message: {
+              role: 'toolResult',
+              toolCallId: 'tc-diff',
+              isError: false,
+              details: { totalLines: diffLines.length },
+              content: [{ type: 'text', text: diffRaw }],
+            },
+          });
+        }
+      }
       if (Array.isArray(grepPatterns)) {
         for (const [idx, pattern] of grepPatterns.entries()) {
           toolCalls.push({
@@ -3059,4 +3082,91 @@ test('run.mjs strictly rejects duplicate, invented, out-of-order, hyphenated, an
     assert.equal(manifest.status, 'failed');
     assert.ok(manifest.summary.failedTasks >= 1);
   }
+});
+
+test('run.mjs records diffCoverage on full and delta code runs, preserves it across cache, handles legacy cache without diffCoverage, and omits it on plan runs', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir, base, head } = createSyntheticRepo(root, { includePlanCase: true, includePlugin: true });
+
+  put(repo, 'src/app.mjs', 'export const value = 3;\n');
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'delta-head');
+  const deltaHead = gitIn(repo, 'rev-parse', 'HEAD').trim();
+
+  put(casesDir, 'dev/code-delta-1-plan.md', '# Plan 103\n\n## Goal\nReturn 3.\n');
+  put(casesDir, 'dev/code-delta-1-prev.md', '### Code review round 1\n\nCode-review: fixes-required\n');
+  put(casesDir, 'dev/code-delta-1.json', {
+    id: 'code-delta-1',
+    kind: 'code-delta',
+    split: 'dev',
+    issue: 103,
+    round: 2,
+    base,
+    head: deltaHead,
+    delta_base: head,
+    plan: 'code-delta-1-plan.md',
+    previous_review: 'code-delta-1-prev.md',
+    known: [{ id: 'D103', locator: 'src/app.mjs:1', severity: 'HIGH', title: 'wrong constant' }],
+  });
+
+  const ws = path.join(root, 'ws-diff-cov');
+  const readDiffOmp = writeMockOmp(root, { readOwnDiff: true });
+  const options = parseRunArgs([
+    '--out',
+    ws,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium',
+    '--cases',
+    'code-1,code-delta-1,plan-1',
+    '--cases-dir',
+    casesDir,
+    '--skip-probe',
+  ]);
+
+  const firstManifest = await runHeadlessBenchmark(options, { repoRoot: repo, ompBin: readDiffOmp });
+  assert.equal(firstManifest.status, 'completed');
+
+  const fullMeta = readJson(path.join(ws, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1', 'meta.json'));
+  assert.equal(fullMeta.reviewers.full.diffCoverage, 1);
+
+  const deltaMeta = readJson(path.join(ws, 'code-delta-1', 'Cd-gpt-6.3-astra-medium', 'run-1', 'meta.json'));
+  assert.equal(deltaMeta.reviewers.delta.diffCoverage, 1);
+
+  const planMeta = readJson(path.join(ws, 'plan-1', 'P1-gpt-6.3-astra-medium', 'run-1', 'meta.json'));
+  assert.equal(Object.hasOwn(planMeta.reviewers.plan, 'diffCoverage'), false);
+
+  const cachedManifest = await runHeadlessBenchmark(options, { repoRoot: repo, ompBin: readDiffOmp });
+  assert.equal(cachedManifest.summary.cachedTasks, 3);
+  assert.equal(
+    readJson(path.join(ws, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1', 'meta.json')).reviewers.full.diffCoverage,
+    1,
+  );
+  assert.equal(
+    readJson(path.join(ws, 'code-delta-1', 'Cd-gpt-6.3-astra-medium', 'run-1', 'meta.json')).reviewers.delta
+      .diffCoverage,
+    1,
+  );
+  assert.equal(
+    Object.hasOwn(
+      readJson(path.join(ws, 'plan-1', 'P1-gpt-6.3-astra-medium', 'run-1', 'meta.json')).reviewers.plan,
+      'diffCoverage',
+    ),
+    false,
+  );
+
+  const runsCacheDir = path.join(ws, '.cache', 'runs');
+  const fullCacheFile = fs
+    .readdirSync(runsCacheDir)
+    .map((name) => path.join(runsCacheDir, name))
+    .find((file) => readJson(file).caseId === 'code-1');
+  assert.ok(fullCacheFile);
+  const legacyCached = readJson(fullCacheFile);
+  delete legacyCached.diffCoverage;
+  delete legacyCached.entry.diffCoverage;
+  fs.writeFileSync(fullCacheFile, `${JSON.stringify(legacyCached, null, 2)}\n`);
+
+  const legacyManifest = await runHeadlessBenchmark(options, { repoRoot: repo, ompBin: readDiffOmp });
+  assert.equal(legacyManifest.summary.cachedTasks, 3);
+  const restoredLegacyMeta = readJson(path.join(ws, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1', 'meta.json'));
+  assert.equal(Object.hasOwn(restoredLegacyMeta.reviewers.full, 'diffCoverage'), false);
 });
