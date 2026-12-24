@@ -5778,7 +5778,7 @@ function requireCurrentKeys(pairsDoc, keys) {
 
 // A verdict line: `<finding id>: <verdict> - <evidence>`, with optional list marker and matched backticks.
 export const MANAGER_VERDICT =
-  /^\s*(?:[-*+]\s+)?(?:`([^\s`:]+#\d+)`|([^\s`:]+#\d+))\s*:\s*(?:`(reproduced|rejected|keep|downgrade|reject)`|(reproduced|rejected|keep|downgrade|reject))(?=\s|$|[.,:;!?)])/i;
+  /^\s*(?:[-*+]\s+)?(?:`([^\s`:]+#\d+)`|([^\s`:]+#\d+))\s*:\s*(?:`(reproduced|rejected|keep|downgrade|reject)`|(reproduced|rejected|keep|downgrade|reject))(?=\s|$|[.,:;!?)](?:\s|$))/i;
 
 // The verdicts of a verdict file: each finding id mapped to its lowercase verdict; a later line wins.
 export function managerVerdicts(text) {

@@ -1740,6 +1740,7 @@ function writeMockVerifierOmp(
     verifierMode = 'keep',
     verifierReply = null,
     verifierExitCode = 0,
+    verifierCorruptSession = false,
     codeBlock = CODE_BLOCK,
     verifierReadOutside = null,
     logFile = null,
@@ -1756,6 +1757,7 @@ const version = ${JSON.stringify(VERIFIED_OMP)};
 const verifierMode = ${JSON.stringify(verifierMode)};
 const verifierReply = ${JSON.stringify(verifierReply)};
 const verifierExitCode = ${JSON.stringify(verifierExitCode)};
+const verifierCorruptSession = ${JSON.stringify(verifierCorruptSession)};
 const codeBlock = ${JSON.stringify(codeBlock)};
 const verifierReadOutside = ${JSON.stringify(verifierReadOutside)};
 const logFile = ${JSON.stringify(logFile)};
@@ -1842,7 +1844,7 @@ if (isProbe) {
   if (verifierReply !== null) {
     replyText = verifierReply.replace(/\\$(\\d+)/g, (_match, num) => findingIds[Number(num) - 1] ?? '');
   } else if (verifierMode === 'missing') {
-    replyText = '### Review verification\\n\\nNo verdicts emitted.';
+    replyText = '### Review verification';
   } else if (verifierMode === 'keep') {
     replyText = [
       '### Review verification',
@@ -1909,7 +1911,11 @@ const entries = [
 ];
 if (sessionDir) {
   fs.mkdirSync(sessionDir, { recursive: true });
-  fs.writeFileSync(path.join(sessionDir, 'run.jsonl'), entries.map((e) => JSON.stringify(e)).join('\\n') + '\\n');
+  const content =
+    isVerifier && verifierCorruptSession
+      ? '{not valid json\\n'
+      : entries.map((e) => JSON.stringify(e)).join('\\n') + '\\n';
+  fs.writeFileSync(path.join(sessionDir, 'run.jsonl'), content);
 }
 for (const message of stdoutMessages) {
   console.log(JSON.stringify({ type: 'message_end', message }));
@@ -2494,6 +2500,18 @@ test('run.mjs refuses to cache invalid served verifier tier and ignores invalid 
     (entry) => {
       entry.revived = true;
     },
+    (entry) => {
+      delete entry.readScope;
+    },
+    (entry) => {
+      entry.readScope = {};
+    },
+    (entry) => {
+      entry.readScope = { outside: 'nope' };
+    },
+    (entry) => {
+      entry.messages = [null];
+    },
   ]) {
     const poisoned = structuredClone(original);
     mutate(poisoned.entry);
@@ -2504,7 +2522,8 @@ test('run.mjs refuses to cache invalid served verifier tier and ignores invalid 
       .split('\n')
       .map((line) => JSON.parse(line))
       .filter((entry) => entry.role === 'verifier').length;
-    await runHeadlessBenchmark(validOpts, { repoRoot: repo, ompBin: validOmp });
+    const manifest = await runHeadlessBenchmark(validOpts, { repoRoot: repo, ompBin: validOmp });
+    assert.equal(manifest.status, 'completed');
     const afterCount = fs
       .readFileSync(logFile, 'utf8')
       .trim()
@@ -2513,6 +2532,143 @@ test('run.mjs refuses to cache invalid served verifier tier and ignores invalid 
       .filter((entry) => entry.role === 'verifier').length;
     assert.equal(afterCount, beforeCount + 1);
   }
+
+  const failingVerifierOmp = writeMockVerifierOmp(root, { verifierExitCode: 1, servedTier: 'default' });
+  const poisonedNoScope = structuredClone(original);
+  delete poisonedNoScope.entry.readScope;
+  fs.writeFileSync(cacheFile, `${JSON.stringify(poisonedNoScope, null, 2)}\n`);
+  await assert.rejects(
+    () => runHeadlessBenchmark(validOpts, { repoRoot: repo, ompBin: failingVerifierOmp }),
+    /headless verifier failed/,
+  );
+  const runDir = path.join(wsTampered, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1');
+  assert.equal(fs.existsSync(path.join(runDir, 'manager', 'verdicts.md')), false);
+  const findingsDoc = score.findingsCommand(wsTampered);
+  const pairsDoc = score.pairsCommand(wsTampered, casesDir);
+  const scored = score.scoreRuns({
+    findings: findingsDoc,
+    pairs: pairsDoc,
+    judgments: {
+      matches: [{ finding: findingsDoc.findings[0].blind, known: 'D101', verdict: 'match', reason: 'matched' }],
+      adjudications: [],
+    },
+    metas: { 'code-1/C1-gpt-6.3-astra-medium/run-1': readJson(path.join(runDir, 'meta.json')) },
+  });
+  assert.notEqual(scored.runs[0].manager.status, 'complete');
+});
+
+test('run.mjs records failed manifest on truncated meta.json before rerun and rolls back verifier artifacts on malformed JSONL or cache-write failure', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root, { includePlugin: true });
+  const goodOmp = writeMockVerifierOmp(root, { servedTier: 'default' });
+
+  const wsTruncated = path.join(root, 'ws-truncated-meta');
+  const truncatedOpts = parseRunArgs([
+    '--out',
+    wsTruncated,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium@default',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+    '--skip-probe',
+  ]);
+  const truncatedRunDir = path.join(wsTruncated, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1');
+  put(truncatedRunDir, 'manager/verdicts.md', 'stale\n');
+  put(truncatedRunDir, 'meta.json', '{"config": ');
+  await assert.rejects(() => runHeadlessBenchmark(truncatedOpts, { repoRoot: repo, ompBin: goodOmp }));
+  const truncatedManifest = readJson(path.join(wsTruncated, 'manifest.json'));
+  assert.equal(truncatedManifest.status, 'failed');
+  assert.equal(fs.existsSync(path.join(truncatedRunDir, 'manager')), false);
+
+  const wsCorruptJsonl = path.join(root, 'ws-corrupt-verifier-jsonl');
+  const corruptOmp = writeMockVerifierOmp(root, { verifierCorruptSession: true, servedTier: 'default' });
+  const corruptOpts = parseRunArgs([
+    '--out',
+    wsCorruptJsonl,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium@default',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+    '--verifier',
+    'openai-codex/gpt-6.3-astra:medium@default',
+    '--skip-probe',
+  ]);
+  await assert.rejects(() => runHeadlessBenchmark(corruptOpts, { repoRoot: repo, ompBin: corruptOmp }));
+  const corruptRunDir = path.join(wsCorruptJsonl, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1');
+  const corruptManifest = readJson(path.join(wsCorruptJsonl, 'manifest.json'));
+  assert.equal(corruptManifest.status, 'failed');
+  assert.equal(corruptManifest.summary.failedTasks, 1);
+  assert.equal(fs.existsSync(path.join(corruptRunDir, 'manager', 'verdicts.md')), false);
+  const corruptMeta = readJson(path.join(corruptRunDir, 'meta.json'));
+  assert.equal(corruptMeta.manager, undefined);
+  assert.equal(corruptMeta.managerConfig, undefined);
+  const corruptFindings = score.findingsCommand(wsCorruptJsonl);
+  const corruptPairs = score.pairsCommand(wsCorruptJsonl, casesDir);
+  const corruptScored = score.scoreRuns({
+    findings: corruptFindings,
+    pairs: corruptPairs,
+    judgments: {
+      matches: [{ finding: corruptFindings.findings[0].blind, known: 'D101', verdict: 'match', reason: 'matched' }],
+      adjudications: [],
+    },
+    metas: { 'code-1/C1-gpt-6.3-astra-medium/run-1': corruptMeta },
+  });
+  assert.notEqual(corruptScored.runs[0].manager.status, 'complete');
+
+  const wsCacheFail = path.join(root, 'ws-verifier-cache-write-fail');
+  const cacheFailOpts = parseRunArgs([
+    '--out',
+    wsCacheFail,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium@default',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+    '--verifier',
+    'openai-codex/gpt-6.3-astra:medium@default',
+    '--skip-probe',
+  ]);
+  const realWriteFileSync = fs.writeFileSync.bind(fs);
+  const verifierCachePrefix = `${path.join(wsCacheFail, '.cache', 'verifier')}${path.sep}`;
+  const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+    if (String(file).startsWith(verifierCachePrefix)) {
+      throw new Error('ENOSPC: injected verifier cache write failure');
+    }
+    return realWriteFileSync(file, data, options);
+  });
+  try {
+    await assert.rejects(
+      () => runHeadlessBenchmark(cacheFailOpts, { repoRoot: repo, ompBin: goodOmp }),
+      /injected verifier cache write failure/,
+    );
+  } finally {
+    writeSpy.mockRestore();
+  }
+  const cacheFailRunDir = path.join(wsCacheFail, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1');
+  const cacheFailManifest = readJson(path.join(wsCacheFail, 'manifest.json'));
+  assert.equal(cacheFailManifest.status, 'failed');
+  assert.equal(cacheFailManifest.summary.failedTasks, 1);
+  assert.equal(fs.existsSync(path.join(cacheFailRunDir, 'manager', 'verdicts.md')), false);
+  const cacheFailMeta = readJson(path.join(cacheFailRunDir, 'meta.json'));
+  assert.equal(cacheFailMeta.manager, undefined);
+  assert.equal(cacheFailMeta.managerConfig, undefined);
+  const cacheFailFindings = score.findingsCommand(wsCacheFail);
+  const cacheFailPairs = score.pairsCommand(wsCacheFail, casesDir);
+  const cacheFailScored = score.scoreRuns({
+    findings: cacheFailFindings,
+    pairs: cacheFailPairs,
+    judgments: {
+      matches: [{ finding: cacheFailFindings.findings[0].blind, known: 'D101', verdict: 'match', reason: 'matched' }],
+      adjudications: [],
+    },
+    metas: { 'code-1/C1-gpt-6.3-astra-medium/run-1': cacheFailMeta },
+  });
+  assert.notEqual(cacheFailScored.runs[0].manager.status, 'complete');
 });
 
 test('run.mjs strictly rejects duplicate, invented, out-of-order, hyphenated, and mismatched-backtick verifier outputs', async () => {
@@ -2521,11 +2677,22 @@ test('run.mjs strictly rejects duplicate, invented, out-of-order, hyphenated, an
   const id3 = 'code-1/C1-gpt-6.3-astra-medium/run-1/full#3';
 
   const ok = parseStrictVerifierVerdicts(
-    [`### Review verification`, `- \`${id1}\`: keep - confirmed.`, `- \`${id2}\`: \`reject\` - false positive.`].join('\n'),
+    [
+      '### Review verification',
+      `- \`${id1}\`: keep - confirmed; relates to \`${id2}\` at src/app.mjs:1.`,
+      `- \`${id2}\`: \`reject\` - duplicate of \`${id1}\`.`,
+    ].join('\n'),
     [id1, id2],
   );
   assert.equal(ok.valid, true);
   assert.deepEqual(ok.verdicts, { [id1]: 'keep', [id2]: 'reject' });
+
+  const okNoHeading = parseStrictVerifierVerdicts(
+    [`- \`${id1}\`: keep. confirmed.`, `- \`${id2}\`: downgrade - nit referencing \`${id1}\`.`].join('\n'),
+    [id1, id2],
+  );
+  assert.equal(okNoHeading.valid, true);
+  assert.deepEqual(okNoHeading.verdicts, { [id1]: 'keep', [id2]: 'downgrade' });
 
   const invalidCases = [
     ['conflicting duplicate', `- \`${id1}\`: keep - a\n- \`${id1}\`: reject - b\n- \`${id2}\`: keep - c`],
@@ -2533,10 +2700,21 @@ test('run.mjs strictly rejects duplicate, invented, out-of-order, hyphenated, an
     ['invented id', `- \`${id1}\`: keep - a\n- \`${id2}\`: keep - b\n- \`${id3}\`: keep - c`],
     ['out of order', `- \`${id2}\`: keep - b\n- \`${id1}\`: keep - a`],
     ['keep-alive', `- \`${id1}\`: keep-alive - a\n- \`${id2}\`: keep - b`],
+    ['keep.alive', `- \`${id1}\`: keep.alive - a\n- \`${id2}\`: keep - b`],
     ['mismatched opening backtick on id', `- \`${id1}: keep - a\n- \`${id2}\`: keep - b`],
     ['mismatched closing backtick on id', `- ${id1}\`: keep - a\n- \`${id2}\`: keep - b`],
     ['mismatched opening backtick on verdict', `- \`${id1}\`: \`keep - a\n- \`${id2}\`: keep - b`],
     ['mismatched closing backtick on verdict', `- \`${id1}\`: keep\` - a\n- \`${id2}\`: keep - b`],
+    ['bogus id line', `- \`bogus\`: reject - evidence\n- \`${id1}\`: keep - a\n- \`${id2}\`: keep - b`],
+    ['bold id line', `- **${id1}**: reject - z\n- \`${id2}\`: keep - b`],
+    ['blockquote line', `> \`${id1}\`: reject - z\n- \`${id2}\`: keep - b`],
+    ['double backticks line', `- \`\`${id1}\`\`: reject\n- \`${id2}\`: keep - b`],
+    ['numbered list line', `3. \`${id1}\`: keep - z\n- \`${id2}\`: keep - b`],
+    ['missing colon line', `- \`${id1}\` keep - z\n- \`${id2}\`: keep - b`],
+    ['empty evidence plain', `- \`${id1}\`: keep\n- \`${id2}\`: keep - b`],
+    ['empty evidence dash', `- \`${id1}\`: keep -\n- \`${id2}\`: keep - b`],
+    ['duplicate heading', `### Review verification\n### Review verification\n- \`${id1}\`: keep - a\n- \`${id2}\`: keep - b`],
+    ['trailing prose', `### Review verification\n- \`${id1}\`: keep - a\n- \`${id2}\`: keep - b\nSummary complete.`],
   ];
   for (const [label, reply] of invalidCases) {
     const parsed = parseStrictVerifierVerdicts(reply, [id1, id2]);

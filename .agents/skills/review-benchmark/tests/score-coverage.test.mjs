@@ -745,7 +745,7 @@ test('managerStage rejects out-of-scope verifier reads and stageTable adds quali
   assert.deepEqual(escaped.manager.reasons, ['manager-1: read outside its inputs: /etc/passwd']);
 });
 
-test('MANAGER_VERDICT rejects hyphen suffixes and mismatched backticks while accepting clean separators', () => {
+test('MANAGER_VERDICT rejects hyphen or dot suffixes and mismatched backticks while accepting clean separators', () => {
   const id = (n) => `code-7/C1-low/run-1/full#${n}`;
   const text = [
     `- \`${id(1)}\`: \`keep\` - confirmed.`,
@@ -759,6 +759,9 @@ test('MANAGER_VERDICT rejects hyphen suffixes and mismatched backticks while acc
     `- ${id(9)}\`: keep - mismatched closing id backtick.`,
     `- ${id(10)}: \`keep - mismatched opening verdict backtick.`,
     `- ${id(11)}: keep\` - mismatched closing verdict backtick.`,
+    `- \`${id(12)}\`: keep.`,
+    `- \`${id(13)}\`: keep. evidence`,
+    `- \`${id(14)}\`: keep.alive - should not match.`,
   ].join('\n');
   assert.deepEqual(score.managerVerdicts(text), {
     [id(1)]: 'keep',
@@ -766,6 +769,8 @@ test('MANAGER_VERDICT rejects hyphen suffixes and mismatched backticks while acc
     [id(3)]: 'reject',
     [id(4)]: 'reproduced',
     [id(5)]: 'rejected',
+    [id(12)]: 'keep',
+    [id(13)]: 'keep',
   });
 });
 
