@@ -1,6 +1,6 @@
 # docks-kit
 
-docks-kit packages a tested setup for the Oh My Pi (`omp`) coding agent. It ships engineering and workflow skills, read-only `code-reviewer` and `plan-reviewer` task agents, a GitHub-issue plan-to-merge workflow, inter-session `talk`, workspace hygiene tools, and a CLI that syncs one config across Linux, macOS, and Windows. If you already maintain your own omp settings, you can install just the `docks-kit-omp` plugin instead.
+docks-kit packages a tested setup for the Oh My Pi (`omp`) coding agent. It ships engineering and workflow skills, read-only `code-reviewer`, `plan-reviewer`, and `review-verifier` task agents, a GitHub-issue plan-to-merge workflow, inter-session `talk`, workspace hygiene tools, and a CLI that syncs one config across Linux, macOS, and Windows. If you already maintain your own omp settings, you can install just the `docks-kit-omp` plugin instead.
 
 The kit aims at fewer tokens with no loss of correctness.
 
@@ -55,7 +55,7 @@ Both commands matter. `docks-kit-omp` runs inside omp, and its plan, scratch, an
 
 Do not run `docks-kit sync` on this route. Sync deploys the kit's omp config files into `~/.omp/agent/` and links the local plugin copy in place of the npm package.
 
-Without the kit config, `code-reviewer` and `plan-reviewer` run on your default task model. To assign them separate models, add `modelRoles` and `task.agentModelOverrides` entries to `~/.omp/agent/config.yml`. Run `docks-kit docs install` for the exact YAML snippet.
+Without the kit config, `code-reviewer`, `plan-reviewer`, and `review-verifier` run on your default task model. To assign them separate models, add `modelRoles` and `task.agentModelOverrides` entries to `~/.omp/agent/config.yml`. Run `docks-kit docs install` for the exact YAML snippet.
 
 To update a plugin-only setup, run:
 
@@ -74,7 +74,7 @@ Sync writes the `docks-kit-omp` plugin to `~/.docks-kit/omp-plugin` and links it
   - Design and refactoring: `refactor`, `solid`, `code-clarity`, `type-safety-discipline`, `code-guardrails`, `lint-no-suppressions`, `effect-ts`, `zoom-out`.
   - UI: `accessibility`, `design-tokenization`, `react-component-patterns`, `make-interfaces-feel-better`.
   - Repo setup and operations: `setup`, `agent-first-setup`, `context-tree`, `write-skill`, `skill-maintenance`, `workspace-hygiene`, `talk`, `report-skill-issue`, `self-improvement`.
-- **Review agents.** Read-only `code-reviewer` and `plan-reviewer` task agents for diff reviews and plan checks.
+- **Review agents.** Read-only `code-reviewer`, `plan-reviewer`, and `review-verifier` task agents for diff reviews, plan checks, and second-pass finding verification.
 - **Extensions.**
   - `context-tree-nudge` names the nested `AGENTS.md` node governing each edited file.
   - `hygiene` gives agents cleanup tools, tracks scratch paths created during a session, and runs background sweeps at most once every 12 hours.
