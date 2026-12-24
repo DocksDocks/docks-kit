@@ -16,9 +16,10 @@
   shell commands and `eval` code before execution instead of relying on coarse `bash.patterns` globs or large
   streaming regexes. Routine feature-branch pushes, local Docker and Podman cleanup, single-file `rm -f /tmp/...`,
   valid `<data>/agent-worktrees/<repo>/<name>` worktrees, `gh run/cache delete`, and non-production remote targets
-  run without false blocks. Destructive local git commands such as `git reset --hard` and `git clean` unlock for one
-  retry after an approved `ask`, while catastrophic filesystem, git, container, and remote production operations stay
-  blocked (#745).
+  run without false blocks. Destructive local git commands (such as `git reset --hard` and `git clean`) and
+  destructive remote production operations (remote Docker/Podman, production database and Kubernetes operations,
+  `ssh`, and `rsync --delete`) use the `ask` tier and unlock in the main session for one retry after an approved
+  `ask`, while catastrophic filesystem, git, and container operations stay unconditionally hard-blocked (#745).
 - `docks-kit sync` now retires the eight previously shipped false-positive `bash.patterns` deny globs
   (`rm *-*[fF]* /*` and `*git push *$*`/`` *git push *`* ``) via `OMP_RETIRED_BASH_PATTERNS` while keeping all
   user-authored rules intact (#745).
@@ -26,8 +27,9 @@
   from 115,533 to 18,239 bytes) and omit `worktree-location.md`, which `hygiene.ts` enforces directly (#745).
 - `SoT/.omp/AGENTS.md` drops the `ask` requirement for feature-branch pushes and draft pull requests in the current
   repository and narrows migration asks to destructive migrations on shared or production databases, while
-  `contract-landing.md` moves a dirty checkout into a separate clean worktree without asking and allows
-  `docker compose down --volumes` for stacks and volumes the plan created (#745).
+  `contract-landing.md` leaves ambient work untouched and works in a separate clean worktree when the checkout is
+  dirty (after the hook check passes) without asking, and allows `docker compose down --volumes` for stacks and
+  volumes the plan created (#745).
 - The omp floor and verified pin move from 19.8.9 to 19.8.14. `docks-kit toolchain check` now reports an omp 19.8.9
   install as `below-floor`. To upgrade, run `omp update`, or use the manager that owns the install (#743, #754).
 - `code-reviewer` gains the `ast_grep` and `web_search` read-only tools, and `plan-reviewer` gains `ast_grep` (it
