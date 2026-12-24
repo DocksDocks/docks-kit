@@ -5331,11 +5331,10 @@ function diffCoverage(tools, file, cwd, probe) {
 //   is no reviewer skill, for example an always-apply skill such as `unslop` (see skillReadAllowed);
 // - an `artifact://` or `local://` URI (the spilled output of the reviewer, see omp.mjs SPILL_SCHEMES);
 // - an http or https URL that cannot show the benchmark repository (see webPageAllowed);
-// - a result file of a grep whose targets are all allowed web URLs (see allowedGrepPages), in `urlCache` beside the
-//   transcript (urlSearchCache or headlessUrlCacheForSession), matching `grepPageNames` or any base36 stem in an
-//   isolated headless session (see cachedWebPage). This rule runs before every rule above: any other read in that
-//   folder (such as `read` or a local-path grep) is outside even under an allowed input, and so is a cache file inside
-//   the live benchmark folder.
+// - a `url-search/` grep result in `urlCache` beside the transcript (see cachedWebPage): any base36 stem in an isolated
+//   headless session when the call has at least one allowed web URL and no refused targets or globs, or a
+//   `grepPageNames` match in non-isolated sessions where all targets must be allowed web URLs. This rule runs before
+//   every rule above: any other read in that folder, or a cache file inside the live benchmark folder, is outside.
 // Every target inside the live benchmark folder, also through a symbolic link (see insideBenchmark), and every
 // `skill://` URI of the benchmark skill itself is outside, whatever rule above would allow it: the folder holds the
 // answer keys (see BENCHMARK_DIRS and BENCHMARK_SKILL). The rules above read the path as the reviewer wrote it; a
@@ -5404,6 +5403,7 @@ export function readScope(
     bundled = false,
     urlCache = null,
     walkBudget = MAX_WALK_ENTRIES,
+    refusedCallIndices = null,
   },
 ) {
   const rules = scopeRules(path.resolve(runDir), round, {
@@ -5421,15 +5421,16 @@ export function readScope(
   const outside = new Set();
   const missing = new Set();
   const queries = new Set();
-  for (const {
-    name,
-    path: value,
-    query,
-    resultUrls: cited = [],
-    resultFiles: shown = [],
-    unread = [],
-    error = false,
-  } of toolCalls) {
+  for (let callIndex = 0; callIndex < toolCalls.length; callIndex += 1) {
+    const {
+      name,
+      path: value,
+      query,
+      resultUrls: cited = [],
+      resultFiles: shown = [],
+      unread = [],
+      error = false,
+    } = toolCalls[callIndex];
     if (name === WEB_SEARCH_TOOL) {
       if (typeof query === 'string') {
         queries.add(query);
@@ -5449,20 +5450,26 @@ export function readScope(
     // before the rules above: a transcript folder can lie under an allowed folder, such as `snapshot/`. The cache names
     // of the call are computed once, at its first result file in the cache.
     const inCache = (item) => urlCache !== null && inUrlCache(item, cwd, urlCache);
-    let pageNames;
-    const cachedPage = (file) => {
-      if (name !== GREP_TOOL || insideBenchmark(file)) return false;
-      if (urlCache.isolatedSession === true) {
-        if (pageNames === undefined) pageNames = allowedGrepPages(targets);
-        return pageNames !== null && cachedWebPage(file, null, urlCache);
+    const isolatedUrlCache = urlCache?.isolatedSession === true;
+    let callRefused = isolatedUrlCache && refusedCallIndices?.has(callIndex) === true;
+    if (!isolatedUrlCache) {
+      let pageNames;
+      const cachedPage = (file) => {
+        if (name !== GREP_TOOL || insideBenchmark(file)) return false;
+        if (pageNames === undefined) pageNames = grepPageNames(targets);
+        return pageNames !== null && cachedWebPage(file, pageNames, urlCache);
+      };
+      for (const file of shown) {
+        if (!(inCache(file) ? cachedPage(file) : targetAllowed(file, cwd, rules))) outside.add(`${name} result: ${file}`);
       }
-      if (pageNames === undefined) pageNames = grepPageNames(targets);
-      return pageNames !== null && cachedWebPage(file, pageNames, urlCache);
-    };
-    for (const file of shown) {
-      if (!(inCache(file) ? cachedPage(file) : targetAllowed(file, cwd, rules))) outside.add(`${name} result: ${file}`);
-    }
-    if (!targets.length) {
+      if (!targets.length) {
+        if (SEARCH_TOOLS.has(name)) outside.add(`${name} without a path`);
+        continue;
+      }
+    } else if (!targets.length) {
+      for (const file of shown) {
+        if (!(inCache(file) ? false : targetAllowed(file, cwd, rules))) outside.add(`${name} result: ${file}`);
+      }
       if (SEARCH_TOOLS.has(name)) outside.add(`${name} without a path`);
       continue;
     }
@@ -5470,11 +5477,16 @@ export function readScope(
     // `missing`. Else each refused path that can exist goes to `outside`, a member of a group by its own path, and the
     // group label goes to neither list. A successful call gives its target, a group by its label, to `outside`. The
     // missing targets of this call are kept apart until its alternatives pass ends, so that pass clears only them.
+    const callOutside = [];
+    const addOutside = (item) => {
+      if (isolatedUrlCache) callOutside.push(item);
+      else outside.add(item);
+    };
     const callMissing = new Set();
     const refuse = (target, refused) => {
-      if (!error) outside.add(target);
+      if (!error) addOutside(target);
       else if (refused.every((part) => pathMissing(part, cwd, probe))) callMissing.add(target);
-      else for (const part of refused) if (!pathMissing(part, cwd, probe)) outside.add(part);
+      else for (const part of refused) if (!pathMissing(part, cwd, probe)) addOutside(part);
     };
     const searches = SEARCH_TOOLS.has(name);
     const verdicts = new Map();
@@ -5499,12 +5511,18 @@ export function readScope(
         for (const part of parts) alternatives.push([part, false, target]);
         const opened = distinct(parts.map((part) => ompTargetPath(part, name, probe)));
         const refused = opened.filter((part) => !check(part));
-        if (refused.length) refuse(target, refused);
+        if (refused.length) {
+          callRefused = true;
+          refuse(target, refused);
+        }
         continue;
       }
       const read = ompTargetPath(target, name, probe);
       alternatives.push([target, false, read]);
-      if (!check(read)) refuse(read, [read]);
+      if (!check(read)) {
+        callRefused = true;
+        refuse(read, [read]);
+      }
     }
     // Every other path that the call can name and that exists now must be allowed too, so the scope does not depend on
     // which of them omp opened (see pathInterpretations), and so must each existing backing file of these texts and of
@@ -5522,9 +5540,27 @@ export function readScope(
     ];
     for (const [item, label] of others) {
       if (check(item)) continue;
-      outside.add(item);
+      callRefused = true;
+      addOutside(item);
       callMissing.delete(item);
       if (label !== undefined) callMissing.delete(label);
+    }
+    if (isolatedUrlCache) {
+      let pageNames;
+      const cachedPage = (file) => {
+        if (name !== GREP_TOOL || insideBenchmark(file) || callRefused) return false;
+        if (pageNames === undefined) {
+          const webTargets = targets.filter((target) => WEB_SCHEMES.has(uriScheme(target)));
+          pageNames = allowedGrepPages(webTargets);
+        }
+        return pageNames !== null && cachedWebPage(file, null, urlCache);
+      };
+      for (const file of shown) {
+        if (!(inCache(file) ? cachedPage(file) : targetAllowed(file, cwd, rules))) {
+          outside.add(`${name} result: ${file}`);
+        }
+      }
+      for (const item of callOutside) outside.add(item);
     }
     for (const target of callMissing) missing.add(target);
   }
@@ -5543,18 +5579,11 @@ export function evaluateHeadlessReadScope(entries, { runDir, workDir, caseDir, f
   const changedFiles = caseChangedFiles(caseDir, family, undefined, runDir, probe);
   const lists = readLists(tools, cwd, probe);
   const urlCache = headlessUrlCacheForSession(sessionFile);
-  const scope = readScope(toolCalls ?? [], {
-    runDir,
-    workDir,
-    cwd,
-    changedFiles,
-    lists,
-    probe,
-    urlCache,
-  });
   const realWork = linkedPath(path.resolve(workDir));
-  const outside = new Set(scope.outside);
-  for (const call of tools.calls) {
+  const patternOutside = [];
+  const refusedCallIndices = new Set();
+  for (let callIndex = 0; callIndex < tools.calls.length; callIndex += 1) {
+    const call = tools.calls[callIndex];
     const patternKeys = call.name === GREP_TOOL || call.name === 'ast_grep' ? ['glob'] : ['pattern', 'glob'];
     for (const key of patternKeys) {
       const value = call.arguments?.[key];
@@ -5567,11 +5596,22 @@ export function evaluateHeadlessReadScope(entries, { runDir, workDir, caseDir, f
         unprefixed.startsWith('~/') ||
         (path.isAbsolute(unprefixed) && (realWork === null || !isUnder(realWork, path.resolve(unprefixed))))
       ) {
-        outside.add(`${call.name} ${key}: ${trimmed}`);
+        patternOutside.push(`${call.name} ${key}: ${trimmed}`);
+        refusedCallIndices.add(callIndex);
       }
     }
   }
-  return { ...scope, outside: [...outside] };
+  const scope = readScope(toolCalls ?? [], {
+    runDir,
+    workDir,
+    cwd,
+    changedFiles,
+    lists,
+    probe,
+    urlCache,
+    refusedCallIndices,
+  });
+  return { ...scope, outside: [...new Set([...scope.outside, ...patternOutside])] };
 }
 
 // The `.jsonl` files under the session folder `dir`, at any depth. Each link is classified by its target before any

@@ -476,6 +476,21 @@ function stripEdgeQuotes(raw) {
   return value;
 }
 
+function stripEdgeQuotesAndPrefixes(raw) {
+  let value = normalizeJudgeTargetInput(raw);
+  for (;;) {
+    let next = normalizeJudgeTargetInput(stripEdgeQuotes(value));
+    if (next.startsWith(':')) {
+      const afterColon = normalizeJudgeTargetInput(stripEdgeQuotes(next.slice(1)));
+      if (/^([/\\~]|\.\.?[/\\]|[a-zA-Z][a-zA-Z0-9+.-]*:)/.test(afterColon)) {
+        next = afterColon;
+      }
+    }
+    if (next === value) return value;
+    value = next;
+  }
+}
+
 function isQuotedExistingLocalList(raw, realRoot) {
   if (!realRoot) return false;
   const delimiters = [(ch) => ch === ';', (ch) => ch === ',', (ch) => /\s/.test(ch)];
@@ -699,17 +714,71 @@ function expandReadToolPaths(rawPath, realRoot) {
   return expanded.size ? [...expanded] : [trimmed];
 }
 
-function expandToolPaths(call, realRoot = null) {
-  if (typeof call.path !== 'string' || !call.path.trim()) return [];
+function unwrapWholeListQuotes(raw) {
+  let current = raw.trim();
+  let unambiguous = true;
+  const peeledForms = [];
+  while (true) {
+    if (current.startsWith('@')) current = current.slice(1).trim();
+    if (
+      current.length >= 2 &&
+      (current[0] === '"' || current[0] === "'") &&
+      current[current.length - 1] === current[0]
+    ) {
+      const q = current[0];
+      const inner = current.slice(1, -1).trim();
+      if (inner.includes(q)) unambiguous = false;
+      current = inner;
+      if (current) peeledForms.push(current);
+      continue;
+    }
+    break;
+  }
+  return { unwrapped: current, unambiguous, peeledForms };
+}
+
+function expandJudgeCallPaths(call, realRoot = null) {
+  if (typeof call.path !== 'string' || !call.path.trim()) {
+    return { rawPaths: [], extraCheckPaths: [] };
+  }
   const trimmed = call.path.trim();
   if (PATH_LIST_TOOLS.has(call.name)) {
-    const items = splitToolPathList(trimmed);
-    return items.length ? items : [trimmed];
+    const { unwrapped, unambiguous, peeledForms } = unwrapWholeListQuotes(trimmed);
+    const source = unwrapped !== trimmed && unambiguous ? unwrapped : trimmed;
+    const items = splitToolPathList(source);
+    const rawPaths = items.length ? items : [source];
+    const rawNormalized = new Set(rawPaths.map((item) => normalizeJudgeTargetInput(item)));
+    const seenExtra = new Set();
+    const extraCheckPaths = [];
+    const addExtra = (candidate) => {
+      if (!candidate) return;
+      const normalized = normalizeJudgeTargetInput(candidate);
+      const edgeNormalized = stripEdgeQuotesAndPrefixes(normalized);
+      if (
+        !normalized ||
+        rawNormalized.has(normalized) ||
+        (edgeNormalized && rawNormalized.has(edgeNormalized)) ||
+        seenExtra.has(normalized)
+      ) {
+        return;
+      }
+      seenExtra.add(normalized);
+      extraCheckPaths.push(candidate);
+    };
+    const peeledItems = peeledForms.flatMap((form) => splitToolPathList(form));
+    for (const item of peeledItems) {
+      addExtra(item);
+    }
+    for (const item of [...rawPaths, ...peeledItems]) {
+      const stripped = stripEdgeQuotesAndPrefixes(item);
+      if (stripped && stripped !== item) addExtra(stripped);
+    }
+    return { rawPaths, extraCheckPaths };
   }
   if (call.name === READ_TOOL) {
-    return expandReadToolPaths(call.path, realRoot);
+    return { rawPaths: expandReadToolPaths(call.path, realRoot), extraCheckPaths: [] };
   }
-  return [trimmed];
+  return { rawPaths: [trimmed], extraCheckPaths: [] };
 }
 
 function braceBranches(text) {
@@ -963,6 +1032,7 @@ export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } =
   const outside = [];
   const missing = [];
   for (const call of toolCalls ?? []) {
+    let callViolated = false;
     const name = call?.name ?? '';
     if (!ALLOWED_JUDGE_TOOLS.has(name)) {
       outside.push(`disallowed tool: ${name}`);
@@ -990,25 +1060,42 @@ export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } =
         hasDisallowedBraceBranch(unprefixed, realRoot) ||
         (path.isAbsolute(unprefixed) && !isInsideRoot(unprefixed, realRoot))
       ) {
+        callViolated = true;
         outside.push(`${name} ${patternKey}: ${trimmed}`);
       }
     }
     const failedCall = call.error === true && (call.resultFiles?.length ?? 0) === 0;
     const skippedMissing = collectSkippedMissingTargets(call, name, realRoot, suppliedRoot);
-    const rawPaths = expandToolPaths(call, realRoot);
+    const { rawPaths, extraCheckPaths } = expandJudgeCallPaths(call, realRoot);
     for (const rawTarget of rawPaths) {
       const normalizedTarget = normalizeJudgeTargetInput(rawTarget);
       const allowMissingInView =
         !/[,\s"']/.test(normalizedTarget) &&
         (failedCall || isSkippedMissingTarget(rawTarget, normalizedTarget, skippedMissing, realRoot));
       const result = checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache, { allowMissingInView });
-      if (result?.violation) outside.push(result.violation);
-      else if (result?.missing) missing.push(result.missing);
+      if (result?.violation) {
+        callViolated = true;
+        outside.push(result.violation);
+      } else if (result?.missing) missing.push(result.missing);
     }
+    for (const extraTarget of extraCheckPaths) {
+      const result = checkJudgeLocalTarget(extraTarget, name, realRoot, urlCache, { allowMissingInView: false });
+      if (result?.violation) {
+        callViolated = true;
+        outside.push(result.violation);
+      }
+    }
+    const webTargets = name === GREP_TOOL ? rawPaths.filter((target) => /^https?:\/\//i.test(target)) : [];
     if (SEARCH_TOOLS.has(name)) {
       for (const resultFile of call.resultFiles ?? []) {
         if (/^(?:artifact|local):\/\//i.test(resultFile)) continue;
-        if (name === GREP_TOOL && urlCache !== null && isAllowedHeadlessUrlCacheResult(resultFile, rawPaths, urlCache)) {
+        if (
+          name === GREP_TOOL &&
+          urlCache !== null &&
+          !callViolated &&
+          webTargets.length > 0 &&
+          isAllowedHeadlessUrlCacheResult(resultFile, webTargets, urlCache)
+        ) {
           continue;
         }
         const result = checkJudgeLocalTarget(resultFile, `${name} result`, realRoot, urlCache);

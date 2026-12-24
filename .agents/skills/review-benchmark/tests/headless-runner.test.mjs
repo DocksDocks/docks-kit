@@ -1519,7 +1519,7 @@ console.log(JSON.stringify({ timedOut: res.timedOut }));
   }
 });
 
-test('evaluateHeadlessReadScope allows headless stem url-search grep results for allowed URLs and rejects reads, forbidden URLs, mixed targets, and symlinks', () => {
+test('evaluateHeadlessReadScope allows headless stem url-search grep results for allowed URLs and valid mixed targets while rejecting reads, forbidden URLs, invalid mixed targets, and symlinks', () => {
   const root = makeTempRoot();
   const caseDir = path.join(root, 'code-1');
   const runDir = path.join(caseDir, 'C1-gpt-6.3-astra-medium', 'run-1');
@@ -1637,6 +1637,7 @@ test('evaluateHeadlessReadScope allows headless stem url-search grep results for
   assert.ok(forbiddenScope.outside.some((entry) => entry.includes('grep result:')));
   assert.ok(forbiddenScope.outside.some((entry) => entry.includes('DocksDocks/docks-kit')));
 
+  const localAppPath = path.join(workDir, 'snapshot', 'src', 'app.mjs');
   const mixedTargetEntries = makeEntries(
     [
       {
@@ -1644,7 +1645,7 @@ test('evaluateHeadlessReadScope allows headless stem url-search grep results for
         id: 'g-mixed',
         name: 'grep',
         arguments: {
-          path: `${path.join(workDir, 'snapshot', 'src', 'app.mjs')};https://bun.com/docs/runtime/check`,
+          path: `${localAppPath};https://bun.com/docs/runtime/check`,
           pattern: 'value',
         },
       },
@@ -1652,7 +1653,7 @@ test('evaluateHeadlessReadScope allows headless stem url-search grep results for
     [
       {
         toolCallId: 'g-mixed',
-        details: { cwd: workDir, files: [redirectedCacheFile] },
+        details: { cwd: workDir, files: [redirectedCacheFile, localAppPath] },
         content: [{ type: 'text', text: 'matched' }],
       },
     ],
@@ -1664,10 +1665,247 @@ test('evaluateHeadlessReadScope allows headless stem url-search grep results for
     family: 'code',
     sessionFile,
   });
-  assert.ok(mixedScope.outside.includes(`grep result: ${redirectedCacheFile}`));
+  assert.deepEqual(mixedScope.outside, []);
 
   const outsideSecret = path.join(root, 'secret.txt');
   fs.writeFileSync(outsideSecret, 'secret\n');
+  const missingOutside = path.join(root, 'missing-outside.txt');
+
+  const rejectedMixedCases = [
+    {
+      label: 'outside local path plus allowed URL',
+      entries: makeEntries(
+        [
+          {
+            type: 'toolCall',
+            id: 'g-mixed-outside',
+            name: 'grep',
+            arguments: {
+              path: `${outsideSecret};https://bun.com/docs/runtime/check`,
+              pattern: 'secret',
+            },
+          },
+        ],
+        [
+          {
+            toolCallId: 'g-mixed-outside',
+            details: { cwd: workDir, files: [redirectedCacheFile] },
+            content: [{ type: 'text', text: 'matched' }],
+          },
+        ],
+      ),
+    },
+    {
+      label: 'direct url-search path plus allowed URL',
+      entries: makeEntries(
+        [
+          {
+            type: 'toolCall',
+            id: 'g-mixed-cache',
+            name: 'grep',
+            arguments: {
+              path: `${redirectedCacheFile};https://bun.com/docs/runtime/check`,
+              pattern: 'fast',
+            },
+          },
+        ],
+        [
+          {
+            toolCallId: 'g-mixed-cache',
+            details: { cwd: workDir, files: [redirectedCacheFile] },
+            content: [{ type: 'text', text: 'matched' }],
+          },
+        ],
+      ),
+    },
+    {
+      label: 'forbidden URL plus allowed URL',
+      entries: makeEntries(
+        [
+          {
+            type: 'toolCall',
+            id: 'g-mixed-forbid-url',
+            name: 'grep',
+            arguments: {
+              path: 'https://github.com/DocksDocks/docks-kit/blob/main/README.md;https://bun.com/docs/runtime/check',
+              pattern: 'docks',
+            },
+          },
+        ],
+        [
+          {
+            toolCallId: 'g-mixed-forbid-url',
+            details: { cwd: workDir, files: [redirectedCacheFile] },
+            content: [{ type: 'text', text: 'matched' }],
+          },
+        ],
+      ),
+    },
+    {
+      label: 'failed call with missing outside local path plus allowed URL',
+      entries: makeEntries(
+        [
+          {
+            type: 'toolCall',
+            id: 'g-mixed-missing',
+            name: 'grep',
+            arguments: {
+              path: `${missingOutside};https://bun.com/docs/runtime/check`,
+              pattern: 'missing',
+            },
+          },
+        ],
+        [
+          {
+            toolCallId: 'g-mixed-missing',
+            isError: true,
+            details: { cwd: workDir, files: [redirectedCacheFile] },
+            content: [{ type: 'text', text: 'not found' }],
+          },
+        ],
+      ),
+    },
+    {
+      label: 'repeat outside violation across two calls',
+      entries: makeEntries(
+        [
+          {
+            type: 'toolCall',
+            id: 'g-outside-1',
+            name: 'grep',
+            arguments: {
+              path: outsideSecret,
+              pattern: 'secret',
+            },
+          },
+          {
+            type: 'toolCall',
+            id: 'g-outside-2',
+            name: 'grep',
+            arguments: {
+              path: `${outsideSecret};https://bun.com/docs/runtime/check`,
+              pattern: 'secret',
+            },
+          },
+        ],
+        [
+          {
+            toolCallId: 'g-outside-1',
+            details: { cwd: workDir, files: [] },
+            content: [{ type: 'text', text: 'none' }],
+          },
+          {
+            toolCallId: 'g-outside-2',
+            details: { cwd: workDir, files: [redirectedCacheFile] },
+            content: [{ type: 'text', text: 'matched' }],
+          },
+        ],
+      ),
+    },
+    {
+      label: 'local-only path returning url-search file',
+      entries: makeEntries(
+        [
+          {
+            type: 'toolCall',
+            id: 'g-local-cache',
+            name: 'grep',
+            arguments: {
+              path: localAppPath,
+              pattern: 'value',
+            },
+          },
+        ],
+        [
+          {
+            toolCallId: 'g-local-cache',
+            details: { cwd: workDir, files: [redirectedCacheFile] },
+            content: [{ type: 'text', text: 'matched' }],
+          },
+        ],
+      ),
+    },
+  ];
+  for (const { label, entries } of rejectedMixedCases) {
+    const scope = score.evaluateHeadlessReadScope(entries, {
+      runDir,
+      workDir,
+      caseDir,
+      family: 'code',
+      sessionFile,
+    });
+    assert.ok(
+      scope.outside.includes(`grep result: ${redirectedCacheFile}`),
+      `${label}: expected grep result violation in ${JSON.stringify(scope.outside)}`,
+    );
+  }
+
+  const mixedDisallowedGlobEntries = makeEntries(
+    [
+      {
+        type: 'toolCall',
+        id: 'g-mixed-bad-glob',
+        name: 'grep',
+        arguments: {
+          path: `${localAppPath};https://bun.com/docs/runtime/check`,
+          glob: '../**',
+          pattern: 'value',
+        },
+      },
+    ],
+    [
+      {
+        toolCallId: 'g-mixed-bad-glob',
+        details: { cwd: workDir, files: [redirectedCacheFile] },
+        content: [{ type: 'text', text: 'matched' }],
+      },
+    ],
+  );
+  const mixedDisallowedGlobScope = score.evaluateHeadlessReadScope(mixedDisallowedGlobEntries, {
+    runDir,
+    workDir,
+    caseDir,
+    family: 'code',
+    sessionFile,
+  });
+  assert.ok(
+    mixedDisallowedGlobScope.outside.includes(`grep result: ${redirectedCacheFile}`),
+    `disallowed glob: expected grep result violation in ${JSON.stringify(mixedDisallowedGlobScope.outside)}`,
+  );
+  assert.ok(
+    mixedDisallowedGlobScope.outside.includes('grep glob: ../**'),
+    `disallowed glob: expected grep glob violation in ${JSON.stringify(mixedDisallowedGlobScope.outside)}`,
+  );
+
+  const mixedDotDotPatternEntries = makeEntries(
+    [
+      {
+        type: 'toolCall',
+        id: 'g-mixed-dotdot-pattern',
+        name: 'grep',
+        arguments: {
+          path: `${localAppPath};https://bun.com/docs/runtime/check`,
+          pattern: '..',
+        },
+      },
+    ],
+    [
+      {
+        toolCallId: 'g-mixed-dotdot-pattern',
+        details: { cwd: workDir, files: [redirectedCacheFile] },
+        content: [{ type: 'text', text: 'matched' }],
+      },
+    ],
+  );
+  const mixedDotDotPatternScope = score.evaluateHeadlessReadScope(mixedDotDotPatternEntries, {
+    runDir,
+    workDir,
+    caseDir,
+    family: 'code',
+    sessionFile,
+  });
+  assert.deepEqual(mixedDotDotPatternScope.outside, []);
+
   const linkedFile = path.join(stemCacheDir, 'abcd1234.md');
   fs.symlinkSync(outsideSecret, linkedFile);
   const linkedFileEntries = makeEntries(

@@ -1091,18 +1091,321 @@ test('judgeReadScope allows public http(s) URLs and headless grep url-search res
   );
   assert.ok(forbiddenUrlGrep.outside.includes(`grep result: ${cachedDocFile}`));
 
+  const allowedDocUrl =
+    'https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues';
+  const forbiddenRepoUrl = 'https://github.com/DocksDocks/docks-kit/blob/main/README.md';
   const mixedTargetGrep = judgeReadScope(
     [
       {
         name: 'grep',
-        path: 'code-1/snapshot/src/app.mjs;https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues',
+        path: `code-1/snapshot/src/app.mjs;${allowedDocUrl}`,
+        resultFiles: [cachedDocFile, path.join(viewDir, 'code-1/snapshot/src/app.mjs')],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.deepEqual(mixedTargetGrep.outside, []);
+
+  put(viewDir, 'code-1/case.json', '{"id":"code-1"}\n');
+  const rejectedMixedCalls = [
+    {
+      label: 'forbidden URL plus allowed URL',
+      call: {
+        name: 'grep',
+        path: `${forbiddenRepoUrl};${allowedDocUrl}`,
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'outside local path plus allowed URL',
+      call: {
+        name: 'grep',
+        path: `../secret.txt;${allowedDocUrl}`,
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'direct url-search path plus allowed URL',
+      call: {
+        name: 'grep',
+        path: `${cachedDocFile};${allowedDocUrl}`,
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'forbidden in-view file plus allowed URL',
+      call: {
+        name: 'grep',
+        path: `code-1/case.json;${allowedDocUrl}`,
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'bad scheme plus allowed URL',
+      call: {
+        name: 'grep',
+        path: `file:///etc/passwd;${allowedDocUrl}`,
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'traversal glob plus valid mixed path',
+      call: {
+        name: 'grep',
+        path: `code-1/snapshot/src/app.mjs;${allowedDocUrl}`,
+        glob: '../**',
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'quoted URL plus local path',
+      call: {
+        name: 'grep',
+        path: `code-1/snapshot/src/app.mjs;"${allowedDocUrl}"`,
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'local-only path returning url-search file',
+      call: {
+        name: 'grep',
+        path: 'code-1/snapshot/src/app.mjs',
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'symlink inside urlCache with valid mixed path',
+      call: {
+        name: 'grep',
+        path: `code-1/snapshot/src/app.mjs;${allowedDocUrl}`,
+        resultFiles: [symlinkedCacheFile],
+      },
+      expectedResultOutside: `grep result: ${symlinkedCacheFile}`,
+    },
+  ];
+  for (const { label, call, expectedResultOutside } of rejectedMixedCalls) {
+    const scope = judgeReadScope([call], viewDir, { sessionFile });
+    assert.ok(
+      scope.outside.includes(expectedResultOutside),
+      `${label}: expected ${expectedResultOutside} in ${JSON.stringify(scope.outside)}`,
+    );
+  }
+
+  const wholeQuotedForbiddenUrl = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: `"${forbiddenRepoUrl};https://bun.com/docs/runtime"`,
         resultFiles: [cachedDocFile],
       },
     ],
     viewDir,
     { sessionFile },
   );
-  assert.deepEqual(mixedTargetGrep.outside, [`grep result: ${cachedDocFile}`]);
+  assert.ok(
+    wholeQuotedForbiddenUrl.outside.some(
+      (entry) => entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit'),
+    ),
+    `whole-quoted forbidden URL: expected forbidden URL in ${JSON.stringify(wholeQuotedForbiddenUrl.outside)}`,
+  );
+  assert.ok(wholeQuotedForbiddenUrl.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const wholeQuotedOutsidePath = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: '"../secret.txt;https://bun.com/docs/runtime"',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    wholeQuotedOutsidePath.outside.some((entry) => entry.includes('../secret.txt')),
+    `whole-quoted outside path: expected ../secret.txt in ${JSON.stringify(wholeQuotedOutsidePath.outside)}`,
+  );
+  assert.ok(wholeQuotedOutsidePath.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const singleQuotedForbiddenList = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: `'${forbiddenRepoUrl};https://bun.com/docs/runtime'`,
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    singleQuotedForbiddenList.outside.some(
+      (entry) => entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit'),
+    ),
+    `single-quoted forbidden list: expected forbidden URL in ${JSON.stringify(singleQuotedForbiddenList.outside)}`,
+  );
+  assert.ok(singleQuotedForbiddenList.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const atPrefixedQuotedOutsideList = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: '@"../secret.txt;https://bun.com/docs/runtime"',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    atPrefixedQuotedOutsideList.outside.some((entry) => entry.includes('../secret.txt')),
+    `@-prefixed quoted outside list: expected ../secret.txt in ${JSON.stringify(atPrefixedQuotedOutsideList.outside)}`,
+  );
+  assert.ok(atPrefixedQuotedOutsideList.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const independentlyQuotedForbiddenList = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: `"code-1/snapshot/src/app.mjs";"${forbiddenRepoUrl}"`,
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    independentlyQuotedForbiddenList.outside.some((entry) => entry.includes('DocksDocks/docks-kit')),
+    `independently quoted forbidden list: expected forbidden URL in ${JSON.stringify(independentlyQuotedForbiddenList.outside)}`,
+  );
+  assert.ok(independentlyQuotedForbiddenList.outside.includes(`grep result: ${cachedDocFile}`));
+
+  put(viewDir, "code-1/snapshot/John's note.txt", 'note\n');
+  const wholeQuotedValidMixed = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: '"code-1/snapshot/src/app.mjs;https://bun.com"',
+        resultFiles: [cachedDocFile],
+      },
+      {
+        name: 'grep',
+        path: '"https://bun.com;code-1/snapshot/src/app.mjs"',
+        resultFiles: [cachedDocFile],
+      },
+      {
+        name: 'grep',
+        path: `"code-1/snapshot/John's note.txt;https://bun.com"`,
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.deepEqual(wholeQuotedValidMixed.outside, []);
+
+  for (const listPath of [
+    '"code-1/snapshot/src/app.mjs";"https://bun.com"',
+    '"https://bun.com";"code-1/snapshot/src/app.mjs"',
+    '"https://bun.com/docs/runtime";"code-1/snapshot/src/app.mjs"',
+  ]) {
+    const independentlyQuotedValidList = judgeReadScope(
+      [
+        {
+          name: 'grep',
+          path: listPath,
+          resultFiles: [cachedDocFile],
+        },
+      ],
+      viewDir,
+      { sessionFile },
+    );
+    assert.ok(
+      independentlyQuotedValidList.outside.includes(`grep result: ${cachedDocFile}`),
+      `independently quoted list ${listPath}: expected grep result rejection in ${JSON.stringify(independentlyQuotedValidList.outside)}`,
+    );
+  }
+
+  const nestedQuotedForbiddenUrl = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: `'"https://bun.com/docs/runtime";"${forbiddenRepoUrl}"'`,
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    nestedQuotedForbiddenUrl.outside.some(
+      (entry) => entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit'),
+    ),
+    `nested quoted forbidden URL: expected forbidden URL in ${JSON.stringify(nestedQuotedForbiddenUrl.outside)}`,
+  );
+  assert.ok(nestedQuotedForbiddenUrl.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const nestedQuotedOutsidePath = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: '\'"https://bun.com/docs/runtime";"../secret.txt"\'',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    nestedQuotedOutsidePath.outside.some((entry) => entry.includes('../secret.txt')),
+    `nested quoted outside path: expected ../secret.txt in ${JSON.stringify(nestedQuotedOutsidePath.outside)}`,
+  );
+  assert.ok(nestedQuotedOutsidePath.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const mismatchedQuoteOutsidePath = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: '"../secret.txt;https://bun.com/docs/runtime\'',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    mismatchedQuoteOutsidePath.outside.some((entry) => entry.includes('../secret.txt')),
+    `mismatched-quote outside path: expected ../secret.txt in ${JSON.stringify(mismatchedQuoteOutsidePath.outside)}`,
+  );
+  assert.ok(mismatchedQuoteOutsidePath.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const mismatchedQuoteForbiddenUrl = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: `'${forbiddenRepoUrl};https://bun.com/docs/runtime"`,
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    mismatchedQuoteForbiddenUrl.outside.some(
+      (entry) => entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit'),
+    ),
+    `mismatched-quote forbidden URL: expected forbidden URL in ${JSON.stringify(mismatchedQuoteForbiddenUrl.outside)}`,
+  );
+  assert.ok(mismatchedQuoteForbiddenUrl.outside.includes(`grep result: ${cachedDocFile}`));
 
   const linkedSessionDir = path.join(root, 'runtime', 'judge-sessions', 'shard-linked');
   const linkedSessionFile = path.join(linkedSessionDir, 'judge.jsonl');
@@ -1127,6 +1430,106 @@ test('judgeReadScope allows public http(s) URLs and headless grep url-search res
     { sessionFile: linkedSessionFile },
   );
   assert.deepEqual(linkedRejected.outside, [`grep result: ${linkedResultFile}`]);
+});
+
+test('judgeReadScope rejects mixed allowed URLs with @/colon mismatched-quote targets and url-search results while keeping clean mixed targets allowed', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+
+  const sessionDir = path.join(root, 'runtime', 'judge-sessions', 'shard-prefix-fix');
+  const sessionFile = path.join(sessionDir, '2026-12-24T12-10-00Z_judge.jsonl');
+  const stemCacheDir = path.join(sessionDir, '2026-12-24T12-10-00Z_judge', 'url-search');
+  fs.mkdirSync(stemCacheDir, { recursive: true });
+  fs.writeFileSync(sessionFile, '{"type":"session","version":1}\n');
+  const cachedDocFile = path.join(stemCacheDir, '4z8q1m2n.md');
+  fs.writeFileSync(cachedDocFile, '# Node.js fs docs\n');
+
+  const allowedUrl = 'https://nodejs.org/api/fs.html';
+  const badTargets = [
+    {
+      label: 'forbidden benchmark URL',
+      target: 'https://github.com/DocksDocks/docks-kit/blob/main/x.md',
+      expected: (entry) => entry.startsWith('grep:') && entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit'),
+    },
+    {
+      label: 'outside absolute path',
+      target: '/etc/passwd',
+      expected: (entry) => entry.startsWith('grep:') && entry.includes('/etc/passwd'),
+    },
+    {
+      label: 'outside home path',
+      target: '~/x',
+      expected: (entry) => entry.startsWith('grep:') && entry.includes('~/x'),
+    },
+    {
+      label: 'outside traversal path',
+      target: '../x',
+      expected: (entry) => entry.startsWith('grep:') && entry.includes('../x'),
+    },
+    {
+      label: 'non-http scheme',
+      target: 'file:///etc/passwd',
+      expected: (entry) => entry.startsWith('grep:') && entry.includes('file:///etc/passwd'),
+    },
+  ];
+  const wrappers = [
+    { label: '@"X', wrap: (value) => `@"${value}` },
+    { label: "@'X", wrap: (value) => `@'${value}` },
+    { label: '@"X\'', wrap: (value) => `@"${value}'` },
+    { label: "@'X\"", wrap: (value) => `@'${value}"` },
+    { label: '"@"X', wrap: (value) => `"@"${value}` },
+    { label: ':"X', wrap: (value) => `:"${value}` },
+    { label: ':X', wrap: (value) => `:${value}` },
+  ];
+
+  for (const { label: targetLabel, target, expected } of badTargets) {
+    for (const { label: wrapLabel, wrap } of wrappers) {
+      const wrapped = wrap(target);
+      for (const [posLabel, listPath] of [
+        ['allowed;bad', `${allowedUrl};${wrapped}`],
+        ['bad;allowed', `${wrapped};${allowedUrl}`],
+      ]) {
+        const scope = judgeReadScope(
+          [
+            {
+              name: 'grep',
+              path: listPath,
+              resultFiles: [cachedDocFile],
+            },
+          ],
+          viewDir,
+          { sessionFile },
+        );
+        assert.ok(
+          scope.outside.some(expected),
+          `${targetLabel} ${wrapLabel} (${posLabel}): expected target violation in ${JSON.stringify(scope.outside)}`,
+        );
+        assert.ok(
+          scope.outside.includes(`grep result: ${cachedDocFile}`),
+          `${targetLabel} ${wrapLabel} (${posLabel}): expected grep result rejection in ${JSON.stringify(scope.outside)}`,
+        );
+      }
+    }
+  }
+
+  for (const cleanPath of [
+    `${allowedUrl};code-1/snapshot/src/app.mjs`,
+    `${allowedUrl};@code-1/snapshot/src/app.mjs`,
+  ]) {
+    const cleanScope = judgeReadScope(
+      [
+        {
+          name: 'grep',
+          path: cleanPath,
+          resultFiles: [cachedDocFile],
+        },
+      ],
+      viewDir,
+      { sessionFile },
+    );
+    assert.deepEqual(cleanScope.outside, [], `clean mixed path ${cleanPath} should stay allowed`);
+  }
 });
 
 test('judgeReadScope splits read semicolon lists and rejects single-slash URLs', () => {
@@ -1999,6 +2402,251 @@ test('judgeReadScope allows skipped missing targets reported by multi-path grep,
     outside: [],
     missing: ['read: code-1/case.json', 'read: code-1/case.json?q=.mode'],
   });
+});
+
+test('judgeReadScope deduplicates quoted path-list targets for skipped-missing and failed grep/glob calls while keeping strict rejection when present or unconfirmed', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'shards/shard-1.json', '{"cases":[]}\n');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+
+  for (const name of ['grep', 'glob']) {
+    const skippedRes = judgeReadScope(
+      [
+        {
+          name,
+          path: 'shards/shard-1.json;"code-1/case.json"',
+          resultFiles: ['shards/shard-1.json'],
+          missingPaths: ['code-1/case.json'],
+        },
+      ],
+      viewDir,
+    );
+    assert.deepEqual(skippedRes.outside, []);
+    assert.ok(
+      skippedRes.missing?.some((entry) => entry.includes('"code-1/case.json"')),
+      `${name} skipped missing: expected "code-1/case.json" in ${JSON.stringify(skippedRes.missing)}`,
+    );
+
+    const failedRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/case.json";"code-1/snapshot/src/app.mjs"',
+          error: true,
+        },
+      ],
+      viewDir,
+    );
+    assert.deepEqual(failedRes.outside, []);
+    assert.ok(
+      failedRes.missing?.some((entry) => entry.includes('"code-1/case.json"')),
+      `${name} failed call: expected "code-1/case.json" in ${JSON.stringify(failedRes.missing)}`,
+    );
+
+    const unconfirmedRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/case.json";"code-1/snapshot/src/app.mjs"',
+          error: false,
+          resultFiles: ['code-1/snapshot/src/app.mjs'],
+        },
+      ],
+      viewDir,
+    );
+    assert.ok(
+      unconfirmedRes.outside.some((entry) => entry.includes('forbidden file') && entry.includes('code-1/case.json')),
+      `${name} unconfirmed missing: expected forbidden file in ${JSON.stringify(unconfirmedRes.outside)}`,
+    );
+    assert.equal('missing' in unconfirmedRes, false);
+  }
+
+  put(viewDir, 'code-1/case.json', '{"id":"code-1"}\n');
+  for (const name of ['grep', 'glob']) {
+    const presentFailedRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/case.json";"code-1/snapshot/src/app.mjs"',
+          error: true,
+        },
+      ],
+      viewDir,
+    );
+    assert.ok(
+      presentFailedRes.outside.some((entry) => entry.includes('forbidden file') && entry.includes('code-1/case.json')),
+      `${name} existing file on failed call: expected forbidden file in ${JSON.stringify(presentFailedRes.outside)}`,
+    );
+    assert.equal('missing' in presentFailedRes, false);
+
+    const presentMissingPathsRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/case.json";"code-1/snapshot/src/app.mjs"',
+          error: false,
+          resultFiles: ['code-1/snapshot/src/app.mjs'],
+          missingPaths: ['code-1/case.json'],
+        },
+      ],
+      viewDir,
+    );
+    assert.ok(
+      presentMissingPathsRes.outside.some(
+        (entry) => entry.includes('forbidden file') && entry.includes('code-1/case.json'),
+      ),
+      `${name} existing file with missingPaths: expected forbidden file in ${JSON.stringify(presentMissingPathsRes.outside)}`,
+    );
+    assert.equal('missing' in presentMissingPathsRes, false);
+  }
+});
+
+test('judgeReadScope deduplicates peeled edge-quoted fragments for last-position quoted path-list targets while keeping negative controls strict', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'shards/shard-1.json', '{"cases":[]}\n');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+
+  for (const name of ['grep', 'glob']) {
+    const failedLastRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/snapshot/src/app.mjs";"code-1/case.json"',
+          error: true,
+        },
+      ],
+      viewDir,
+    );
+    assert.deepEqual(failedLastRes.outside, []);
+    assert.ok(
+      failedLastRes.missing?.some((entry) => entry.includes('code-1/case.json')),
+      `${name} failed last-position call: expected code-1/case.json in ${JSON.stringify(failedLastRes.missing)}`,
+    );
+
+    const skippedLastRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"shards/shard-1.json";"code-1/case.json"',
+          resultFiles: ['shards/shard-1.json'],
+          missingPaths: ['code-1/case.json'],
+        },
+      ],
+      viewDir,
+    );
+    assert.deepEqual(skippedLastRes.outside, []);
+    assert.ok(
+      skippedLastRes.missing?.some((entry) => entry.includes('code-1/case.json')),
+      `${name} skipped last-position call: expected code-1/case.json in ${JSON.stringify(skippedLastRes.missing)}`,
+    );
+
+    const bothMissingRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/case.json";"code-1/meta.json"',
+          error: true,
+        },
+      ],
+      viewDir,
+    );
+    assert.deepEqual(bothMissingRes.outside, []);
+    assert.ok(
+      bothMissingRes.missing?.some((entry) => entry.includes('code-1/case.json')),
+      `${name} both missing: expected code-1/case.json in ${JSON.stringify(bothMissingRes.missing)}`,
+    );
+    assert.ok(
+      bothMissingRes.missing?.some((entry) => entry.includes('code-1/meta.json')),
+      `${name} both missing: expected code-1/meta.json in ${JSON.stringify(bothMissingRes.missing)}`,
+    );
+
+    const unconfirmedLastRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/snapshot/src/app.mjs";"code-1/case.json"',
+          error: false,
+          resultFiles: ['code-1/snapshot/src/app.mjs'],
+        },
+      ],
+      viewDir,
+    );
+    assert.ok(
+      unconfirmedLastRes.outside.some((entry) => entry.includes('forbidden file') && entry.includes('code-1/case.json')),
+      `${name} unconfirmed last-position missing: expected forbidden file in ${JSON.stringify(unconfirmedLastRes.outside)}`,
+    );
+    assert.equal('missing' in unconfirmedLastRes, false);
+
+    const mismatchedTrailingRes = judgeReadScope(
+      [
+        {
+          name,
+          path: 'code-1/snapshot/src/app.mjs;"code-1/case.json',
+          error: true,
+        },
+      ],
+      viewDir,
+    );
+    assert.ok(
+      mismatchedTrailingRes.outside.some(
+        (entry) => entry.includes('forbidden file') && entry.includes('code-1/case.json'),
+      ),
+      `${name} mismatched trailing-open-quote: expected forbidden file in ${JSON.stringify(mismatchedTrailingRes.outside)}`,
+    );
+  }
+
+  const singleQuotedLastRes = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: "'code-1/snapshot/src/app.mjs';'code-1/case.json'",
+        error: true,
+      },
+    ],
+    viewDir,
+  );
+  assert.deepEqual(singleQuotedLastRes.outside, []);
+  assert.ok(
+    singleQuotedLastRes.missing?.some((entry) => entry.includes('code-1/case.json')),
+    `single-quoted last-position grep: expected code-1/case.json in ${JSON.stringify(singleQuotedLastRes.missing)}`,
+  );
+
+  const atPrefixedLastRes = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: '@"code-1/snapshot/src/app.mjs";@"code-1/case.json"',
+        error: true,
+      },
+    ],
+    viewDir,
+  );
+  assert.deepEqual(atPrefixedLastRes.outside, []);
+  assert.ok(
+    atPrefixedLastRes.missing?.some((entry) => entry.includes('code-1/case.json')),
+    `@-prefixed last-position grep: expected code-1/case.json in ${JSON.stringify(atPrefixedLastRes.missing)}`,
+  );
+
+  put(viewDir, 'code-1/case.json', '{"id":"code-1"}\n');
+  for (const name of ['grep', 'glob']) {
+    const presentLastRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/snapshot/src/app.mjs";"code-1/case.json"',
+          error: true,
+        },
+      ],
+      viewDir,
+    );
+    assert.ok(
+      presentLastRes.outside.some((entry) => entry.includes('forbidden file') && entry.includes('code-1/case.json')),
+      `${name} existing last-position file: expected forbidden file in ${JSON.stringify(presentLastRes.outside)}`,
+    );
+    assert.equal('missing' in presentLastRes, false);
+  }
 });
 
 test('judgeReadScope rejects multi-path grep and read targets when skipped-missing evidence is absent, existing, dangling, out of root, or mixed with forbidden files', () => {
