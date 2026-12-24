@@ -774,6 +774,24 @@ test('MANAGER_VERDICT rejects hyphen or dot suffixes and mismatched backticks wh
   });
 });
 
+test('managerVerdicts splits lines on CR, LS, and PS separators', () => {
+  const id = (n) => `code-7/C1-low/run-1/full#${n}`;
+  const text =
+    `- \`${id(1)}\`: keep - confirmed.\r` +
+    `- \`${id(1)}\`: reject - contradicted by src/app.mjs:1\u2028` +
+    `- \`${id(2)}\`: keep - first.\u2028` +
+    `- \`${id(2)}\`: downgrade - nit.\u2029` +
+    `- \`${id(3)}\`: keep -\u2029` +
+    `- \`${id(3)}\`: reject - false positive.\r\n` +
+    `- \`${id(4)}\`: keep - valid.`;
+  assert.deepEqual(score.managerVerdicts(text), {
+    [id(1)]: 'reject',
+    [id(2)]: 'downgrade',
+    [id(3)]: 'reject',
+    [id(4)]: 'keep',
+  });
+});
+
 test('managerStage rejectedKnown counts distinct lost known defects across duplicates, loops, and multi-defect findings', () => {
   const fixture = gridFixture({ 'code-7': { split: 'dev', known: ['D1', 'D2'] } }, [
     {

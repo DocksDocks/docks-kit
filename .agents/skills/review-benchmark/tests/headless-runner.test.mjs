@@ -2713,12 +2713,58 @@ test('run.mjs strictly rejects duplicate, invented, out-of-order, hyphenated, an
     ['missing colon line', `- \`${id1}\` keep - z\n- \`${id2}\`: keep - b`],
     ['empty evidence plain', `- \`${id1}\`: keep\n- \`${id2}\`: keep - b`],
     ['empty evidence dash', `- \`${id1}\`: keep -\n- \`${id2}\`: keep - b`],
+    ['punctuation only evidence dot', `- \`${id1}\`: keep - .\n- \`${id2}\`: keep - b`],
+    ['punctuation only evidence dash', `- \`${id1}\`: keep - -\n- \`${id2}\`: keep - b`],
+    ['punctuation only evidence ellipsis', `- \`${id1}\`: keep - ...\n- \`${id2}\`: keep - b`],
     ['duplicate heading', `### Review verification\n### Review verification\n- \`${id1}\`: keep - a\n- \`${id2}\`: keep - b`],
     ['trailing prose', `### Review verification\n- \`${id1}\`: keep - a\n- \`${id2}\`: keep - b\nSummary complete.`],
   ];
   for (const [label, reply] of invalidCases) {
     const parsed = parseStrictVerifierVerdicts(reply, [id1, id2]);
     assert.equal(parsed.valid, false, `${label} must be rejected`);
+  }
+
+  for (const [sepName, sep] of [
+    ['CR', '\r'],
+    ['LS', '\u2028'],
+    ['PS', '\u2029'],
+  ]) {
+    const contradictoryEmpty = parseStrictVerifierVerdicts(
+      `- \`${id1}\`: keep -${sep}- \`${id1}\`: reject - contradicted by src:1`,
+      [id1],
+    );
+    assert.equal(contradictoryEmpty.valid, false, `${sepName} contradictory with empty first evidence must be rejected`);
+    assert.match(contradictoryEmpty.reason, /missing verdict evidence/);
+
+    const contradictoryDuplicate = parseStrictVerifierVerdicts(
+      `- \`${id1}\`: keep - confirmed at src:1${sep}- \`${id1}\`: reject - contradicted by src:1`,
+      [id1],
+    );
+    assert.equal(contradictoryDuplicate.valid, false, `${sepName} contradictory duplicate must be rejected`);
+    assert.match(contradictoryDuplicate.reason, /duplicate verdict IDs/);
+
+    const emptyEvidenceBeforeNext = parseStrictVerifierVerdicts(
+      `- \`${id1}\`: keep -${sep}- \`${id2}\`: keep - confirmed at src:2`,
+      [id1, id2],
+    );
+    assert.equal(emptyEvidenceBeforeNext.valid, false, `${sepName} empty evidence before next line must be rejected`);
+    assert.match(emptyEvidenceBeforeNext.reason, /missing verdict evidence/);
+
+    const validSeparated = parseStrictVerifierVerdicts(
+      `- \`${id1}\`: keep - confirmed at src:1${sep}- \`${id2}\`: reject - contradicted by src:2`,
+      [id1, id2],
+    );
+    assert.equal(validSeparated.valid, true, `${sepName} separated valid verdicts must be accepted`);
+    assert.deepEqual(validSeparated.verdicts, { [id1]: 'keep', [id2]: 'reject' });
+  }
+
+  for (const [label, reply] of [
+    ['punctuation dot', `- \`${id1}\`: keep - .`],
+    ['punctuation dash', `- \`${id1}\`: keep - -`],
+  ]) {
+    const parsed = parseStrictVerifierVerdicts(reply, [id1]);
+    assert.equal(parsed.valid, false, `${label} must be rejected`);
+    assert.match(parsed.reason, /missing verdict evidence/);
   }
 
   const twoFindingBlock = [

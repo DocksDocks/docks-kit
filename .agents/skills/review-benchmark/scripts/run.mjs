@@ -655,7 +655,7 @@ export function parseStrictVerifierVerdicts(text, expectedIds) {
     return { valid: false, verdicts: {}, missing: expectedIds, reason: 'empty verifier reply' };
   }
   const lines = text
-    .split(/\r?\n/)
+    .split(/\r\n|\r|\n|\u2028|\u2029/)
     .map((line) => line.trim())
     .filter(Boolean);
   let startIndex = 0;
@@ -673,7 +673,7 @@ export function parseStrictVerifierVerdicts(text, expectedIds) {
       .slice(match[0].length)
       .replace(/^[.,:;!?)]?\s*(?:-\s*)?/, '')
       .trim();
-    if (evidence.length === 0) {
+    if (!/[\p{L}\p{N}]/u.test(evidence)) {
       return { valid: false, verdicts: {}, reason: `missing verdict evidence: ${line}` };
     }
     entries.push([match[1] ?? match[2], (match[3] ?? match[4]).toLowerCase()]);

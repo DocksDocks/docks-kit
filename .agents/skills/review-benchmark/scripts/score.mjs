@@ -5783,7 +5783,7 @@ export const MANAGER_VERDICT =
 // The verdicts of a verdict file: each finding id mapped to its lowercase verdict; a later line wins.
 export function managerVerdicts(text) {
   const verdicts = {};
-  for (const line of text.split('\n')) {
+  for (const line of text.split(/\r\n|\r|\n|\u2028|\u2029/)) {
     const match = MANAGER_VERDICT.exec(line);
     if (match) verdicts[match[1] ?? match[2]] = (match[3] ?? match[4]).toLowerCase();
   }
