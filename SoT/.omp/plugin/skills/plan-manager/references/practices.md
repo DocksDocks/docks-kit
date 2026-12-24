@@ -45,9 +45,12 @@ Answer each open question in this order. Stop at the first step that settles it.
 
 1. Codebase: read callers, tests, configuration, and local instructions. Use
    language server references before you change an exported symbol.
-2. Web: read current official documentation, release notes, specifications, or
-   upstream issues. Do this for every claim about a library, framework, API,
-   tool, standard, or version. Record each URL.
+2. Web: read official documentation, release notes, specifications, or
+   upstream issues for the version pinned in the repository, such as
+   `package.json`, a toolchain manifest, lockfiles, or CI workflows. Fall back
+   to current official documentation only when the repository pins no version.
+   Do this for every claim about a library, framework, API, tool, standard, or
+   version. Record each URL.
 3. Experiment: when sources disagree or say nothing, test the behavior in the
    scratch directory `$(git rev-parse --git-path docks-review)/plan-<n>/`.
    Record the command and its output. Write the scratch expression, not its

@@ -118,7 +118,8 @@ result. The verdict table below decides the verdict.
   official documentation for the version pinned in the repository, such as
   `package.json`, a toolchain manifest, lockfiles, or plan Research. Fall back
   to current official documentation only when the repository pins no version.
-  Use web search only to find the official source.
+  Use web search only to locate the official source, put no private code,
+  path, or secret in a query, and cite the URL in the finding.
 - Tell an absent source apart from a source that contradicts the plan.
 - When one root cause has several symptoms, or one defect repeats in several
   places, report one finding that names every locator and gives one fix. When a
