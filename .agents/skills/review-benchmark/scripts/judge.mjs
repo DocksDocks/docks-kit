@@ -699,11 +699,41 @@ function expandReadToolPaths(rawPath, realRoot) {
   return expanded.size ? [...expanded] : [trimmed];
 }
 
+function unwrapWholeListQuotes(raw) {
+  let current = raw.trim();
+  let unambiguous = true;
+  while (true) {
+    if (current.startsWith('@')) current = current.slice(1).trim();
+    if (
+      current.length >= 2 &&
+      (current[0] === '"' || current[0] === "'") &&
+      current[current.length - 1] === current[0]
+    ) {
+      const q = current[0];
+      const inner = current.slice(1, -1).trim();
+      if (inner.includes(q)) unambiguous = false;
+      current = inner;
+      continue;
+    }
+    break;
+  }
+  return { unwrapped: current, unambiguous };
+}
+
 function expandToolPaths(call, realRoot = null) {
   if (typeof call.path !== 'string' || !call.path.trim()) return [];
   const trimmed = call.path.trim();
   if (PATH_LIST_TOOLS.has(call.name)) {
+    const { unwrapped, unambiguous } = unwrapWholeListQuotes(trimmed);
+    if (unwrapped !== trimmed && unambiguous) {
+      const items = splitToolPathList(unwrapped);
+      return items.length ? items : [unwrapped];
+    }
     const items = splitToolPathList(trimmed);
+    if (unwrapped !== trimmed) {
+      const combined = [...new Set([...items, ...splitToolPathList(unwrapped)])];
+      return combined.length ? combined : [trimmed];
+    }
     return items.length ? items : [trimmed];
   }
   if (call.name === READ_TOOL) {

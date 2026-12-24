@@ -1200,6 +1200,127 @@ test('judgeReadScope allows public http(s) URLs and headless grep url-search res
     );
   }
 
+  const wholeQuotedForbiddenUrl = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: `"${forbiddenRepoUrl};https://bun.com/docs/runtime"`,
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    wholeQuotedForbiddenUrl.outside.some(
+      (entry) => entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit'),
+    ),
+    `whole-quoted forbidden URL: expected forbidden URL in ${JSON.stringify(wholeQuotedForbiddenUrl.outside)}`,
+  );
+  assert.ok(wholeQuotedForbiddenUrl.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const wholeQuotedOutsidePath = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: '"../secret.txt;https://bun.com/docs/runtime"',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    wholeQuotedOutsidePath.outside.some((entry) => entry.includes('../secret.txt')),
+    `whole-quoted outside path: expected ../secret.txt in ${JSON.stringify(wholeQuotedOutsidePath.outside)}`,
+  );
+  assert.ok(wholeQuotedOutsidePath.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const singleQuotedForbiddenList = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: `'${forbiddenRepoUrl};https://bun.com/docs/runtime'`,
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    singleQuotedForbiddenList.outside.some(
+      (entry) => entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit'),
+    ),
+    `single-quoted forbidden list: expected forbidden URL in ${JSON.stringify(singleQuotedForbiddenList.outside)}`,
+  );
+  assert.ok(singleQuotedForbiddenList.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const atPrefixedQuotedOutsideList = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: '@"../secret.txt;https://bun.com/docs/runtime"',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    atPrefixedQuotedOutsideList.outside.some((entry) => entry.includes('../secret.txt')),
+    `@-prefixed quoted outside list: expected ../secret.txt in ${JSON.stringify(atPrefixedQuotedOutsideList.outside)}`,
+  );
+  assert.ok(atPrefixedQuotedOutsideList.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const independentlyQuotedForbiddenList = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: `"code-1/snapshot/src/app.mjs";"${forbiddenRepoUrl}"`,
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    independentlyQuotedForbiddenList.outside.some((entry) => entry.includes('DocksDocks/docks-kit')),
+    `independently quoted forbidden list: expected forbidden URL in ${JSON.stringify(independentlyQuotedForbiddenList.outside)}`,
+  );
+  assert.ok(independentlyQuotedForbiddenList.outside.includes(`grep result: ${cachedDocFile}`));
+
+  put(viewDir, "code-1/snapshot/John's note.txt", 'note\n');
+  const wholeQuotedValidMixed = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: '"code-1/snapshot/src/app.mjs;https://bun.com"',
+        resultFiles: [cachedDocFile],
+      },
+      {
+        name: 'grep',
+        path: `"code-1/snapshot/John's note.txt;https://bun.com"`,
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.deepEqual(wholeQuotedValidMixed.outside, []);
+
+  const independentlyQuotedValidList = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: '"code-1/snapshot/src/app.mjs";"https://bun.com"',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(independentlyQuotedValidList.outside.includes(`grep result: ${cachedDocFile}`));
+
   const linkedSessionDir = path.join(root, 'runtime', 'judge-sessions', 'shard-linked');
   const linkedSessionFile = path.join(linkedSessionDir, 'judge.jsonl');
   const externalCacheDir = path.join(root, 'external-judge-cache');

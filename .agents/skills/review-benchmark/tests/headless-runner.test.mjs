@@ -1840,6 +1840,72 @@ test('evaluateHeadlessReadScope allows headless stem url-search grep results for
     );
   }
 
+  const mixedDisallowedGlobEntries = makeEntries(
+    [
+      {
+        type: 'toolCall',
+        id: 'g-mixed-bad-glob',
+        name: 'grep',
+        arguments: {
+          path: `${localAppPath};https://bun.com/docs/runtime/check`,
+          glob: '../**',
+          pattern: 'value',
+        },
+      },
+    ],
+    [
+      {
+        toolCallId: 'g-mixed-bad-glob',
+        details: { cwd: workDir, files: [redirectedCacheFile] },
+        content: [{ type: 'text', text: 'matched' }],
+      },
+    ],
+  );
+  const mixedDisallowedGlobScope = score.evaluateHeadlessReadScope(mixedDisallowedGlobEntries, {
+    runDir,
+    workDir,
+    caseDir,
+    family: 'code',
+    sessionFile,
+  });
+  assert.ok(
+    mixedDisallowedGlobScope.outside.includes(`grep result: ${redirectedCacheFile}`),
+    `disallowed glob: expected grep result violation in ${JSON.stringify(mixedDisallowedGlobScope.outside)}`,
+  );
+  assert.ok(
+    mixedDisallowedGlobScope.outside.includes('grep glob: ../**'),
+    `disallowed glob: expected grep glob violation in ${JSON.stringify(mixedDisallowedGlobScope.outside)}`,
+  );
+
+  const mixedDotDotPatternEntries = makeEntries(
+    [
+      {
+        type: 'toolCall',
+        id: 'g-mixed-dotdot-pattern',
+        name: 'grep',
+        arguments: {
+          path: `${localAppPath};https://bun.com/docs/runtime/check`,
+          pattern: '..',
+        },
+      },
+    ],
+    [
+      {
+        toolCallId: 'g-mixed-dotdot-pattern',
+        details: { cwd: workDir, files: [redirectedCacheFile] },
+        content: [{ type: 'text', text: 'matched' }],
+      },
+    ],
+  );
+  const mixedDotDotPatternScope = score.evaluateHeadlessReadScope(mixedDotDotPatternEntries, {
+    runDir,
+    workDir,
+    caseDir,
+    family: 'code',
+    sessionFile,
+  });
+  assert.deepEqual(mixedDotDotPatternScope.outside, []);
+
   const linkedFile = path.join(stemCacheDir, 'abcd1234.md');
   fs.symlinkSync(outsideSecret, linkedFile);
   const linkedFileEntries = makeEntries(
