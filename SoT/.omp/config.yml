@@ -31,7 +31,7 @@ modelRoles:
   designer: anthropic/claude-opus-5-6:high
   plan: anthropic/claude-opus-5-6:xhigh
   commit: openai-codex/gpt-6-luna:medium
-  task: anthropic/claude-opus-5-6:high
+  task: anthropic/claude-opus-5-6:medium
   vision: anthropic/claude-opus-5-6:medium
   tiny: openai-codex/gpt-6-luna:low
   default: anthropic/claude-opus-5-6:high
