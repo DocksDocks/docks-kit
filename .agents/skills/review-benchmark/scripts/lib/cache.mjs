@@ -4,6 +4,7 @@ import path from 'node:path';
 
 const RUN_CACHE_SCHEMA_VERSION = 1;
 const JUDGMENT_CACHE_SCHEMA_VERSION = 1;
+const VERIFIER_CACHE_SCHEMA_VERSION = 1;
 
 function canonicalize(value) {
   if (Array.isArray(value)) return value.map(canonicalize);
@@ -57,6 +58,10 @@ export function runCacheKey(identity) {
 
 export function judgmentCacheKey(identity) {
   return sha256Hex({ schemaVersion: JUDGMENT_CACHE_SCHEMA_VERSION, ...identity });
+}
+
+export function verifierCacheKey(identity) {
+  return sha256Hex({ schemaVersion: VERIFIER_CACHE_SCHEMA_VERSION, ...identity });
 }
 
 function cacheFilePath(ws, namespace, key) {

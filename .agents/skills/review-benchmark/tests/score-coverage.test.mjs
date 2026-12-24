@@ -628,3 +628,324 @@ test('manager writes one manager prompt per round with findings, and names lists
   ].join('\n');
   assert.deepEqual(score.managerVerdicts(text), { [`${LOOP_R1}#1`]: 'rejected', [`${LOOP_R1}#2`]: 'rejected' });
 });
+
+test('managerVerdicts parses keep, downgrade, and reject tokens with optional backticks', () => {
+  const id = (n) => `code-7/C1-low/run-1/full#${n}`;
+  const text = [
+    `- \`${id(1)}\`: keep - src/a.mjs:1 confirmed.`,
+    `- \`${id(2)}\`: \`downgrade\` - style preference only.`,
+    `- ${id(3)}: \`reject\` - guarded at src/b.mjs:4.`,
+    `- \`${id(4)}\`: \`keep\` - real bug.`,
+    `- \`${id(5)}\`: keeping - should not match.`,
+    `- \`${id(6)}\`: \`reproduced\` - legacy token in backticks.`,
+    `- \`${id(7)}\`: \`rejected\` - legacy rejected in backticks.`,
+  ].join('\n');
+  assert.deepEqual(score.managerVerdicts(text), {
+    [id(1)]: 'keep',
+    [id(2)]: 'downgrade',
+    [id(3)]: 'reject',
+    [id(4)]: 'keep',
+    [id(6)]: 'reproduced',
+    [id(7)]: 'rejected',
+  });
+});
+
+test('managerStage rejects out-of-scope verifier reads and stageTable adds quality-aware verifier rows when quality-rated', () => {
+  const fixture = gridFixture({ 'code-7': { split: 'dev', known: ['D1', 'D2'] } }, [
+    {
+      case: 'code-7',
+      config: 'low',
+      arm: 'C1',
+      single: true,
+      rounds: [[100, 1000, 'full', 0, ['D1', 'D2', 'valid', 'valid', 'valid', 'valid', 'wrong', 'wrong']]],
+    },
+    {
+      case: 'code-7',
+      config: 'low',
+      arm: 'B0',
+      single: true,
+      rounds: [[100, 1000, 'full', 0, ['D1']]],
+    },
+  ]);
+
+  const c1Findings = fixture.findings.findings.filter((entry) => entry.arm === 'C1-low');
+  const validFindings = c1Findings.filter(
+    (entry) =>
+      fixture.judgments.adjudications.some((adj) => adj.finding === entry.blind && adj.rating === 'valid'),
+  );
+  const qualities = ['defect', 'defect', 'plausible', 'nit'];
+  validFindings.forEach((finding, index) => {
+    const adj = fixture.judgments.adjudications.find((entry) => entry.finding === finding.blind);
+    adj.quality = qualities[index];
+  });
+
+  const id = (n) => `code-7/C1-low/run-1/full#${n}`;
+  const c1Meta = fixture.metas['code-7/C1-low/run-1'];
+  c1Meta.managerConfig = MANAGER_SETTING;
+  c1Meta.managerVerdicts = {
+    [id(1)]: 'keep',
+    [id(2)]: 'reject',
+    [id(3)]: 'keep',
+    [id(4)]: 'reject',
+    [id(5)]: 'downgrade',
+    [id(6)]: 'downgrade',
+    [id(7)]: 'reject',
+    [id(8)]: 'keep',
+  };
+  c1Meta.manager = {
+    agents: {
+      'manager-1': {
+        ...provenCost(MANAGER_SETTING, 14.5, 420),
+        costUsd: 0.0125,
+        readScope: { outside: [] },
+      },
+    },
+  };
+
+  const scores = scoreRuns(fixture);
+  const c1Run = scores.runs.find((run) => run.arm === 'C1-low');
+  assert.equal(c1Run.manager.status, 'complete');
+  assert.deepEqual(c1Run.manager.kept, ['D1']);
+  assert.equal(c1Run.manager.rejectedTrue, 4);
+  assert.equal(c1Run.manager.rejectedKnown, 1);
+  assert.equal(c1Run.manager.keptDefects, 1);
+  assert.equal(c1Run.manager.rejectedDefects, 1);
+  assert.equal(c1Run.manager.rejectedPlausible, 1);
+  assert.equal(c1Run.manager.rejectedNits, 1);
+  assert.equal(c1Run.manager.rejectedWrong, 1);
+  assert.equal(c1Run.manager.keptWrong, 1);
+  assert.equal(c1Run.manager.downgraded, 2);
+  assert.equal(c1Run.manager.verifierSeconds, 14.5);
+  assert.equal(c1Run.manager.verifierCostUsd, 0.0125);
+
+  const report = renderReport(scores);
+  assert.deepEqual(tableAfter(report, '### Stages: dev'), [
+    '| Measure | B0-low | C1-low |',
+    '|---|---:|---:|',
+    '| Runs | 1 | 1 |',
+    '| Runs with a complete manager stage | 0 | 1 |',
+    '| Raw recall | 0.50 | 1.00 |',
+    '| Kept recall | n/a | 0.50 |',
+    '| Final loop recall | n/a | n/a |',
+    '| True findings rejected per run | n/a | 4.00 |',
+    '| Known defects rejected per run | n/a | 1.00 |',
+    '| Kept extra defects per run | n/a | 1.00 |',
+    '| Extra defects rejected per run | n/a | 1.00 |',
+    '| Extra plausible rejected per run | n/a | 1.00 |',
+    '| Extra nits rejected per run | n/a | 1.00 |',
+    '| Wrong rejected per run | n/a | 1.00 |',
+    '| Wrong kept per run | n/a | 1.00 |',
+    '| Verifier seconds median | n/a | 14.5 |',
+    '| Verifier cost USD total | n/a | $0.0125 |',
+  ]);
+
+  c1Meta.manager.agents['manager-1'].readScope = { outside: ['/etc/passwd'] };
+  const escaped = scoreRuns(fixture).runs.find((run) => run.arm === 'C1-low');
+  assert.equal(escaped.manager.status, 'incomplete');
+  assert.deepEqual(escaped.manager.reasons, ['manager-1: read outside its inputs: /etc/passwd']);
+});
+
+test('MANAGER_VERDICT rejects hyphen or dot suffixes and mismatched backticks while accepting clean separators', () => {
+  const id = (n) => `code-7/C1-low/run-1/full#${n}`;
+  const text = [
+    `- \`${id(1)}\`: \`keep\` - confirmed.`,
+    `- ${id(2)}: downgrade. style only.`,
+    `- \`${id(3)}\`: reject, guarded.`,
+    `- ${id(4)}: reproduced; verified.`,
+    `- ${id(5)}: rejected`,
+    `- \`${id(6)}\`: keep-alive - should not match.`,
+    `- \`${id(7)}\`: keeping - should not match.`,
+    `- \`${id(8)}: keep - mismatched opening id backtick.`,
+    `- ${id(9)}\`: keep - mismatched closing id backtick.`,
+    `- ${id(10)}: \`keep - mismatched opening verdict backtick.`,
+    `- ${id(11)}: keep\` - mismatched closing verdict backtick.`,
+    `- \`${id(12)}\`: keep.`,
+    `- \`${id(13)}\`: keep. evidence`,
+    `- \`${id(14)}\`: keep.alive - should not match.`,
+  ].join('\n');
+  assert.deepEqual(score.managerVerdicts(text), {
+    [id(1)]: 'keep',
+    [id(2)]: 'downgrade',
+    [id(3)]: 'reject',
+    [id(4)]: 'reproduced',
+    [id(5)]: 'rejected',
+    [id(12)]: 'keep',
+    [id(13)]: 'keep',
+  });
+});
+
+test('managerVerdicts splits lines on CR, LS, and PS separators', () => {
+  const id = (n) => `code-7/C1-low/run-1/full#${n}`;
+  const text =
+    `- \`${id(1)}\`: keep - confirmed.\r` +
+    `- \`${id(1)}\`: reject - contradicted by src/app.mjs:1\u2028` +
+    `- \`${id(2)}\`: keep - first.\u2028` +
+    `- \`${id(2)}\`: downgrade - nit.\u2029` +
+    `- \`${id(3)}\`: keep -\u2029` +
+    `- \`${id(3)}\`: reject - false positive.\r\n` +
+    `- \`${id(4)}\`: keep - valid.`;
+  assert.deepEqual(score.managerVerdicts(text), {
+    [id(1)]: 'reject',
+    [id(2)]: 'downgrade',
+    [id(3)]: 'reject',
+    [id(4)]: 'keep',
+  });
+});
+
+test('managerStage rejectedKnown counts distinct lost known defects across duplicates, loops, and multi-defect findings', () => {
+  const fixture = gridFixture({ 'code-7': { split: 'dev', known: ['D1', 'D2'] } }, [
+    {
+      case: 'code-7',
+      config: 'low',
+      arm: 'C1',
+      single: true,
+      rounds: [[100, 1000, 'full', 0, ['D1', 'D1']]],
+    },
+    {
+      case: 'code-7',
+      config: 'low',
+      arm: 'C3',
+      rounds: [
+        [100, 1000, 'full', 0, ['D1']],
+        [100, 1000, 'delta', 0, ['D1']],
+      ],
+    },
+    {
+      case: 'code-7',
+      config: 'low',
+      arm: 'B0',
+      single: true,
+      rounds: [[100, 1000, 'full', 0, ['D1']]],
+    },
+  ]);
+
+  const c1Meta = fixture.metas['code-7/C1-low/run-1'];
+  c1Meta.managerConfig = MANAGER_SETTING;
+  c1Meta.managerVerdicts = {
+    'code-7/C1-low/run-1/full#1': 'keep',
+    'code-7/C1-low/run-1/full#2': 'reject',
+  };
+  c1Meta.manager = { agents: { 'manager-1': { ...provenCost(MANAGER_SETTING, 10, 200), readScope: { outside: [] } } } };
+
+  fixture.metas['code-7/C3-low/run-1/round-1'].managerConfig = MANAGER_SETTING;
+  for (const round of [1, 2]) {
+    const rMeta = fixture.metas[`code-7/C3-low/run-1/round-${round}`];
+    rMeta.managerVerdicts = { [`code-7/C3-low/run-1/round-${round}/full#1`]: 'reject' };
+    rMeta.manager = { agents: { 'manager-1': { ...provenCost(MANAGER_SETTING, 8, 150), readScope: { outside: [] } } } };
+  }
+
+  const b0Finding = fixture.findings.findings.find((entry) => entry.arm === 'B0-low');
+  fixture.judgments.matches.push({ finding: b0Finding.blind, known: 'D2', verdict: 'match' });
+  const b0Meta = fixture.metas['code-7/B0-low/run-1'];
+  b0Meta.managerConfig = MANAGER_SETTING;
+  b0Meta.managerVerdicts = { [b0Finding.id]: 'reject' };
+  b0Meta.manager = { agents: { 'manager-1': { ...provenCost(MANAGER_SETTING, 9, 180), readScope: { outside: [] } } } };
+
+  const scores = scoreRuns(fixture);
+  const byArm = Object.fromEntries(scores.runs.map((run) => [run.arm, run]));
+
+  assert.deepEqual(byArm['C1-low'].found, ['D1']);
+  assert.deepEqual(byArm['C1-low'].manager.kept, ['D1']);
+  assert.equal(byArm['C1-low'].manager.rejectedKnown, 0);
+
+  assert.deepEqual(byArm['C3-low'].found, ['D1']);
+  assert.deepEqual(byArm['C3-low'].manager.kept, []);
+  assert.equal(byArm['C3-low'].manager.rejectedKnown, 1);
+
+  assert.deepEqual(byArm['B0-low'].found, ['D1', 'D2']);
+  assert.deepEqual(byArm['B0-low'].manager.kept, []);
+  assert.equal(byArm['B0-low'].manager.rejectedKnown, 2);
+
+  for (const run of scores.runs) {
+    assert.equal(run.found.length - run.manager.rejectedKnown, run.manager.kept.length);
+  }
+});
+
+test('managerStage sets verifierSeconds to null on 0-finding runs and excludes them from Verifier seconds median', () => {
+  const fixture = gridFixture(
+    {
+      'code-7': { split: 'dev', known: ['D1'] },
+      'code-8': { split: 'dev', known: ['D2'] },
+      'code-9': { split: 'dev', known: ['D3'] },
+    },
+    [
+      {
+        case: 'code-7',
+        config: 'low',
+        arm: 'C1',
+        single: true,
+        rounds: [[100, 1000, 'full', 0, ['D1', 'valid']]],
+      },
+      {
+        case: 'code-8',
+        config: 'low',
+        arm: 'C1',
+        single: true,
+        rounds: [[100, 1000, 'full', 0, []]],
+      },
+      {
+        case: 'code-9',
+        config: 'low',
+        arm: 'C1',
+        single: true,
+        rounds: [[100, 1000, 'full', 0, []]],
+      },
+      {
+        case: 'code-7',
+        config: 'low',
+        arm: 'B0',
+        single: true,
+        rounds: [[100, 1000, 'full', 0, []]],
+      },
+      {
+        case: 'code-8',
+        config: 'low',
+        arm: 'B0',
+        single: true,
+        rounds: [[100, 1000, 'full', 0, []]],
+      },
+    ],
+  );
+
+  const validExtra = fixture.findings.findings.find(
+    (entry) =>
+      entry.arm === 'C1-low' &&
+      fixture.judgments.adjudications.some((adj) => adj.finding === entry.blind && adj.rating === 'valid'),
+  );
+  fixture.judgments.adjudications.find((adj) => adj.finding === validExtra.blind).quality = 'defect';
+
+  const c1Meta7 = fixture.metas['code-7/C1-low/run-1'];
+  c1Meta7.managerConfig = MANAGER_SETTING;
+  c1Meta7.managerVerdicts = {
+    'code-7/C1-low/run-1/full#1': 'keep',
+    'code-7/C1-low/run-1/full#2': 'keep',
+  };
+  c1Meta7.manager = {
+    agents: {
+      'manager-1': {
+        ...provenCost(MANAGER_SETTING, 12.0, 300),
+        costUsd: 0.01,
+        readScope: { outside: [] },
+      },
+    },
+  };
+  for (const key of ['code-8/C1-low/run-1', 'code-9/C1-low/run-1', 'code-7/B0-low/run-1', 'code-8/B0-low/run-1']) {
+    fixture.metas[key].managerConfig = MANAGER_SETTING;
+  }
+
+  const scores = scoreRuns(fixture);
+  const zeroFindingRuns = scores.runs.filter(
+    (run) => run.arm === 'B0-low' || (run.arm === 'C1-low' && run.case !== 'code-7'),
+  );
+  assert.equal(zeroFindingRuns.length, 4);
+  for (const run of zeroFindingRuns) {
+    assert.equal(run.manager.status, 'complete');
+    assert.equal(run.manager.verifierSeconds, null);
+  }
+  const withFindings = scores.runs.find((run) => run.arm === 'C1-low' && run.case === 'code-7');
+  assert.equal(withFindings.manager.verifierSeconds, 12);
+
+  const report = renderReport(scores);
+  const stageRows = tableAfter(report, '### Stages: dev');
+  assert.ok(stageRows.includes('| Verifier seconds median | n/a | 12.0 |'), `unexpected stage table:\n${stageRows.join('\n')}`);
+});
