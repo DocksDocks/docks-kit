@@ -963,6 +963,7 @@ export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } =
   const outside = [];
   const missing = [];
   for (const call of toolCalls ?? []) {
+    let callViolated = false;
     const name = call?.name ?? '';
     if (!ALLOWED_JUDGE_TOOLS.has(name)) {
       outside.push(`disallowed tool: ${name}`);
@@ -990,6 +991,7 @@ export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } =
         hasDisallowedBraceBranch(unprefixed, realRoot) ||
         (path.isAbsolute(unprefixed) && !isInsideRoot(unprefixed, realRoot))
       ) {
+        callViolated = true;
         outside.push(`${name} ${patternKey}: ${trimmed}`);
       }
     }
@@ -1002,13 +1004,22 @@ export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } =
         !/[,\s"']/.test(normalizedTarget) &&
         (failedCall || isSkippedMissingTarget(rawTarget, normalizedTarget, skippedMissing, realRoot));
       const result = checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache, { allowMissingInView });
-      if (result?.violation) outside.push(result.violation);
-      else if (result?.missing) missing.push(result.missing);
+      if (result?.violation) {
+        callViolated = true;
+        outside.push(result.violation);
+      } else if (result?.missing) missing.push(result.missing);
     }
+    const webTargets = name === GREP_TOOL ? rawPaths.filter((target) => /^https?:\/\//i.test(target)) : [];
     if (SEARCH_TOOLS.has(name)) {
       for (const resultFile of call.resultFiles ?? []) {
         if (/^(?:artifact|local):\/\//i.test(resultFile)) continue;
-        if (name === GREP_TOOL && urlCache !== null && isAllowedHeadlessUrlCacheResult(resultFile, rawPaths, urlCache)) {
+        if (
+          name === GREP_TOOL &&
+          urlCache !== null &&
+          !callViolated &&
+          webTargets.length > 0 &&
+          isAllowedHeadlessUrlCacheResult(resultFile, webTargets, urlCache)
+        ) {
           continue;
         }
         const result = checkJudgeLocalTarget(resultFile, `${name} result`, realRoot, urlCache);

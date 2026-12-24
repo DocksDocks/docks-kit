@@ -5449,20 +5449,11 @@ export function readScope(
     // before the rules above: a transcript folder can lie under an allowed folder, such as `snapshot/`. The cache names
     // of the call are computed once, at its first result file in the cache.
     const inCache = (item) => urlCache !== null && inUrlCache(item, cwd, urlCache);
-    let pageNames;
-    const cachedPage = (file) => {
-      if (name !== GREP_TOOL || insideBenchmark(file)) return false;
-      if (urlCache.isolatedSession === true) {
-        if (pageNames === undefined) pageNames = allowedGrepPages(targets);
-        return pageNames !== null && cachedWebPage(file, null, urlCache);
-      }
-      if (pageNames === undefined) pageNames = grepPageNames(targets);
-      return pageNames !== null && cachedWebPage(file, pageNames, urlCache);
-    };
-    for (const file of shown) {
-      if (!(inCache(file) ? cachedPage(file) : targetAllowed(file, cwd, rules))) outside.add(`${name} result: ${file}`);
-    }
+    let callRefused = false;
     if (!targets.length) {
+      for (const file of shown) {
+        if (!(inCache(file) ? false : targetAllowed(file, cwd, rules))) outside.add(`${name} result: ${file}`);
+      }
       if (SEARCH_TOOLS.has(name)) outside.add(`${name} without a path`);
       continue;
     }
@@ -5470,11 +5461,12 @@ export function readScope(
     // `missing`. Else each refused path that can exist goes to `outside`, a member of a group by its own path, and the
     // group label goes to neither list. A successful call gives its target, a group by its label, to `outside`. The
     // missing targets of this call are kept apart until its alternatives pass ends, so that pass clears only them.
+    const callOutside = [];
     const callMissing = new Set();
     const refuse = (target, refused) => {
-      if (!error) outside.add(target);
+      if (!error) callOutside.push(target);
       else if (refused.every((part) => pathMissing(part, cwd, probe))) callMissing.add(target);
-      else for (const part of refused) if (!pathMissing(part, cwd, probe)) outside.add(part);
+      else for (const part of refused) if (!pathMissing(part, cwd, probe)) callOutside.push(part);
     };
     const searches = SEARCH_TOOLS.has(name);
     const verdicts = new Map();
@@ -5499,12 +5491,18 @@ export function readScope(
         for (const part of parts) alternatives.push([part, false, target]);
         const opened = distinct(parts.map((part) => ompTargetPath(part, name, probe)));
         const refused = opened.filter((part) => !check(part));
-        if (refused.length) refuse(target, refused);
+        if (refused.length) {
+          callRefused = true;
+          refuse(target, refused);
+        }
         continue;
       }
       const read = ompTargetPath(target, name, probe);
       alternatives.push([target, false, read]);
-      if (!check(read)) refuse(read, [read]);
+      if (!check(read)) {
+        callRefused = true;
+        refuse(read, [read]);
+      }
     }
     // Every other path that the call can name and that exists now must be allowed too, so the scope does not depend on
     // which of them omp opened (see pathInterpretations), and so must each existing backing file of these texts and of
@@ -5522,10 +5520,29 @@ export function readScope(
     ];
     for (const [item, label] of others) {
       if (check(item)) continue;
-      outside.add(item);
+      callRefused = true;
+      callOutside.push(item);
       callMissing.delete(item);
       if (label !== undefined) callMissing.delete(label);
     }
+    let pageNames;
+    const cachedPage = (file) => {
+      if (name !== GREP_TOOL || insideBenchmark(file)) return false;
+      if (urlCache.isolatedSession === true) {
+        if (callRefused) return false;
+        if (pageNames === undefined) {
+          const webTargets = targets.filter((target) => WEB_SCHEMES.has(uriScheme(target)));
+          pageNames = allowedGrepPages(webTargets);
+        }
+        return pageNames !== null && cachedWebPage(file, null, urlCache);
+      }
+      if (pageNames === undefined) pageNames = grepPageNames(targets);
+      return pageNames !== null && cachedWebPage(file, pageNames, urlCache);
+    };
+    for (const file of shown) {
+      if (!(inCache(file) ? cachedPage(file) : targetAllowed(file, cwd, rules))) outside.add(`${name} result: ${file}`);
+    }
+    for (const item of callOutside) outside.add(item);
     for (const target of callMissing) missing.add(target);
   }
   const scope = { outside: [...outside] };

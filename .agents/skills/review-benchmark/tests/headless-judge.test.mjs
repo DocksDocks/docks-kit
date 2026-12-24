@@ -1091,18 +1091,114 @@ test('judgeReadScope allows public http(s) URLs and headless grep url-search res
   );
   assert.ok(forbiddenUrlGrep.outside.includes(`grep result: ${cachedDocFile}`));
 
+  const allowedDocUrl =
+    'https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues';
+  const forbiddenRepoUrl = 'https://github.com/DocksDocks/docks-kit/blob/main/README.md';
   const mixedTargetGrep = judgeReadScope(
     [
       {
         name: 'grep',
-        path: 'code-1/snapshot/src/app.mjs;https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/about-issues',
-        resultFiles: [cachedDocFile],
+        path: `code-1/snapshot/src/app.mjs;${allowedDocUrl}`,
+        resultFiles: [cachedDocFile, path.join(viewDir, 'code-1/snapshot/src/app.mjs')],
       },
     ],
     viewDir,
     { sessionFile },
   );
-  assert.deepEqual(mixedTargetGrep.outside, [`grep result: ${cachedDocFile}`]);
+  assert.deepEqual(mixedTargetGrep.outside, []);
+
+  put(viewDir, 'code-1/case.json', '{"id":"code-1"}\n');
+  const rejectedMixedCalls = [
+    {
+      label: 'forbidden URL plus allowed URL',
+      call: {
+        name: 'grep',
+        path: `${forbiddenRepoUrl};${allowedDocUrl}`,
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'outside local path plus allowed URL',
+      call: {
+        name: 'grep',
+        path: `../secret.txt;${allowedDocUrl}`,
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'direct url-search path plus allowed URL',
+      call: {
+        name: 'grep',
+        path: `${cachedDocFile};${allowedDocUrl}`,
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'forbidden in-view file plus allowed URL',
+      call: {
+        name: 'grep',
+        path: `code-1/case.json;${allowedDocUrl}`,
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'bad scheme plus allowed URL',
+      call: {
+        name: 'grep',
+        path: `file:///etc/passwd;${allowedDocUrl}`,
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'traversal glob plus valid mixed path',
+      call: {
+        name: 'grep',
+        path: `code-1/snapshot/src/app.mjs;${allowedDocUrl}`,
+        glob: '../**',
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'quoted URL plus local path',
+      call: {
+        name: 'grep',
+        path: `code-1/snapshot/src/app.mjs;"${allowedDocUrl}"`,
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'local-only path returning url-search file',
+      call: {
+        name: 'grep',
+        path: 'code-1/snapshot/src/app.mjs',
+        resultFiles: [cachedDocFile],
+      },
+      expectedResultOutside: `grep result: ${cachedDocFile}`,
+    },
+    {
+      label: 'symlink inside urlCache with valid mixed path',
+      call: {
+        name: 'grep',
+        path: `code-1/snapshot/src/app.mjs;${allowedDocUrl}`,
+        resultFiles: [symlinkedCacheFile],
+      },
+      expectedResultOutside: `grep result: ${symlinkedCacheFile}`,
+    },
+  ];
+  for (const { label, call, expectedResultOutside } of rejectedMixedCalls) {
+    const scope = judgeReadScope([call], viewDir, { sessionFile });
+    assert.ok(
+      scope.outside.includes(expectedResultOutside),
+      `${label}: expected ${expectedResultOutside} in ${JSON.stringify(scope.outside)}`,
+    );
+  }
 
   const linkedSessionDir = path.join(root, 'runtime', 'judge-sessions', 'shard-linked');
   const linkedSessionFile = path.join(linkedSessionDir, 'judge.jsonl');
