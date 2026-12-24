@@ -5,7 +5,7 @@
     "curl":   { "kind": "check", "note": "installer transport for the Bun bootstrap on every host (install.sh on POSIX, install.ps1 on Windows); probed only when Bun is missing" },
     "git":    { "kind": "check", "note": "omp plugin marketplaces (omp clones them) + kit checkout updates" },
     "npm":    { "kind": "check", "note": "npm-global installer; `docks-kit update` uses it for an npm-installed kit" },
-    "omp":    { "kind": "check", "floor": "19.8.11", "verified": "19.8.11",
+    "omp":    { "kind": "check", "floor": "19.8.14", "verified": "19.8.14",
                 "upstream": { "github": "can1357/oh-my-pi", "tagPrefix": "v" },
                 "note": "Oh My Pi harness (https://github.com/can1357/oh-my-pi); `omp update` or the manager that owns the install upgrades it, sync never installs it, and sync needs it only for the marketplace and plugin passes" },
     "bun":    { "kind": "managed", "floor": "1.5.0", "verified": "1.5.0",
