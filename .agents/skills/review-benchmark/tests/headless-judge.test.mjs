@@ -3562,3 +3562,457 @@ test('runHeadlessJudge preserves judgments.json and per-pass servedModels and se
   assert.deepEqual(migrated.passes[1].servedModels, ['anthropic/claude-opus-5-6']);
   assert.deepEqual(migrated.passes[1].servedEfforts, ['high']);
 });
+
+test('runHeadlessJudge sums mixed-model assistant turns and side calls without double counting stdout', async () => {
+  const root = makeTempRoot();
+  const makeMixedOmp = ({ includeSideCall = false }) => {
+    const script = path.join(root, `mock-mixed-${Math.random().toString(36).slice(2, 8)}.mjs`);
+    const code = `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const includeSideCall = ${JSON.stringify(includeSideCall)};
+const version = ${JSON.stringify(VERIFIED_OMP)};
+const getFlag = (flag) => {
+  const idx = args.indexOf(flag);
+  return idx >= 0 ? args[idx + 1] : null;
+};
+const modelSelector = getFlag('--model') ?? 'anthropic/claude-opus-5-6';
+const thinking = getFlag('--thinking') ?? 'high';
+const sessionDir = getFlag('--session-dir');
+const cwd = getFlag('--cwd') ?? process.cwd();
+const prompt = args[args.length - 1] ?? '';
+const shardMatch = /Shard input file: ([^\\n]+)/.exec(prompt);
+const shard = JSON.parse(fs.readFileSync(path.join(cwd, shardMatch[1].trim()), 'utf8'));
+
+const matches = [];
+const reargued = [];
+const adjudications = [];
+for (const c of shard.cases) {
+  for (const r of c.runs) {
+    const matched = new Set();
+    for (const pair of r.pairs) {
+      const f = r.findings.find((item) => item.finding === pair.finding);
+      const isMatch = f && f.locator.includes('src/app.mjs');
+      matches.push({
+        finding: pair.finding,
+        known: pair.known,
+        verdict: isMatch ? 'match' : 'no',
+        reason: isMatch ? 'Same constant bug in src/app.mjs.' : 'Different location.',
+      });
+      if (isMatch) matched.add(pair.finding);
+    }
+    for (const pair of r.protectedPairs ?? []) {
+      reargued.push({
+        finding: pair.finding,
+        protected: pair.protected,
+        verdict: 'no',
+        reason: 'Does not challenge Goal layout.',
+      });
+    }
+    for (const f of r.findings) {
+      if (!matched.has(f.finding)) {
+        adjudications.push({
+          finding: f.finding,
+          rating: 'wrong',
+          reason: 'src/other.mjs does not exist in snapshot.',
+        });
+      }
+    }
+  }
+}
+
+const slash = modelSelector.indexOf('/');
+const provider = modelSelector.slice(0, slash);
+const modelId = modelSelector.slice(slash + 1);
+const replyText = JSON.stringify({ matches, reargued, adjudications });
+
+const requestedToolMsg = {
+  role: 'assistant',
+  provider,
+  model: modelId,
+  serviceTier: 'default',
+  stopReason: 'toolUse',
+  usage: { input: 200, cacheRead: 40, cacheWrite: 10, output: 30, cost: { total: 0.006 } },
+  content: [{ type: 'toolCall', id: 'tc1', name: 'read', arguments: { path: 'code-1/snapshot/src/app.mjs:1+5' } }],
+};
+const fallbackFinalMsg = {
+  role: 'assistant',
+  provider: 'google',
+  model: 'gemini-3-pro',
+  serviceTier: 'default',
+  stopReason: 'stop',
+  usage: { input: 300, cacheRead: 50, cacheWrite: 0, output: 120, cost: { total: 0.019 } },
+  content: [{ type: 'text', text: replyText }],
+};
+const sideCallEntries = includeSideCall
+  ? [
+      {
+        type: 'model_usage',
+        timestamp: '2026-12-23T12:10:03.500Z',
+        runtime: { version },
+        purpose: 'discarded-turn',
+        provider: 'google',
+        model: 'gemini-3-pro',
+        usage: { input: 160, cacheRead: 20, cacheWrite: 0, output: 20, cost: { total: 0.008 } },
+      },
+    ]
+  : [];
+
+const entries = [
+  { type: 'session', version: 1 },
+  { type: 'model_change', model: modelSelector, runtime: { version } },
+  { type: 'thinking_level_change', thinkingLevel: thinking, runtime: { version } },
+  {
+    type: 'message',
+    timestamp: '2026-12-23T12:10:00.000Z',
+    runtime: { version },
+    message: { role: 'user', content: 'judge' },
+  },
+  { type: 'message', timestamp: '2026-12-23T12:10:02.000Z', runtime: { version }, message: requestedToolMsg },
+  ...sideCallEntries,
+  { type: 'message', timestamp: '2026-12-23T12:10:05.000Z', runtime: { version }, message: fallbackFinalMsg },
+];
+
+fs.mkdirSync(sessionDir, { recursive: true });
+fs.writeFileSync(path.join(sessionDir, 'judge.jsonl'), entries.map((item) => JSON.stringify(item)).join('\\n') + '\\n');
+for (const message of [requestedToolMsg, fallbackFinalMsg]) {
+  console.log(JSON.stringify({ type: 'message_end', message }));
+}
+process.exit(0);
+`;
+    fs.writeFileSync(script, code);
+    fs.chmodSync(script, 0o755);
+    return script;
+  };
+
+  const { ws: wsMixed, casesDir: casesMixed } = buildJudgableWorkspace(path.join(root, 'mixed'));
+  const mixedOpts = parseJudgeArgs([
+    '--ws',
+    wsMixed,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesMixed,
+  ]);
+  const mixedMeta = await runHeadlessJudge(mixedOpts, { ompBin: makeMixedOmp({ includeSideCall: false }) });
+  assert.equal(mixedMeta.status, 'complete');
+  assert.equal(mixedMeta.tokens, 750);
+  assert.equal(mixedMeta.costUsd, 0.025);
+  assert.equal(mixedMeta.seconds, 5);
+  assert.equal(mixedMeta.cumulativeTokens, 750);
+  assert.equal(mixedMeta.cumulativeCostUsd, 0.025);
+  assert.deepEqual(mixedMeta.servedModels, ['anthropic/claude-opus-5-6', 'google/gemini-3-pro']);
+
+  const { ws: wsSide, casesDir: casesSide } = buildJudgableWorkspace(path.join(root, 'mixed-side'));
+  const sideOpts = parseJudgeArgs([
+    '--ws',
+    wsSide,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesSide,
+  ]);
+  const sideMeta = await runHeadlessJudge(sideOpts, { ompBin: makeMixedOmp({ includeSideCall: true }) });
+  assert.equal(sideMeta.status, 'complete');
+  assert.equal(sideMeta.tokens, 950);
+  assert.equal(sideMeta.costUsd, 0.033);
+  assert.equal(sideMeta.seconds, 5);
+  assert.equal(sideMeta.cumulativeTokens, 950);
+  assert.equal(sideMeta.cumulativeCostUsd, 0.033);
+
+  const { ws: wsRetry, casesDir: casesRetry } = buildJudgableWorkspace(path.join(root, 'mixed-retry'));
+  const retryCounter = path.join(root, 'mixed-retry.count');
+  const retryOmp = writeMockJudgeOmp(root, {
+    mode: 'preamble-empty-once',
+    servedFallbackModel: 'google/gemini-3-pro',
+    counterFile: retryCounter,
+  });
+  const retryOpts = parseJudgeArgs([
+    '--ws',
+    wsRetry,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesRetry,
+  ]);
+  const retryMeta = await runHeadlessJudge(retryOpts, { ompBin: retryOmp });
+  assert.equal(retryMeta.retries, 1);
+  assert.equal(retryMeta.discardedShards, 1);
+  assert.equal(retryMeta.discardedTokens, 970);
+  assert.equal(retryMeta.discardedCostUsd, 0.02);
+  assert.equal(retryMeta.tokens, 770);
+  assert.equal(retryMeta.costUsd, 0.03);
+  assert.equal(retryMeta.cumulativeTokens, 1740);
+  assert.equal(retryMeta.cumulativeCostUsd, 0.05);
+});
+
+test('runHeadlessJudge recovers fallback-model and userless truncated JSONL usage with empty stdout across exit codes', async () => {
+  const root = makeTempRoot();
+  const makeFallbackTruncatedOmp = ({ exitCode, includeUser, includeRequested }) => {
+    const script = path.join(root, `mock-fb-trunc-${Math.random().toString(36).slice(2, 8)}.mjs`);
+    const code = `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const exitCode = ${JSON.stringify(exitCode)};
+const includeUser = ${JSON.stringify(includeUser)};
+const includeRequested = ${JSON.stringify(includeRequested)};
+const version = ${JSON.stringify(VERIFIED_OMP)};
+const getFlag = (flag) => {
+  const idx = args.indexOf(flag);
+  return idx >= 0 ? args[idx + 1] : null;
+};
+const modelSelector = getFlag('--model') ?? 'anthropic/claude-opus-5-6';
+const thinking = getFlag('--thinking') ?? 'high';
+const sessionDir = getFlag('--session-dir');
+const slash = modelSelector.indexOf('/');
+const provider = modelSelector.slice(0, slash);
+const modelId = modelSelector.slice(slash + 1);
+
+const lines = [
+  JSON.stringify({ type: 'session', version: 1 }),
+  JSON.stringify({ type: 'model_change', model: modelSelector, runtime: { version } }),
+  JSON.stringify({ type: 'thinking_level_change', thinkingLevel: thinking, runtime: { version } }),
+];
+if (includeUser) {
+  lines.push(
+    JSON.stringify({
+      type: 'message',
+      timestamp: '2026-12-23T12:10:00.000Z',
+      runtime: { version },
+      message: { role: 'user', content: 'judge' },
+    }),
+  );
+}
+lines.push(
+  JSON.stringify({
+    type: 'message',
+    timestamp: '2026-12-23T12:10:02.000Z',
+    runtime: { version },
+    message: {
+      role: 'assistant',
+      provider: 'google',
+      model: 'gemini-3-pro',
+      serviceTier: 'default',
+      stopReason: 'stop',
+      usage: { input: 180, cacheRead: 20, cacheWrite: 10, output: 40, cost: { total: 0.009 } },
+      content: [{ type: 'text', text: 'partial fallback' }],
+    },
+  }),
+);
+if (includeRequested) {
+  lines.push(
+    JSON.stringify({
+      type: 'message',
+      timestamp: '2026-12-23T12:10:03.000Z',
+      runtime: { version },
+      message: {
+        role: 'assistant',
+        provider,
+        model: modelId,
+        serviceTier: 'default',
+        stopReason: 'stop',
+        usage: { input: 240, cacheRead: 0, cacheWrite: 0, output: 60, cost: { total: 0.011 } },
+        content: [{ type: 'text', text: 'partial requested' }],
+      },
+    }),
+  );
+} else {
+  lines.push(
+    JSON.stringify({
+      type: 'model_usage',
+      timestamp: '2026-12-23T12:10:03.000Z',
+      runtime: { version },
+      purpose: 'discarded-turn',
+      provider: 'google',
+      model: 'gemini-3-pro',
+      usage: { input: 70, cacheRead: 0, cacheWrite: 0, output: 30, cost: { total: 0.004 } },
+    }),
+  );
+}
+lines.push('{"type":"message","truncated":');
+
+fs.mkdirSync(sessionDir, { recursive: true });
+fs.writeFileSync(path.join(sessionDir, 'judge.jsonl'), lines.join('\\n'));
+if (exitCode !== 0) {
+  console.error('crashed with empty stdout');
+}
+process.exit(exitCode);
+`;
+    fs.writeFileSync(script, code);
+    fs.chmodSync(script, 0o755);
+    return script;
+  };
+
+  const { ws: wsExit1, casesDir: casesExit1 } = buildJudgableWorkspace(path.join(root, 'fb-exit-1'));
+  const exit1Opts = parseJudgeArgs([
+    '--ws',
+    wsExit1,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesExit1,
+  ]);
+  await assert.rejects(
+    () =>
+      runHeadlessJudge(exit1Opts, {
+        ompBin: makeFallbackTruncatedOmp({ exitCode: 1, includeUser: true, includeRequested: false }),
+      }),
+    /exit 1/,
+  );
+  const exit1Meta = readJson(path.join(wsExit1, 'judge-meta.json'));
+  assert.equal(exit1Meta.status, 'failed');
+  assert.equal(exit1Meta.discardedShards, 1);
+  assert.equal(exit1Meta.discardedTokens, 350);
+  assert.equal(exit1Meta.discardedCostUsd, 0.013);
+  assert.equal(exit1Meta.cumulativeTokens, 350);
+  assert.equal(exit1Meta.cumulativeCostUsd, 0.013);
+
+  const { ws: wsExit0, casesDir: casesExit0 } = buildJudgableWorkspace(path.join(root, 'fb-exit-0'));
+  const exit0Opts = parseJudgeArgs([
+    '--ws',
+    wsExit0,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesExit0,
+  ]);
+  await assert.rejects(() =>
+    runHeadlessJudge(exit0Opts, {
+      ompBin: makeFallbackTruncatedOmp({ exitCode: 0, includeUser: true, includeRequested: false }),
+    }),
+  );
+  const exit0Meta = readJson(path.join(wsExit0, 'judge-meta.json'));
+  assert.equal(exit0Meta.status, 'failed');
+  assert.equal(exit0Meta.discardedShards, 1);
+  assert.equal(exit0Meta.discardedTokens, 350);
+  assert.equal(exit0Meta.discardedCostUsd, 0.013);
+  assert.equal(exit0Meta.cumulativeTokens, 350);
+  assert.equal(exit0Meta.cumulativeCostUsd, 0.013);
+
+  const { ws: wsUserless, casesDir: casesUserless } = buildJudgableWorkspace(path.join(root, 'userless-trunc'));
+  const userlessOpts = parseJudgeArgs([
+    '--ws',
+    wsUserless,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesUserless,
+  ]);
+  await assert.rejects(
+    () =>
+      runHeadlessJudge(userlessOpts, {
+        ompBin: makeFallbackTruncatedOmp({ exitCode: 1, includeUser: false, includeRequested: true }),
+      }),
+    /exit 1/,
+  );
+  const userlessMeta = readJson(path.join(wsUserless, 'judge-meta.json'));
+  assert.equal(userlessMeta.status, 'failed');
+  assert.equal(userlessMeta.discardedShards, 1);
+  assert.equal(userlessMeta.discardedTokens, 550);
+  assert.equal(userlessMeta.discardedCostUsd, 0.02);
+  assert.equal(userlessMeta.cumulativeTokens, 550);
+  assert.equal(userlessMeta.cumulativeCostUsd, 0.02);
+});
+
+test('runHeadlessJudge handles bare null JSON on stdout with truncated JSONL on exit 1 without throwing TypeError', async () => {
+  const root = makeTempRoot();
+  const { ws, casesDir } = buildJudgableWorkspace(root);
+  const script = path.join(root, 'mock-null-stdout-trunc.mjs');
+  const code = `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const version = ${JSON.stringify(VERIFIED_OMP)};
+const getFlag = (flag) => {
+  const idx = args.indexOf(flag);
+  return idx >= 0 ? args[idx + 1] : null;
+};
+const modelSelector = getFlag('--model') ?? 'anthropic/claude-opus-5-6';
+const thinking = getFlag('--thinking') ?? 'high';
+const sessionDir = getFlag('--session-dir');
+const slash = modelSelector.indexOf('/');
+const provider = modelSelector.slice(0, slash);
+const modelId = modelSelector.slice(slash + 1);
+
+const lines = [
+  JSON.stringify({ type: 'session', version: 1 }),
+  JSON.stringify({ type: 'model_change', model: modelSelector, runtime: { version } }),
+  JSON.stringify({ type: 'thinking_level_change', thinkingLevel: thinking, runtime: { version } }),
+  JSON.stringify({
+    type: 'message',
+    timestamp: '2026-12-23T12:10:00.000Z',
+    runtime: { version },
+    message: { role: 'user', content: 'judge' },
+  }),
+  JSON.stringify({
+    type: 'message',
+    timestamp: '2026-12-23T12:10:02.000Z',
+    runtime: { version },
+    message: {
+      role: 'assistant',
+      provider,
+      model: modelId,
+      serviceTier: 'default',
+      stopReason: 'stop',
+      usage: { input: 210, cacheRead: 15, cacheWrite: 5, output: 70, cost: { total: 0.014 } },
+      content: [{ type: 'text', text: 'partial' }],
+    },
+  }),
+  '{"type":"message","truncated":',
+];
+fs.mkdirSync(sessionDir, { recursive: true });
+fs.writeFileSync(path.join(sessionDir, 'judge.jsonl'), lines.join('\\n'));
+process.stdout.write('null\\n42\\n"text"\\n[]\\n', () => {
+  console.error('simulated crash after null stdout');
+  process.exit(1);
+});
+`;
+  fs.writeFileSync(script, code);
+  fs.chmodSync(script, 0o755);
+
+  const options = parseJudgeArgs([
+    '--ws',
+    ws,
+    '--model',
+    'anthropic/claude-opus-5-6',
+    '--effort',
+    'high',
+    '--cases',
+    casesDir,
+  ]);
+
+  let caught = null;
+  try {
+    await runHeadlessJudge(options, { ompBin: script });
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught instanceof Error);
+  assert.equal(caught instanceof TypeError, false);
+  assert.match(caught.message, /exit 1/);
+
+  const meta = readJson(path.join(ws, 'judge-meta.json'));
+  assert.equal(meta.status, 'failed');
+  assert.equal(meta.discardedShards, 1);
+  assert.equal(meta.discardedTokens, 300);
+  assert.equal(meta.discardedCostUsd, 0.014);
+  assert.equal(meta.cumulativeTokens, 300);
+  assert.equal(meta.cumulativeCostUsd, 0.014);
+});

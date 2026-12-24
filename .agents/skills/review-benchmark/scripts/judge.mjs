@@ -1482,7 +1482,35 @@ function hasToolCallContent(content) {
   return Array.isArray(content) && content.some((part) => part && typeof part === 'object' && part.type === 'toolCall');
 }
 
+function sumUsageTokens(usage) {
+  if (!usage || typeof usage !== 'object') return 0;
+  let total = 0;
+  for (const key of ['input', 'cacheRead', 'cacheWrite', 'output']) {
+    const value = usage[key];
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      total += value;
+    }
+  }
+  return total;
+}
+
+function sumTranscriptTokens(entries, facts) {
+  let total = 0;
+  for (const entry of entries) {
+    if (entry?.type === 'message' && entry.message?.role === 'assistant') {
+      total += sumUsageTokens(entry.message.usage);
+    }
+  }
+  for (const item of facts?.sideCalls ?? []) {
+    if (typeof item?.tokens === 'number' && Number.isFinite(item.tokens) && item.tokens > 0) {
+      total += item.tokens;
+    }
+  }
+  return total;
+}
+
 function parseJudgeStreamOutput(stdout) {
+  const text = typeof stdout === 'string' ? stdout : '';
   let finalText = '';
   let hasAssistantMessageEnd = false;
   let lastMessageEndText = '';
@@ -1492,7 +1520,7 @@ function parseJudgeStreamOutput(stdout) {
   let hasCost = false;
   const toolCalls = [];
   const servedModels = [];
-  for (const line of stdout.split('\n')) {
+  for (const line of text.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     let event;
@@ -1501,14 +1529,15 @@ function parseJudgeStreamOutput(stdout) {
     } catch {
       continue;
     }
+    if (!event || typeof event !== 'object' || Array.isArray(event)) continue;
     const message = event.type === 'message_end' ? event.message : event.type === 'message' ? event.message : null;
     if (!message || message.role !== 'assistant') continue;
-    const text = extractTextFromContent(message.content).trim();
+    const messageText = extractTextFromContent(message.content).trim();
     const isToolUse = message.stopReason === 'toolUse' || hasToolCallContent(message.content);
-    finalText = isToolUse ? '' : text;
+    finalText = isToolUse ? '' : messageText;
     if (event.type === 'message_end') {
       hasAssistantMessageEnd = true;
-      lastMessageEndText = text;
+      lastMessageEndText = messageText;
       lastMessageEndIsToolUse = isToolUse;
     }
     const provider = typeof message.provider === 'string' ? message.provider : '';
@@ -1528,11 +1557,7 @@ function parseJudgeStreamOutput(stdout) {
       }
     }
     if (message.usage && typeof message.usage === 'object') {
-      for (const key of ['input', 'cacheRead', 'cacheWrite', 'output']) {
-        if (typeof message.usage[key] === 'number' && Number.isFinite(message.usage[key])) {
-          tokens += message.usage[key];
-        }
-      }
+      tokens += sumUsageTokens(message.usage);
       const turnCost = message.usage.cost?.total;
       if (typeof turnCost === 'number' && Number.isFinite(turnCost)) {
         costUsd += turnCost;
@@ -1551,7 +1576,7 @@ function parseJudgeStreamOutput(stdout) {
   };
 }
 
-function extractJudgeExecution({ sessionDir, stdout, durationMs, model }) {
+function extractJudgeExecution({ sessionDir, stdout, durationMs }) {
   const sessionFile = findLatestSessionJsonl(sessionDir);
   const stream = parseJudgeStreamOutput(stdout);
   if (sessionFile) {
@@ -1559,7 +1584,7 @@ function extractJudgeExecution({ sessionDir, stdout, durationMs, model }) {
     const facts = transcriptFacts(entries);
     let timing = { seconds: Math.round(durationMs / 100) / 10, tokens: 0 };
     try {
-      timing = parseTranscript(entries, sessionFile, model);
+      timing = parseTranscript(entries, sessionFile);
     } catch {}
     let lastAssistantIndex = -1;
     let lastAssistantMessage = null;
@@ -1589,11 +1614,7 @@ function extractJudgeExecution({ sessionDir, stdout, durationMs, model }) {
     const servedModels = [...new Set(servedMessages.map((message) => message.model).filter(Boolean))];
     const servedEfforts = [...new Set(servedMessages.map((message) => message.effort).filter(Boolean))];
     const toolCalls = facts.toolCalls ? enrichToolCallsWithPatterns(entries, facts.toolCalls) : stream.toolCalls;
-    const sideCallTokens = (facts.sideCalls ?? []).reduce(
-      (sum, item) => sum + (typeof item.tokens === 'number' && Number.isFinite(item.tokens) ? item.tokens : 0),
-      0,
-    );
-    const transcriptTokens = (timing.tokens || 0) + sideCallTokens;
+    const transcriptTokens = sumTranscriptTokens(entries, facts);
     return {
       sessionFile,
       text: resolvedText,
@@ -1733,9 +1754,9 @@ function readPriorJudgePasses(ws) {
   return [];
 }
 
-function safeExtractShardUsage({ sessionDir, stdout = '', durationMs = 0, model }) {
+function safeExtractShardUsage({ sessionDir, stdout = '', durationMs = 0 }) {
   try {
-    const execution = extractJudgeExecution({ sessionDir, stdout, durationMs, model });
+    const execution = extractJudgeExecution({ sessionDir, stdout, durationMs });
     return {
       tokens: typeof execution.tokens === 'number' && Number.isFinite(execution.tokens) ? execution.tokens : 0,
       seconds: typeof execution.seconds === 'number' && Number.isFinite(execution.seconds) ? execution.seconds : 0,
@@ -1759,15 +1780,7 @@ function safeExtractShardUsage({ sessionDir, stdout = '', durationMs = 0, model 
         }
         if (validEntries.length > 0) {
           const facts = transcriptFacts(validEntries);
-          let timing = { tokens: 0 };
-          try {
-            timing = parseTranscript(validEntries, sessionFile, model);
-          } catch {}
-          const sideCallTokens = (facts.sideCalls ?? []).reduce(
-            (sum, item) => sum + (typeof item.tokens === 'number' && Number.isFinite(item.tokens) ? item.tokens : 0),
-            0,
-          );
-          validTokens = (timing.tokens || 0) + sideCallTokens;
+          validTokens = sumTranscriptTokens(validEntries, facts);
           if (typeof facts.costUsd === 'number' && Number.isFinite(facts.costUsd)) {
             validCostUsd = facts.costUsd;
           }
@@ -2017,7 +2030,6 @@ export async function runHeadlessJudge(options, deps = {}) {
               sessionDir,
               stdout: proc.stdout,
               durationMs: proc.durationMs,
-              model,
             });
             if (usage.hasSession || usage.tokens > 0 || usage.costUsd > 0) {
               discardedShards += 1;
@@ -2032,7 +2044,6 @@ export async function runHeadlessJudge(options, deps = {}) {
               sessionDir,
               stdout: proc.stdout,
               durationMs: proc.durationMs,
-              model,
             });
             discardedShards += 1;
             discardedTokens += usage.tokens;
@@ -2048,14 +2059,12 @@ export async function runHeadlessJudge(options, deps = {}) {
               sessionDir,
               stdout: proc.stdout,
               durationMs: proc.durationMs,
-              model,
             });
           } catch (error) {
             const usage = safeExtractShardUsage({
               sessionDir,
               stdout: proc.stdout,
               durationMs: proc.durationMs,
-              model,
             });
             discardedShards += 1;
             discardedTokens += usage.tokens;
