@@ -24,14 +24,14 @@ export interface OmpRetiredBashPattern {
 }
 
 export const OMP_RETIRED_BASH_PATTERNS: ReadonlyArray<OmpRetiredBashPattern> = [
-  { match: "rm *-*f* /*", approval: "deny", retiredIn: "0.43.2" },
-  { match: "rm *-*F* /*", approval: "deny", retiredIn: "0.43.2" },
-  { match: "* rm *-*f* /*", approval: "deny", retiredIn: "0.43.2" },
-  { match: "* rm *-*F* /*", approval: "deny", retiredIn: "0.43.2" },
-  { match: "*/rm *-*f* /*", approval: "deny", retiredIn: "0.43.2" },
-  { match: "*/rm *-*F* /*", approval: "deny", retiredIn: "0.43.2" },
-  { match: "*git push *$*", approval: "deny", retiredIn: "0.43.2" },
-  { match: "*git push *`*", approval: "deny", retiredIn: "0.43.2" },
+  { match: "rm *-*f* /*", approval: "deny", retiredIn: "0.44.0" },
+  { match: "rm *-*F* /*", approval: "deny", retiredIn: "0.44.0" },
+  { match: "* rm *-*f* /*", approval: "deny", retiredIn: "0.44.0" },
+  { match: "* rm *-*F* /*", approval: "deny", retiredIn: "0.44.0" },
+  { match: "*/rm *-*f* /*", approval: "deny", retiredIn: "0.44.0" },
+  { match: "*/rm *-*F* /*", approval: "deny", retiredIn: "0.44.0" },
+  { match: "*git push *$*", approval: "deny", retiredIn: "0.44.0" },
+  { match: "*git push *`*", approval: "deny", retiredIn: "0.44.0" },
 ];
 
 const SWITCH_FABLE_ROLE: ShippedRole = {
