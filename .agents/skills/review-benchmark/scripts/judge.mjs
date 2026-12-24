@@ -722,21 +722,6 @@ function unwrapWholeListQuotes(raw) {
   return { unwrapped: current, unambiguous, peeledForms };
 }
 
-function expandToolPaths(call, realRoot = null) {
-  if (typeof call.path !== 'string' || !call.path.trim()) return [];
-  const trimmed = call.path.trim();
-  if (PATH_LIST_TOOLS.has(call.name)) {
-    const { unwrapped, unambiguous } = unwrapWholeListQuotes(trimmed);
-    const source = unwrapped !== trimmed && unambiguous ? unwrapped : trimmed;
-    const items = splitToolPathList(source);
-    return items.length ? items : [source];
-  }
-  if (call.name === READ_TOOL) {
-    return expandReadToolPaths(call.path, realRoot);
-  }
-  return [trimmed];
-}
-
 function expandJudgeCallPaths(call, realRoot = null) {
   if (typeof call.path !== 'string' || !call.path.trim()) {
     return { rawPaths: [], extraCheckPaths: [] };
@@ -747,19 +732,30 @@ function expandJudgeCallPaths(call, realRoot = null) {
     const source = unwrapped !== trimmed && unambiguous ? unwrapped : trimmed;
     const items = splitToolPathList(source);
     const rawPaths = items.length ? items : [source];
-    const rawSet = new Set(rawPaths);
-    const extraSet = new Set();
+    const rawNormalized = new Set(rawPaths.map((item) => normalizeJudgeTargetInput(item)));
+    const seenExtra = new Set();
+    const extraCheckPaths = [];
+    const addExtra = (candidate) => {
+      if (!candidate) return;
+      const normalized = normalizeJudgeTargetInput(candidate);
+      if (!normalized || rawNormalized.has(normalized) || seenExtra.has(normalized)) return;
+      seenExtra.add(normalized);
+      extraCheckPaths.push(candidate);
+    };
     const peeledItems = peeledForms.flatMap((form) => splitToolPathList(form));
     for (const item of peeledItems) {
-      if (!rawSet.has(item)) extraSet.add(item);
+      addExtra(item);
     }
     for (const item of [...rawPaths, ...peeledItems]) {
       const stripped = stripEdgeQuotes(item);
-      if (stripped && stripped !== item && !rawSet.has(stripped)) extraSet.add(stripped);
+      if (stripped && stripped !== item) addExtra(stripped);
     }
-    return { rawPaths, extraCheckPaths: [...extraSet] };
+    return { rawPaths, extraCheckPaths };
   }
-  return { rawPaths: expandToolPaths(call, realRoot), extraCheckPaths: [] };
+  if (call.name === READ_TOOL) {
+    return { rawPaths: expandReadToolPaths(call.path, realRoot), extraCheckPaths: [] };
+  }
+  return { rawPaths: [trimmed], extraCheckPaths: [] };
 }
 
 function braceBranches(text) {

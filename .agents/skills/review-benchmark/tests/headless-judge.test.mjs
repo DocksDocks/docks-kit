@@ -2304,6 +2304,104 @@ test('judgeReadScope allows skipped missing targets reported by multi-path grep,
   });
 });
 
+test('judgeReadScope deduplicates quoted path-list targets for skipped-missing and failed grep/glob calls while keeping strict rejection when present or unconfirmed', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'shards/shard-1.json', '{"cases":[]}\n');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+
+  for (const name of ['grep', 'glob']) {
+    const skippedRes = judgeReadScope(
+      [
+        {
+          name,
+          path: 'shards/shard-1.json;"code-1/case.json"',
+          resultFiles: ['shards/shard-1.json'],
+          missingPaths: ['code-1/case.json'],
+        },
+      ],
+      viewDir,
+    );
+    assert.deepEqual(skippedRes.outside, []);
+    assert.ok(
+      skippedRes.missing?.some((entry) => entry.includes('"code-1/case.json"')),
+      `${name} skipped missing: expected "code-1/case.json" in ${JSON.stringify(skippedRes.missing)}`,
+    );
+
+    const failedRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/case.json";"code-1/snapshot/src/app.mjs"',
+          error: true,
+        },
+      ],
+      viewDir,
+    );
+    assert.deepEqual(failedRes.outside, []);
+    assert.ok(
+      failedRes.missing?.some((entry) => entry.includes('"code-1/case.json"')),
+      `${name} failed call: expected "code-1/case.json" in ${JSON.stringify(failedRes.missing)}`,
+    );
+
+    const unconfirmedRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/case.json";"code-1/snapshot/src/app.mjs"',
+          error: false,
+          resultFiles: ['code-1/snapshot/src/app.mjs'],
+        },
+      ],
+      viewDir,
+    );
+    assert.ok(
+      unconfirmedRes.outside.some((entry) => entry.includes('forbidden file') && entry.includes('code-1/case.json')),
+      `${name} unconfirmed missing: expected forbidden file in ${JSON.stringify(unconfirmedRes.outside)}`,
+    );
+    assert.equal('missing' in unconfirmedRes, false);
+  }
+
+  put(viewDir, 'code-1/case.json', '{"id":"code-1"}\n');
+  for (const name of ['grep', 'glob']) {
+    const presentFailedRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/case.json";"code-1/snapshot/src/app.mjs"',
+          error: true,
+        },
+      ],
+      viewDir,
+    );
+    assert.ok(
+      presentFailedRes.outside.some((entry) => entry.includes('forbidden file') && entry.includes('code-1/case.json')),
+      `${name} existing file on failed call: expected forbidden file in ${JSON.stringify(presentFailedRes.outside)}`,
+    );
+    assert.equal('missing' in presentFailedRes, false);
+
+    const presentMissingPathsRes = judgeReadScope(
+      [
+        {
+          name,
+          path: '"code-1/case.json";"code-1/snapshot/src/app.mjs"',
+          error: false,
+          resultFiles: ['code-1/snapshot/src/app.mjs'],
+          missingPaths: ['code-1/case.json'],
+        },
+      ],
+      viewDir,
+    );
+    assert.ok(
+      presentMissingPathsRes.outside.some(
+        (entry) => entry.includes('forbidden file') && entry.includes('code-1/case.json'),
+      ),
+      `${name} existing file with missingPaths: expected forbidden file in ${JSON.stringify(presentMissingPathsRes.outside)}`,
+    );
+    assert.equal('missing' in presentMissingPathsRes, false);
+  }
+});
+
 test('judgeReadScope rejects multi-path grep and read targets when skipped-missing evidence is absent, existing, dangling, out of root, or mixed with forbidden files', () => {
   const root = makeTempRoot();
   const viewDir = path.join(root, '.judge-view');
