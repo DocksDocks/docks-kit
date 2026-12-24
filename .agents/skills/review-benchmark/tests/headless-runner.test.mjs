@@ -158,6 +158,7 @@ function writeMockOmp(
     preambleThenEmptyFinal = false,
     grepPatterns = null,
     readOutside = null,
+    readOwnDiff = false,
     webSearchUrl = null,
     failAfterCount = null,
     failErrorText = null,
@@ -186,6 +187,7 @@ const emptyReply = ${JSON.stringify(emptyReply)};
 const preambleThenEmptyFinal = ${JSON.stringify(preambleThenEmptyFinal)};
 const grepPatterns = ${JSON.stringify(grepPatterns)};
 const readOutside = ${JSON.stringify(readOutside)};
+const readOwnDiff = ${JSON.stringify(readOwnDiff)};
 const webSearchUrl = ${JSON.stringify(webSearchUrl)};
 const failAfterCount = ${JSON.stringify(failAfterCount)};
 const failErrorText = ${JSON.stringify(failErrorText)};
@@ -342,6 +344,27 @@ if (sleepAndSpawn && !isProbe) {
     const toolResults = [];
     if (!isProbe) {
       toolCalls.push({ type: 'toolCall', id: 'tc1', name: 'read', arguments: { path: path.join(cwd, 'plan.md') } });
+      if (readOwnDiff && !isPlan) {
+        const diffName = prompt.includes('Delta diff:') ? 'delta.diff' : 'full.diff';
+        const diffPath = path.join(cwd, diffName);
+        if (fs.existsSync(diffPath)) {
+          const diffRaw = fs.readFileSync(diffPath, 'utf8');
+          const diffLines = diffRaw === '' ? [] : (diffRaw.endsWith('\\n') ? diffRaw.slice(0, -1) : diffRaw).split('\\n');
+          toolCalls.push({ type: 'toolCall', id: 'tc-diff', name: 'read', arguments: { path: diffPath } });
+          toolResults.push({
+            type: 'message',
+            timestamp: '2026-12-23T12:00:02.500Z',
+            runtime: { version },
+            message: {
+              role: 'toolResult',
+              toolCallId: 'tc-diff',
+              isError: false,
+              details: { totalLines: diffLines.length },
+              content: [{ type: 'text', text: diffRaw }],
+            },
+          });
+        }
+      }
       if (Array.isArray(grepPatterns)) {
         for (const [idx, pattern] of grepPatterns.entries()) {
           toolCalls.push({
@@ -1978,6 +2001,8 @@ function writeMockVerifierOmp(
     verifierMode = 'keep',
     verifierReply = null,
     verifierExitCode = 0,
+    judgeExitCode = 0,
+    reviewerServedModel = null,
     verifierCorruptSession = false,
     codeBlock = CODE_BLOCK,
     verifierReadOutside = null,
@@ -1995,6 +2020,8 @@ const version = ${JSON.stringify(VERIFIED_OMP)};
 const verifierMode = ${JSON.stringify(verifierMode)};
 const verifierReply = ${JSON.stringify(verifierReply)};
 const verifierExitCode = ${JSON.stringify(verifierExitCode)};
+const judgeExitCode = ${JSON.stringify(judgeExitCode)};
+const reviewerServedModel = ${JSON.stringify(reviewerServedModel)};
 const verifierCorruptSession = ${JSON.stringify(verifierCorruptSession)};
 const codeBlock = ${JSON.stringify(codeBlock)};
 const verifierReadOutside = ${JSON.stringify(verifierReadOutside)};
@@ -2031,6 +2058,10 @@ const modelId = modelSelector.slice(slash + 1);
 const isProbe = prompt.trim() === 'Reply with ok.';
 const isVerifier = !isProbe && prompt.includes('Verify each candidate finding of review round');
 const isJudge = !isProbe && !isVerifier && /Shard input file: ([^\\n]+)/.test(prompt);
+const effectiveModelSelector = !isProbe && !isVerifier && !isJudge && reviewerServedModel ? reviewerServedModel : modelSelector;
+const effSlash = effectiveModelSelector.indexOf('/');
+const servedProvider = effectiveModelSelector.slice(0, effSlash);
+const servedModelId = effectiveModelSelector.slice(effSlash + 1);
 
 if (logFile) {
   fs.appendFileSync(
@@ -2109,8 +2140,8 @@ const stdoutMessages = [];
 if (toolCalls.length > 0) {
   const toolTurnMsg = {
     role: 'assistant',
-    provider,
-    model: modelId,
+    provider: servedProvider,
+    model: servedModelId,
     serviceTier: servedTier,
     stopReason: 'toolUse',
     usage: { input: 100, cacheRead: 0, cacheWrite: 0, output: 20, cost: { total: 0.002 } },
@@ -2130,8 +2161,8 @@ if (toolCalls.length > 0) {
 }
 const finalMsg = {
   role: 'assistant',
-  provider,
-  model: modelId,
+  provider: servedProvider,
+  model: servedModelId,
   serviceTier: servedTier,
   stopReason: 'stop',
   usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 40, cost: { total: costTotal } },
@@ -2157,6 +2188,10 @@ if (sessionDir) {
 }
 for (const message of stdoutMessages) {
   console.log(JSON.stringify({ type: 'message_end', message }));
+}
+if (isJudge && judgeExitCode !== 0) {
+  console.error('simulated judge exit failure');
+  process.exit(judgeExitCode);
 }
 `;
   fs.writeFileSync(script, code);
@@ -3059,4 +3094,227 @@ test('run.mjs strictly rejects duplicate, invented, out-of-order, hyphenated, an
     assert.equal(manifest.status, 'failed');
     assert.ok(manifest.summary.failedTasks >= 1);
   }
+});
+
+test('run.mjs records diffCoverage on full and delta code runs, preserves it across cache, handles legacy cache without diffCoverage, and omits it on plan runs', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir, base, head } = createSyntheticRepo(root, { includePlanCase: true, includePlugin: true });
+
+  put(repo, 'src/app.mjs', 'export const value = 3;\n');
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'delta-head');
+  const deltaHead = gitIn(repo, 'rev-parse', 'HEAD').trim();
+
+  put(casesDir, 'dev/code-delta-1-plan.md', '# Plan 103\n\n## Goal\nReturn 3.\n');
+  put(casesDir, 'dev/code-delta-1-prev.md', '### Code review round 1\n\nCode-review: fixes-required\n');
+  put(casesDir, 'dev/code-delta-1.json', {
+    id: 'code-delta-1',
+    kind: 'code-delta',
+    split: 'dev',
+    issue: 103,
+    round: 2,
+    base,
+    head: deltaHead,
+    delta_base: head,
+    plan: 'code-delta-1-plan.md',
+    previous_review: 'code-delta-1-prev.md',
+    known: [{ id: 'D103', locator: 'src/app.mjs:1', severity: 'HIGH', title: 'wrong constant' }],
+  });
+
+  const ws = path.join(root, 'ws-diff-cov');
+  const readDiffOmp = writeMockOmp(root, { readOwnDiff: true });
+  const options = parseRunArgs([
+    '--out',
+    ws,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium',
+    '--cases',
+    'code-1,code-delta-1,plan-1',
+    '--cases-dir',
+    casesDir,
+    '--skip-probe',
+  ]);
+
+  const firstManifest = await runHeadlessBenchmark(options, { repoRoot: repo, ompBin: readDiffOmp });
+  assert.equal(firstManifest.status, 'completed');
+
+  const fullMeta = readJson(path.join(ws, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1', 'meta.json'));
+  assert.equal(fullMeta.reviewers.full.diffCoverage, 1);
+
+  const deltaMeta = readJson(path.join(ws, 'code-delta-1', 'Cd-gpt-6.3-astra-medium', 'run-1', 'meta.json'));
+  assert.equal(deltaMeta.reviewers.delta.diffCoverage, 1);
+
+  const planMeta = readJson(path.join(ws, 'plan-1', 'P1-gpt-6.3-astra-medium', 'run-1', 'meta.json'));
+  assert.equal(Object.hasOwn(planMeta.reviewers.plan, 'diffCoverage'), false);
+
+  const cachedManifest = await runHeadlessBenchmark(options, { repoRoot: repo, ompBin: readDiffOmp });
+  assert.equal(cachedManifest.summary.cachedTasks, 3);
+  assert.equal(
+    readJson(path.join(ws, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1', 'meta.json')).reviewers.full.diffCoverage,
+    1,
+  );
+  assert.equal(
+    readJson(path.join(ws, 'code-delta-1', 'Cd-gpt-6.3-astra-medium', 'run-1', 'meta.json')).reviewers.delta
+      .diffCoverage,
+    1,
+  );
+  assert.equal(
+    Object.hasOwn(
+      readJson(path.join(ws, 'plan-1', 'P1-gpt-6.3-astra-medium', 'run-1', 'meta.json')).reviewers.plan,
+      'diffCoverage',
+    ),
+    false,
+  );
+
+  const runsCacheDir = path.join(ws, '.cache', 'runs');
+  const fullCacheFile = fs
+    .readdirSync(runsCacheDir)
+    .map((name) => path.join(runsCacheDir, name))
+    .find((file) => readJson(file).caseId === 'code-1');
+  assert.ok(fullCacheFile);
+  const legacyCached = readJson(fullCacheFile);
+  delete legacyCached.diffCoverage;
+  delete legacyCached.entry.diffCoverage;
+  fs.writeFileSync(fullCacheFile, `${JSON.stringify(legacyCached, null, 2)}\n`);
+
+  const legacyManifest = await runHeadlessBenchmark(options, { repoRoot: repo, ompBin: readDiffOmp });
+  assert.equal(legacyManifest.summary.cachedTasks, 3);
+  const restoredLegacyMeta = readJson(path.join(ws, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1', 'meta.json'));
+  assert.equal(Object.hasOwn(restoredLegacyMeta.reviewers.full, 'diffCoverage'), false);
+});
+
+test('run.mjs records current-pass-only judgeCostUsd on failed chained judge and omits prior judge-meta spend on pre-shard refusal', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root, { includePlugin: true });
+  const priorJudgeMeta = {
+    status: 'complete',
+    model: 'anthropic/claude-opus-5-6',
+    family: 'claude',
+    effort: 'high',
+    servedModels: ['anthropic/claude-opus-5-6'],
+    servedEfforts: ['high'],
+    reviewerModels: ['openai-codex/gpt-6.3-astra'],
+    shards: 1,
+    totalBundles: 1,
+    cachedBundles: 0,
+    freshBundles: 1,
+    retries: 0,
+    tokens: 900,
+    seconds: 4.5,
+    costUsd: 0.1,
+    discardedShards: 1,
+    discardedTokens: 400,
+    discardedCostUsd: 0.05,
+    cumulativeTokens: 1300,
+    cumulativeCostUsd: 0.15,
+    completedAt: '2026-12-23T12:00:00.000Z',
+    passes: [
+      {
+        status: 'complete',
+        model: 'anthropic/claude-opus-5-6',
+        family: 'claude',
+        effort: 'high',
+        servedModels: ['anthropic/claude-opus-5-6'],
+        servedEfforts: ['high'],
+        shards: 1,
+        completedShards: 1,
+        totalBundles: 1,
+        cachedBundles: 0,
+        freshBundles: 1,
+        retries: 0,
+        tokens: 900,
+        seconds: 4.5,
+        costUsd: 0.1,
+        discardedShards: 1,
+        discardedTokens: 400,
+        discardedCostUsd: 0.05,
+        completedAt: '2026-12-23T12:00:00.000Z',
+      },
+    ],
+  };
+
+  const wsFailedJudge = path.join(root, 'ws-failed-chained-eval');
+  put(wsFailedJudge, 'judge-meta.json', priorJudgeMeta);
+  const failingJudgeOmp = writeMockVerifierOmp(root, { judgeExitCode: 1 });
+  await assert.rejects(
+    () =>
+      runHeadlessBenchmark(
+        parseRunArgs([
+          '--out',
+          wsFailedJudge,
+          '--configs',
+          'openai-codex/gpt-6.3-astra:medium',
+          '--cases',
+          'code-1',
+          '--cases-dir',
+          casesDir,
+          '--verifier',
+          'openai-codex/gpt-6.2-sol:high',
+          '--judge-model',
+          'anthropic/claude-opus-5-6',
+          '--judge-effort',
+          'high',
+          '--skip-probe',
+        ]),
+        { repoRoot: repo, ompBin: failingJudgeOmp },
+      ),
+    /exit 1/,
+  );
+
+  const failedManifest = readJson(path.join(wsFailedJudge, 'manifest.json'));
+  assert.equal(failedManifest.status, 'failed');
+  assert.equal(failedManifest.summary.reviewerCostUsd, 0.015);
+  assert.equal(failedManifest.summary.verifierCostUsd, 0.008);
+  assert.equal(failedManifest.summary.judgeCostUsd, 0.02);
+  assert.equal(
+    failedManifest.summary.totalCostUsd,
+    Number(
+      (
+        failedManifest.summary.reviewerCostUsd +
+        failedManifest.summary.verifierCostUsd +
+        failedManifest.summary.judgeCostUsd
+      ).toFixed(6),
+    ),
+  );
+  assert.equal(failedManifest.judgeSummary.status, 'failed');
+  assert.equal(failedManifest.judgeSummary.discardedCostUsd, 0.02);
+  assert.equal(failedManifest.judgeSummary.cumulativeCostUsd, 0.17);
+
+  const wsPreShard = path.join(root, 'ws-pre-shard-refusal');
+  put(wsPreShard, 'judge-meta.json', priorJudgeMeta);
+  const crossFamilyRefusalOmp = writeMockVerifierOmp(root, {
+    reviewerServedModel: 'anthropic/claude-sonnet-5-5',
+  });
+  await assert.rejects(
+    () =>
+      runHeadlessBenchmark(
+        parseRunArgs([
+          '--out',
+          wsPreShard,
+          '--configs',
+          'openai-codex/gpt-6.3-astra:medium',
+          '--cases',
+          'code-1',
+          '--cases-dir',
+          casesDir,
+          '--verifier',
+          'openai-codex/gpt-6.2-sol:high',
+          '--judge-model',
+          'anthropic/claude-opus-5-6',
+          '--judge-effort',
+          'high',
+          '--skip-probe',
+        ]),
+        { repoRoot: repo, ompBin: crossFamilyRefusalOmp },
+      ),
+    /shares model family/,
+  );
+
+  const refusalManifest = readJson(path.join(wsPreShard, 'manifest.json'));
+  assert.equal(refusalManifest.status, 'failed');
+  assert.equal(Object.hasOwn(refusalManifest.summary, 'judgeCostUsd'), false);
+  assert.equal(Object.hasOwn(refusalManifest, 'judgeSummary'), false);
+  assert.equal(refusalManifest.summary.reviewerCostUsd, 0.015);
+  assert.equal(refusalManifest.summary.verifierCostUsd, 0.008);
+  assert.equal(refusalManifest.summary.totalCostUsd, 0.023);
 });

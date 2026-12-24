@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'vitest';
 import * as prepare from '../scripts/prepare.mjs';
@@ -714,6 +715,8 @@ test('managerStage rejects out-of-scope verifier reads and stageTable adds quali
   assert.equal(c1Run.manager.rejectedNits, 1);
   assert.equal(c1Run.manager.rejectedWrong, 1);
   assert.equal(c1Run.manager.keptWrong, 1);
+  assert.equal(c1Run.manager.downgradedNits, 1);
+  assert.equal(c1Run.manager.downgradedWrong, 0);
   assert.equal(c1Run.manager.downgraded, 2);
   assert.equal(c1Run.manager.verifierSeconds, 14.5);
   assert.equal(c1Run.manager.verifierCostUsd, 0.0125);
@@ -735,6 +738,9 @@ test('managerStage rejects out-of-scope verifier reads and stageTable adds quali
     '| Extra nits rejected per run | n/a | 1.00 |',
     '| Wrong rejected per run | n/a | 1.00 |',
     '| Wrong kept per run | n/a | 1.00 |',
+    '| Extra nits downgraded per run | n/a | 1.00 |',
+    '| Wrong downgraded per run | n/a | 0.00 |',
+    '| Total downgraded per run | n/a | 2.00 |',
     '| Verifier seconds median | n/a | 14.5 |',
     '| Verifier cost USD total | n/a | $0.0125 |',
   ]);
@@ -948,4 +954,258 @@ test('managerStage sets verifierSeconds to null on 0-finding runs and excludes t
   const report = renderReport(scores);
   const stageRows = tableAfter(report, '### Stages: dev');
   assert.ok(stageRows.includes('| Verifier seconds median | n/a | 12.0 |'), `unexpected stage table:\n${stageRows.join('\n')}`);
+});
+
+test('stageTable separates downgraded nits, downgraded wrong, and total downgraded with updated Stages preamble', () => {
+  const fixture = gridFixture({ 'code-9': { split: 'dev', known: ['D1'] } }, [
+    {
+      case: 'code-9',
+      config: 'low',
+      arm: 'C1',
+      single: true,
+      rounds: [[100, 1000, 'full', 0, ['D1', 'valid', 'valid', 'wrong', 'wrong', 'wrong']]],
+    },
+  ]);
+
+  const c1Findings = fixture.findings.findings.filter((entry) => entry.arm === 'C1-low');
+  const validFindings = c1Findings.filter((entry) =>
+    fixture.judgments.adjudications.some((adj) => adj.finding === entry.blind && adj.rating === 'valid'),
+  );
+  const qualities = ['nit', 'nit'];
+  validFindings.forEach((finding, index) => {
+    const adj = fixture.judgments.adjudications.find((entry) => entry.finding === finding.blind);
+    adj.quality = qualities[index];
+  });
+
+  const id = (n) => `code-9/C1-low/run-1/full#${n}`;
+  const c1Meta = fixture.metas['code-9/C1-low/run-1'];
+  c1Meta.managerConfig = MANAGER_SETTING;
+  c1Meta.managerVerdicts = {
+    [id(1)]: 'keep',
+    [id(2)]: 'downgrade',
+    [id(3)]: 'reject',
+    [id(4)]: 'downgrade',
+    [id(5)]: 'reject',
+    [id(6)]: 'keep',
+  };
+  c1Meta.manager = {
+    agents: {
+      'manager-1': {
+        ...provenCost(MANAGER_SETTING, 8.2, 300),
+        costUsd: 0.009,
+        readScope: { outside: [] },
+      },
+    },
+  };
+
+  const scores = scoreRuns(fixture);
+  const run = scores.runs[0];
+  assert.equal(run.manager.rejectedNits, 2);
+  assert.equal(run.manager.rejectedWrong, 2);
+  assert.equal(run.manager.keptWrong, 1);
+  assert.equal(run.manager.downgradedNits, 1);
+  assert.equal(run.manager.downgradedWrong, 1);
+  assert.equal(run.manager.downgraded, 2);
+
+  const report = renderReport(scores);
+  assert.match(
+    report,
+    /The rejected rows count all findings that the manager or verifier filtered \(`rejected`, `reject`, or `downgrade`\), while the downgraded rows report the subset that received `downgrade` \(severity lowered rather than eliminated\)\./,
+  );
+  assert.deepEqual(tableAfter(report, '### Stages: dev'), [
+    '| Measure | C1-low |',
+    '|---|---:|',
+    '| Runs | 1 |',
+    '| Runs with a complete manager stage | 1 |',
+    '| Raw recall | 1.00 |',
+    '| Kept recall | 1.00 |',
+    '| Final loop recall | n/a |',
+    '| True findings rejected per run | 2.00 |',
+    '| Known defects rejected per run | 0.00 |',
+    '| Kept extra defects per run | 0.00 |',
+    '| Extra defects rejected per run | 0.00 |',
+    '| Extra plausible rejected per run | 0.00 |',
+    '| Extra nits rejected per run | 2.00 |',
+    '| Wrong rejected per run | 2.00 |',
+    '| Wrong kept per run | 1.00 |',
+    '| Extra nits downgraded per run | 1.00 |',
+    '| Wrong downgraded per run | 1.00 |',
+    '| Total downgraded per run | 2.00 |',
+    '| Verifier seconds median | 8.2 |',
+    '| Verifier cost USD total | $0.0090 |',
+  ]);
+});
+
+test('evaluateHeadlessDiffCoverage computes full, delta, and focus coverage and returns null for plan reviewers', () => {
+  const root = scratch();
+  const caseDir = path.join(root, 'code-1');
+  const workDir = path.join(root, 'code-1', 'C1-low', 'run-1', 'work');
+  const diffText = 'diff --git a/src/a.mjs b/src/a.mjs\n--- a/src/a.mjs\n+++ b/src/a.mjs\n+export const x = 1;\n';
+  const deltaText = 'diff --git a/src/b.mjs b/src/b.mjs\n+export const y = 2;\n';
+  put(caseDir, 'full.diff', diffText);
+  put(caseDir, 'delta.diff', deltaText);
+  put(workDir, 'full.diff', diffText);
+  put(workDir, 'delta.diff', deltaText);
+  put(workDir, 'focus-correctness.diff', diffText);
+
+  const makeEntries = (cwd, readPath, totalLines) => [
+    { type: 'session', version: 1, cwd },
+    {
+      type: 'message',
+      timestamp: '2026-12-23T12:00:01.000Z',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'tc1', name: 'read', arguments: { path: readPath } }],
+      },
+    },
+    {
+      type: 'message',
+      timestamp: '2026-12-23T12:00:02.000Z',
+      message: {
+        role: 'toolResult',
+        toolCallId: 'tc1',
+        isError: false,
+        details: { totalLines },
+        content: [{ type: 'text', text: 'diff' }],
+      },
+    },
+  ];
+
+  assert.equal(
+    score.evaluateHeadlessDiffCoverage(makeEntries(workDir, path.join(workDir, 'full.diff'), 4), {
+      reviewer: 'full',
+      caseDir,
+      workDir,
+    }),
+    1,
+  );
+  assert.equal(
+    score.evaluateHeadlessDiffCoverage(makeEntries(workDir, `${path.join(workDir, 'full.diff')}:1-2`, 4), {
+      reviewer: 'full',
+      caseDir,
+      workDir,
+    }),
+    0.5,
+  );
+  assert.equal(
+    score.evaluateHeadlessDiffCoverage(makeEntries(workDir, path.join(workDir, 'delta.diff'), 2), {
+      reviewer: 'delta',
+      caseDir,
+      workDir,
+    }),
+    1,
+  );
+  assert.equal(
+    score.evaluateHeadlessDiffCoverage(makeEntries(workDir, path.join(workDir, 'full.diff'), 4), {
+      reviewer: 'correctness',
+      caseDir,
+      workDir,
+    }),
+    1,
+  );
+  assert.equal(
+    score.evaluateHeadlessDiffCoverage(makeEntries(workDir, path.join(workDir, 'plan.md'), 2), {
+      reviewer: 'full',
+      caseDir,
+      workDir,
+    }),
+    0,
+  );
+  assert.equal(
+    score.evaluateHeadlessDiffCoverage(makeEntries(workDir, path.join(workDir, 'full.diff'), 4), {
+      reviewer: 'plan',
+      caseDir,
+      workDir,
+    }),
+    null,
+  );
+});
+
+test('evaluateHeadlessDiffCoverage unions line reads across symlinked and canonical diff aliases including focus and full diffs', () => {
+  const root = scratch();
+  const caseDir = path.join(root, 'code-1');
+  const workDir = path.join(root, 'code-1', 'C1-low', 'run-1', 'work');
+  const tenLineDiff = [
+    'diff --git a/src/a.mjs b/src/a.mjs',
+    '--- a/src/a.mjs',
+    '+++ b/src/a.mjs',
+    '@@ -1,3 +1,7 @@',
+    '+line 5',
+    '+line 6',
+    '+line 7',
+    '+line 8',
+    '+line 9',
+    '+line 10',
+    '',
+  ].join('\n');
+  put(caseDir, 'full.diff', tenLineDiff);
+  put(caseDir, 'focus-correctness.diff', tenLineDiff);
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.symlinkSync(path.join(caseDir, 'full.diff'), path.join(workDir, 'full.diff'));
+  fs.symlinkSync(path.join(caseDir, 'focus-correctness.diff'), path.join(workDir, 'focus-correctness.diff'));
+
+  const makeMultiReadEntries = (cwd, reads) => [
+    { type: 'session', version: 1, cwd },
+    ...reads.flatMap(([readPath, totalLines], idx) => [
+      {
+        type: 'message',
+        timestamp: `2026-12-23T12:00:0${idx * 2 + 1}.000Z`,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: `tc${idx + 1}`, name: 'read', arguments: { path: readPath } }],
+        },
+      },
+      {
+        type: 'message',
+        timestamp: `2026-12-23T12:00:0${idx * 2 + 2}.000Z`,
+        message: {
+          role: 'toolResult',
+          toolCallId: `tc${idx + 1}`,
+          isError: false,
+          details: { totalLines },
+          content: [{ type: 'text', text: 'diff' }],
+        },
+      },
+    ]),
+  ];
+
+  const splitFullEntries = makeMultiReadEntries(workDir, [
+    [`${path.join(workDir, 'full.diff')}:1-5`, 10],
+    [`${path.join(caseDir, 'full.diff')}:6-10`, 10],
+  ]);
+  assert.equal(
+    score.evaluateHeadlessDiffCoverage(splitFullEntries, {
+      reviewer: 'full',
+      caseDir,
+      workDir,
+    }),
+    1,
+  );
+
+  const mixedFocusFullEntries = makeMultiReadEntries(workDir, [
+    [`${path.join(workDir, 'focus-correctness.diff')}:1-5`, 10],
+    [`${path.join(caseDir, 'full.diff')}:6-10`, 10],
+  ]);
+  assert.equal(
+    score.evaluateHeadlessDiffCoverage(mixedFocusFullEntries, {
+      reviewer: 'correctness',
+      caseDir,
+      workDir,
+    }),
+    1,
+  );
+
+  const threeWayEntries = makeMultiReadEntries(workDir, [
+    [`${path.join(workDir, 'focus-correctness.diff')}:1-4`, 10],
+    [`${path.join(workDir, 'full.diff')}:5-7`, 10],
+    [`${path.join(caseDir, 'full.diff')}:8-10`, 10],
+  ]);
+  assert.equal(
+    score.evaluateHeadlessDiffCoverage(threeWayEntries, {
+      reviewer: 'correctness',
+      caseDir,
+      workDir,
+    }),
+    1,
+  );
 });
