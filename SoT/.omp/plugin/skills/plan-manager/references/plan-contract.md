@@ -157,6 +157,11 @@ surface.
 | `release` | Create a release |
 | `deploy` | Deploy a system |
 
+Read-only subagent or model dispatches performed as part of local work or
+verification count as `local`, not `probe` or a non-local external effect;
+external network or API requests outside read-only model or documentation lookup
+use `probe`.
+
 Every non-local step needs an in-session `ask` immediately before running (a
 yolo run uses the effect table in Yolo runs instead). Persisted Effect records
 intent, not permission. If `ask` is unavailable, block the step, run Work
