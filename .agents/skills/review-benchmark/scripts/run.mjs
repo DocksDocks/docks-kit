@@ -41,8 +41,9 @@ import {
   linkedPath,
   MANAGER_DIR,
   MANAGER_NAME,
+  MANAGER_VERDICT,
   MANAGER_VERDICTS,
-  managerVerdicts,
+  managerReasons,
   parseTranscript,
   reportCommand,
   transcriptEntries,
@@ -155,6 +156,9 @@ export function parseRunArgs(argv) {
       continue;
     }
     if (!valueFlags.has(flag)) fail(`unknown option ${flag}\n${USAGE}`);
+    if (flag === '--verifier' && options[flag] !== undefined) {
+      fail('--verifier may only be passed once');
+    }
     const value = argv[index + 1];
     if (value === undefined || value.startsWith('--')) fail(`${flag} requires a value\n${USAGE}`);
     options[flag] = value;
@@ -644,13 +648,71 @@ function buildVerifierPrompt({ instructionsText, caseData, workPaths, findings }
   ].join('\n');
 }
 
-function validateVerifierVerdicts(verdictsText, expectedIds) {
-  if (typeof verdictsText !== 'string' || !verdictsText.trim()) {
-    return { valid: false, verdicts: {}, missing: expectedIds };
+const VERDICT_LINE_CANDIDATE = /^\s*(?:[-*+]\s+)?`?([^\s`:]+#\d+)`?\s*:/;
+
+export function parseStrictVerifierVerdicts(text, expectedIds) {
+  if (typeof text !== 'string' || !text.trim()) {
+    return { valid: false, verdicts: {}, missing: expectedIds, reason: 'empty verifier reply' };
   }
-  const verdicts = managerVerdicts(verdictsText);
-  const missing = expectedIds.filter((id) => verdicts[id] === undefined);
-  return { valid: missing.length === 0, verdicts, missing };
+  const entries = [];
+  const malformedLines = [];
+  for (const line of text.split(/\r?\n/)) {
+    const match = MANAGER_VERDICT.exec(line);
+    if (match) {
+      entries.push([match[1] ?? match[2], (match[3] ?? match[4]).toLowerCase()]);
+      continue;
+    }
+    if (VERDICT_LINE_CANDIDATE.test(line)) {
+      malformedLines.push(line.trim());
+    }
+  }
+  if (malformedLines.length > 0) {
+    return { valid: false, verdicts: {}, reason: `malformed verdict line: ${malformedLines[0]}` };
+  }
+  const seen = new Set();
+  const duplicates = [];
+  for (const [id] of entries) {
+    if (seen.has(id)) duplicates.push(id);
+    else seen.add(id);
+  }
+  if (duplicates.length > 0) {
+    return {
+      valid: false,
+      verdicts: {},
+      reason: `duplicate verdict IDs: ${[...new Set(duplicates)].join(', ')}`,
+    };
+  }
+  const expectedSet = new Set(expectedIds);
+  const unexpected = entries.map(([id]) => id).filter((id) => !expectedSet.has(id));
+  if (unexpected.length > 0) {
+    return { valid: false, verdicts: {}, reason: `unexpected verdict IDs: ${unexpected.join(', ')}` };
+  }
+  const missing = expectedIds.filter((id) => !seen.has(id));
+  if (missing.length > 0) {
+    return { valid: false, verdicts: {}, missing, reason: `missing verdict IDs: ${missing.join(', ')}` };
+  }
+  const extractedIds = entries.map(([id]) => id);
+  if (
+    extractedIds.length !== expectedIds.length ||
+    extractedIds.some((id, index) => id !== expectedIds[index])
+  ) {
+    return {
+      valid: false,
+      verdicts: {},
+      reason: `out-of-order verdict IDs: got [${extractedIds.join(', ')}], expected [${expectedIds.join(', ')}]`,
+    };
+  }
+  return { valid: true, verdicts: Object.fromEntries(entries), reason: null };
+}
+
+function isCacheableVerifierEntry(verifierConfig, entry) {
+  return (
+    entry !== null &&
+    typeof entry === 'object' &&
+    Array.isArray(entry.messages) &&
+    entry.messages.length > 0 &&
+    managerReasons(verifierConfig, MANAGER_NAME, entry).length === 0
+  );
 }
 
 function hashCaseInputs(paths, contractFile = null) {
@@ -1007,6 +1069,34 @@ export async function runHeadlessBenchmark(options, deps = {}) {
       }
     }
 
+    const selectedRuns = new Map();
+    for (const task of tasks) {
+      const folderName = `${task.arm}-${task.config.name}`;
+      const runKey = `${task.caseId}/${folderName}/run-${task.runIndex}`;
+      if (!selectedRuns.has(runKey)) {
+        selectedRuns.set(runKey, {
+          runKey,
+          caseId: task.caseId,
+          arm: task.arm,
+          config: task.config,
+          runIndex: task.runIndex,
+          folderName,
+          runDir: path.join(task.prepared.caseDir, folderName, `run-${task.runIndex}`),
+          prepared: task.prepared,
+        });
+      }
+    }
+    for (const run of selectedRuns.values()) {
+      fs.rmSync(path.join(run.runDir, MANAGER_DIR), { recursive: true, force: true });
+      const metaFile = path.join(run.runDir, 'meta.json');
+      if (fs.existsSync(metaFile)) {
+        const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+        delete meta.manager;
+        delete meta.managerConfig;
+        fs.writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
+      }
+    }
+
     const stagedWorkDirs = new Map();
     const ensureWorkDir = (runDir, prepared) => {
       if (!stagedWorkDirs.has(runDir)) {
@@ -1089,12 +1179,14 @@ export async function runHeadlessBenchmark(options, deps = {}) {
           });
           const instructions = buildReviewerInstructions(prepared.caseData.kind, spec.mode, pluginRoot);
           const headlessPrompt = `${instructions.text}\n\n${opening}\n\n${tail}`;
+          const reviewerTools = reviewerToolsForKind(prepared.caseData.kind);
           const cacheKey = runCacheKey({
             caseId,
             arm,
             reviewer,
             runIndex,
             config: { model: config.model, effort: config.effort, tier: config.tier ?? null },
+            tools: reviewerTools,
             ompVersion,
             inputsHash,
             instructionsHash: instructions.hash,
@@ -1141,7 +1233,7 @@ export async function runHeadlessBenchmark(options, deps = {}) {
             '--thinking',
             config.effort,
             '--tools',
-            reviewerToolsForKind(prepared.caseData.kind),
+            reviewerTools,
             '--no-extensions',
             '--no-skills',
             '--no-rules',
@@ -1245,40 +1337,21 @@ export async function runHeadlessBenchmark(options, deps = {}) {
           findingsByRun.get(key).push(finding);
         }
 
-        const completedRuns = new Map();
-        for (const task of tasks) {
-          const folderName = `${task.arm}-${task.config.name}`;
-          const runKey = `${task.caseId}/${folderName}/run-${task.runIndex}`;
-          if (!completedRuns.has(runKey)) {
-            completedRuns.set(runKey, {
-              runKey,
-              caseId: task.caseId,
-              arm: task.arm,
-              config: task.config,
-              runIndex: task.runIndex,
-              folderName,
-              runDir: path.join(task.prepared.caseDir, folderName, `run-${task.runIndex}`),
-              prepared: task.prepared,
-            });
-          }
-        }
-
         const managerConfig = { model: verifier.model, effort: verifier.effort, tier: verifier.tier ?? null };
         const verifierTasks = [];
-        for (const run of completedRuns.values()) {
+        for (const run of selectedRuns.values()) {
           const metaFile = path.join(run.runDir, 'meta.json');
-          const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
-          meta.managerConfig = managerConfig;
           const runBlocks = blocksByRun.get(run.runKey) ?? [];
           const runFindings = findingsByRun.get(run.runKey) ?? [];
+          if (runBlocks.length === 0 || runBlocks.some((block) => !REVIEWED_VERDICTS.has(block.verdict))) {
+            continue;
+          }
           if (runFindings.length === 0) {
+            const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
+            meta.managerConfig = managerConfig;
             fs.rmSync(path.join(run.runDir, MANAGER_DIR), { recursive: true, force: true });
             delete meta.manager;
             fs.writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
-            continue;
-          }
-          fs.writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
-          if (runBlocks.length === 0 || runBlocks.some((block) => !REVIEWED_VERDICTS.has(block.verdict))) {
             continue;
           }
           verifierTasks.push({ ...run, findings: runFindings });
@@ -1317,6 +1390,7 @@ export async function runHeadlessBenchmark(options, deps = {}) {
               arm,
               runIndex,
               verifier: managerConfig,
+              tools: VERIFIER_TOOLS,
               ompVersion,
               inputsHash,
               instructionsHash: verifierInstructions.hash,
@@ -1333,16 +1407,9 @@ export async function runHeadlessBenchmark(options, deps = {}) {
               const cached = readCacheEntry(ws, 'verifier', cacheKey);
               const cachedCheck =
                 cached && typeof cached.verdictsText === 'string'
-                  ? validateVerifierVerdicts(cached.verdictsText, expectedIds)
+                  ? parseStrictVerifierVerdicts(cached.verdictsText, expectedIds)
                   : { valid: false };
-              if (
-                cachedCheck.valid &&
-                cached.entry &&
-                typeof cached.entry === 'object' &&
-                Array.isArray(cached.entry.messages) &&
-                cached.entry.messages.length > 0 &&
-                (cached.entry.readScope?.outside?.length ?? 0) === 0
-              ) {
+              if (cachedCheck.valid && isCacheableVerifierEntry(managerConfig, cached.entry)) {
                 fs.mkdirSync(managerDir, { recursive: true });
                 fs.writeFileSync(verdictsFile, `${cached.verdictsText.trimEnd()}\n`);
                 const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
@@ -1398,6 +1465,7 @@ export async function runHeadlessBenchmark(options, deps = {}) {
               throw signal.reason ?? new Error('Aborted');
             }
             if (proc.timedOut || proc.exitCode !== 0) {
+              failedCount += 1;
               const reason = proc.timedOut ? `timed out after ${timeoutSeconds}s` : `exit ${proc.exitCode}`;
               fail(
                 `headless verifier failed for ${runKey} (${reason}): ${(proc.stderr || proc.stdout).trim().slice(0, 400)}`,
@@ -1418,12 +1486,17 @@ export async function runHeadlessBenchmark(options, deps = {}) {
             if (typeof extracted.entry.costUsd === 'number') freshVerifierCostUsd += extracted.entry.costUsd;
 
             if (!extracted.blockText.trim()) {
+              failedCount += 1;
               fail(`headless verifier returned an empty assistant reply for ${runKey}`);
             }
 
-            const check = validateVerifierVerdicts(extracted.blockText, expectedIds);
+            const check = parseStrictVerifierVerdicts(extracted.blockText, expectedIds);
             if (!check.valid) {
-              fail(`headless verifier missed verdicts for ${runKey}: ${check.missing.join(', ')}`);
+              failedCount += 1;
+              if (check.missing?.length) {
+                fail(`headless verifier missed verdicts for ${runKey}: ${check.missing.join(', ')}`);
+              }
+              fail(`headless verifier returned invalid verdicts for ${runKey}: ${check.reason}`);
             }
 
             fs.mkdirSync(managerDir, { recursive: true });
@@ -1435,10 +1508,8 @@ export async function runHeadlessBenchmark(options, deps = {}) {
 
             const canCache =
               extracted.sessionFile !== null &&
-              Array.isArray(extracted.entry.messages) &&
-              extracted.entry.messages.length > 0 &&
               check.valid &&
-              (extracted.entry.readScope?.outside?.length ?? 0) === 0;
+              isCacheableVerifierEntry(managerConfig, extracted.entry);
             if (canCache) {
               writeCacheEntry(ws, 'verifier', cacheKey, {
                 cacheKey,

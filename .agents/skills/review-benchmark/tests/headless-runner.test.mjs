@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, test, vi } from 'vitest';
+import { hashDirectoryTree, runCacheKey, sha256Hex, verifierCacheKey, writeCacheEntry } from '../scripts/lib/cache.mjs';
 import { spawnProcessGroup } from '../scripts/lib/process.mjs';
 import { prepareStandaloneCaseWorkspace } from '../scripts/prepare.mjs';
-import { parseRunArgs, runHeadlessBenchmark } from '../scripts/run.mjs';
+import { parseRunArgs, parseStrictVerifierVerdicts, runHeadlessBenchmark } from '../scripts/run.mjs';
 import * as score from '../scripts/score.mjs';
 import { gitIn, neutralScratch, put, readJson, SKILL_DIR, VERIFIED_OMP } from './helpers.mjs';
 
@@ -1737,6 +1738,8 @@ function writeMockVerifierOmp(
   root,
   {
     verifierMode = 'keep',
+    verifierReply = null,
+    verifierExitCode = 0,
     codeBlock = CODE_BLOCK,
     verifierReadOutside = null,
     logFile = null,
@@ -1751,6 +1754,8 @@ import path from 'node:path';
 const args = process.argv.slice(2);
 const version = ${JSON.stringify(VERIFIED_OMP)};
 const verifierMode = ${JSON.stringify(verifierMode)};
+const verifierReply = ${JSON.stringify(verifierReply)};
+const verifierExitCode = ${JSON.stringify(verifierExitCode)};
 const codeBlock = ${JSON.stringify(codeBlock)};
 const verifierReadOutside = ${JSON.stringify(verifierReadOutside)};
 const logFile = ${JSON.stringify(logFile)};
@@ -1798,9 +1803,15 @@ if (logFile) {
       configArg: configArg ? path.basename(configArg) : null,
       cwd,
       sessionDir,
+      prompt,
       promptHasVerifierHeader: prompt.includes('# Review Verifier Agent') || prompt.includes('# Review Verifier'),
     }) + '\\n',
   );
+}
+
+if (isVerifier && verifierExitCode !== 0) {
+  console.error('simulated verifier exit failure');
+  process.exit(verifierExitCode);
 }
 
 let replyText;
@@ -1828,7 +1839,9 @@ if (isProbe) {
   if (verifierReadOutside) {
     toolCalls.push({ type: 'toolCall', id: 'vtc2', name: 'read', arguments: { path: verifierReadOutside } });
   }
-  if (verifierMode === 'missing') {
+  if (verifierReply !== null) {
+    replyText = verifierReply.replace(/\\$(\\d+)/g, (_match, num) => findingIds[Number(num) - 1] ?? '');
+  } else if (verifierMode === 'missing') {
     replyText = '### Review verification\\n\\nNo verdicts emitted.';
   } else if (verifierMode === 'keep') {
     replyText = [
@@ -1939,6 +1952,23 @@ test('run.mjs validates --verifier selector arguments', () => {
         'openai-codex/gpt-6.3-astra:bogus',
       ]),
     /unknown effort bogus/,
+  );
+
+  assert.throws(
+    () =>
+      parseRunArgs([
+        '--out',
+        ws,
+        '--configs',
+        'openai-codex/gpt-6.3-astra:medium',
+        '--cases',
+        'code-1',
+        '--verifier',
+        'openai-codex/gpt-6.3-astra:medium',
+        '--verifier',
+        'openai-codex/gpt-6.2-sol:high',
+      ]),
+    /--verifier may only be passed once/,
   );
 
   const valid = parseRunArgs([
@@ -2188,4 +2218,383 @@ test('run.mjs allows judge and verifier to share a model family with a stderr no
     combined,
     /\[note\] judge anthropic\/claude-opus-5-6 shares family anthropic with verifier anthropic\/claude-sonnet-5-5; judge evaluates blinded Stage 1 findings only/,
   );
+});
+
+test('run.mjs clears stale manager artifacts on rerun without --verifier and on failed verifier reruns', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root, { includePlugin: true });
+  const ws = path.join(root, 'ws-stale-manager');
+  const goodOmp = writeMockVerifierOmp(root, { servedTier: 'default' });
+  const failingOmp = writeMockVerifierOmp(root, { verifierExitCode: 1, servedTier: 'default' });
+
+  const withVerifier = parseRunArgs([
+    '--out',
+    ws,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium@default',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+    '--verifier',
+    'openai-codex/gpt-6.3-astra:medium@default',
+    '--skip-probe',
+  ]);
+  await runHeadlessBenchmark(withVerifier, { repoRoot: repo, ompBin: goodOmp });
+  const runDir = path.join(ws, 'code-1', 'C1-gpt-6.3-astra-medium', 'run-1');
+  assert.equal(fs.existsSync(path.join(runDir, 'manager', 'verdicts.md')), true);
+  assert.ok(readJson(path.join(runDir, 'meta.json')).managerConfig);
+  assert.ok(readJson(path.join(runDir, 'meta.json')).manager);
+
+  const withoutVerifier = parseRunArgs([
+    '--out',
+    ws,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium@default',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+    '--skip-probe',
+  ]);
+  await runHeadlessBenchmark(withoutVerifier, { repoRoot: repo, ompBin: goodOmp });
+  assert.equal(fs.existsSync(path.join(runDir, 'manager')), false);
+  const metaAfterNoVerifier = readJson(path.join(runDir, 'meta.json'));
+  assert.equal(metaAfterNoVerifier.manager, undefined);
+  assert.equal(metaAfterNoVerifier.managerConfig, undefined);
+  const findingsNoVerifier = score.findingsCommand(ws);
+  const pairsNoVerifier = score.pairsCommand(ws, casesDir);
+  const scoredNoVerifier = score.scoreRuns({
+    findings: findingsNoVerifier,
+    pairs: pairsNoVerifier,
+    judgments: {
+      matches: [{ finding: findingsNoVerifier.findings[0].blind, known: 'D101', verdict: 'match', reason: 'matched' }],
+      adjudications: [],
+    },
+    metas: { 'code-1/C1-gpt-6.3-astra-medium/run-1': metaAfterNoVerifier },
+  });
+  assert.equal(scoredNoVerifier.runs[0].manager.status, 'none');
+
+  await runHeadlessBenchmark(withVerifier, { repoRoot: repo, ompBin: goodOmp });
+  assert.equal(fs.existsSync(path.join(runDir, 'manager', 'verdicts.md')), true);
+
+  await assert.rejects(
+    () => runHeadlessBenchmark({ ...withVerifier, noCache: true }, { repoRoot: repo, ompBin: failingOmp }),
+    /headless verifier failed/,
+  );
+  assert.equal(fs.existsSync(path.join(runDir, 'manager', 'verdicts.md')), false);
+  const metaAfterFailure = readJson(path.join(runDir, 'meta.json'));
+  assert.equal(metaAfterFailure.manager, undefined);
+  assert.equal(metaAfterFailure.managerConfig, undefined);
+  const failedManifest = readJson(path.join(ws, 'manifest.json'));
+  assert.equal(failedManifest.status, 'failed');
+  assert.ok(failedManifest.summary.failedTasks >= 1);
+  const scoredAfterFailure = score.scoreRuns({
+    findings: findingsNoVerifier,
+    pairs: pairsNoVerifier,
+    judgments: {
+      matches: [{ finding: findingsNoVerifier.findings[0].blind, known: 'D101', verdict: 'match', reason: 'matched' }],
+      adjudications: [],
+    },
+    metas: { 'code-1/C1-gpt-6.3-astra-medium/run-1': metaAfterFailure },
+  });
+  assert.notEqual(scoredAfterFailure.runs[0].manager.status, 'complete');
+});
+
+test('run.mjs includes tools in reviewer and verifier cache keys and ignores legacy entries without tools or with read,grep,glob', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root, { includePlugin: true });
+  const ws = path.join(root, 'ws-cache-tools');
+  const logFile = path.join(root, 'cache-tools.log');
+  const mockOmp = writeMockVerifierOmp(root, { logFile, servedTier: 'default' });
+  const options = parseRunArgs([
+    '--out',
+    ws,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium@default',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+    '--verifier',
+    'openai-codex/gpt-6.3-astra:medium@default',
+    '--skip-probe',
+  ]);
+
+  const first = await runHeadlessBenchmark(options, { repoRoot: repo, ompBin: mockOmp });
+  assert.equal(first.summary.cachedTasks, 0);
+
+  const logs = fs
+    .readFileSync(logFile, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const reviewerLog = logs.find((entry) => entry.role === 'reviewer');
+  const verifierLog = logs.find((entry) => entry.role === 'verifier');
+
+  const caseDir = path.join(ws, 'code-1');
+  const focusParts = Object.fromEntries(
+    ['correctness', 'spec-and-tests', 'text-and-safety']
+      .map((lens) => [lens, path.join(caseDir, `focus-${lens}.diff`)])
+      .filter(([, file]) => fs.existsSync(file))
+      .map(([lens, file]) => [`focus:${lens}`, sha256Hex(fs.readFileSync(file))]),
+  );
+  const inputsHash = sha256Hex({
+    caseFile: sha256Hex(fs.readFileSync(path.join(caseDir, 'case.json'))),
+    plan: sha256Hex(fs.readFileSync(path.join(caseDir, 'plan.md'))),
+    fullDiff: sha256Hex(fs.readFileSync(path.join(caseDir, 'full.diff'))),
+    ...focusParts,
+    snapshot: hashDirectoryTree(path.join(caseDir, 'snapshot')),
+    baseInstructions: hashDirectoryTree(path.join(caseDir, 'base-instructions')),
+  });
+  const pluginRoot = path.join(repo, 'SoT/.omp/plugin');
+  const reviewerInstructionsHash = sha256Hex({
+    'agents/code-reviewer.md': sha256Hex(fs.readFileSync(path.join(pluginRoot, 'agents/code-reviewer.md'), 'utf8')),
+    'skills/code-reviewer/SKILL.md': sha256Hex(
+      fs.readFileSync(path.join(pluginRoot, 'skills/code-reviewer/SKILL.md'), 'utf8'),
+    ),
+    'skills/code-reviewer/references/correctness.md': sha256Hex(
+      fs.readFileSync(path.join(pluginRoot, 'skills/code-reviewer/references/correctness.md'), 'utf8'),
+    ),
+    'skills/code-reviewer/references/spec-and-tests.md': sha256Hex(
+      fs.readFileSync(path.join(pluginRoot, 'skills/code-reviewer/references/spec-and-tests.md'), 'utf8'),
+    ),
+    'skills/code-reviewer/references/text-and-safety.md': sha256Hex(
+      fs.readFileSync(path.join(pluginRoot, 'skills/code-reviewer/references/text-and-safety.md'), 'utf8'),
+    ),
+  });
+  const baseRunIdentity = {
+    caseId: 'code-1',
+    arm: 'C1',
+    reviewer: 'full',
+    runIndex: 1,
+    config: { model: 'openai-codex/gpt-6.3-astra', effort: 'medium', tier: 'default' },
+    ompVersion: VERIFIED_OMP,
+    inputsHash,
+    instructionsHash: reviewerInstructionsHash,
+    promptHash: sha256Hex(reviewerLog.prompt),
+  };
+  const currentRunKey = runCacheKey({ ...baseRunIdentity, tools: 'read,grep,glob,ast_grep,web_search' });
+  const legacyNoToolsKey = runCacheKey(baseRunIdentity);
+  const legacyOldToolsKey = runCacheKey({ ...baseRunIdentity, tools: 'read,grep,glob' });
+  assert.notEqual(currentRunKey, legacyNoToolsKey);
+  assert.notEqual(currentRunKey, legacyOldToolsKey);
+
+  const runsCacheDir = path.join(ws, '.cache', 'runs');
+  const currentRunFile = path.join(runsCacheDir, `${currentRunKey}.json`);
+  assert.equal(fs.existsSync(currentRunFile), true);
+  const cachedRunPayload = readJson(currentRunFile);
+
+  const verifierCacheDir = path.join(ws, '.cache', 'verifier');
+  const verifierCacheFiles = fs.readdirSync(verifierCacheDir).filter((name) => name.endsWith('.json'));
+  assert.equal(verifierCacheFiles.length, 1);
+  const currentVerifierKey = verifierCacheFiles[0].replace(/\.json$/, '');
+  const cachedVerifierPayload = readJson(path.join(verifierCacheDir, verifierCacheFiles[0]));
+  const findingsDoc = score.findingsCommand(ws);
+  const verifierIdentityBase = {
+    caseId: 'code-1',
+    arm: 'C1',
+    runIndex: 1,
+    verifier: { model: 'openai-codex/gpt-6.3-astra', effort: 'medium', tier: 'default' },
+    ompVersion: VERIFIED_OMP,
+    inputsHash,
+    instructionsHash: sha256Hex({
+      'agents/review-verifier.md': sha256Hex(fs.readFileSync(path.join(pluginRoot, 'agents/review-verifier.md'), 'utf8')),
+    }),
+    findingsHash: sha256Hex(
+      findingsDoc.findings.map(({ id, severity, category, locator, text }) => ({
+        id,
+        severity: severity ?? null,
+        category: category ?? null,
+        locator: locator ?? null,
+        text: text ?? null,
+      })),
+    ),
+    promptHash: sha256Hex(verifierLog.prompt),
+  };
+  assert.equal(
+    currentVerifierKey,
+    verifierCacheKey({ ...verifierIdentityBase, tools: 'read,grep,glob,ast_grep,web_search' }),
+  );
+
+  fs.rmSync(runsCacheDir, { recursive: true, force: true });
+  fs.rmSync(verifierCacheDir, { recursive: true, force: true });
+  writeCacheEntry(ws, 'runs', legacyNoToolsKey, { ...cachedRunPayload, cacheKey: legacyNoToolsKey });
+  writeCacheEntry(ws, 'runs', legacyOldToolsKey, { ...cachedRunPayload, cacheKey: legacyOldToolsKey });
+  writeCacheEntry(ws, 'verifier', verifierCacheKey(verifierIdentityBase), cachedVerifierPayload);
+  writeCacheEntry(ws, 'verifier', verifierCacheKey({ ...verifierIdentityBase, tools: 'read,grep,glob' }), cachedVerifierPayload);
+
+  const callsBeforeSecond = logs.length;
+  const second = await runHeadlessBenchmark(options, { repoRoot: repo, ompBin: mockOmp });
+  assert.equal(second.summary.cachedTasks, 0);
+  assert.equal(second.summary.freshTasks, 1);
+  const logsAfterSecond = fs
+    .readFileSync(logFile, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const newVerifierCalls = logsAfterSecond.slice(callsBeforeSecond).filter((entry) => entry.role === 'verifier');
+  assert.equal(newVerifierCalls.length, 1);
+});
+
+test('run.mjs refuses to cache invalid served verifier tier and ignores invalid cached verifier entries on disk', async () => {
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root, { includePlugin: true });
+
+  const wsMismatch = path.join(root, 'ws-verifier-bad-tier');
+  const mismatchOmp = writeMockVerifierOmp(root, { servedTier: 'default' });
+  await runHeadlessBenchmark(
+    parseRunArgs([
+      '--out',
+      wsMismatch,
+      '--configs',
+      'openai-codex/gpt-6.3-astra:medium@default',
+      '--cases',
+      'code-1',
+      '--cases-dir',
+      casesDir,
+      '--verifier',
+      'openai-codex/gpt-6.3-astra:medium@priority',
+      '--skip-probe',
+    ]),
+    { repoRoot: repo, ompBin: mismatchOmp },
+  );
+  assert.equal(fs.existsSync(path.join(wsMismatch, '.cache', 'verifier')), false);
+
+  const wsTampered = path.join(root, 'ws-verifier-tampered-cache');
+  const logFile = path.join(root, 'tampered-cache.log');
+  const validOmp = writeMockVerifierOmp(root, { logFile, servedTier: 'default' });
+  const validOpts = parseRunArgs([
+    '--out',
+    wsTampered,
+    '--configs',
+    'openai-codex/gpt-6.3-astra:medium@default',
+    '--cases',
+    'code-1',
+    '--cases-dir',
+    casesDir,
+    '--verifier',
+    'openai-codex/gpt-6.3-astra:medium@default',
+    '--skip-probe',
+  ]);
+  await runHeadlessBenchmark(validOpts, { repoRoot: repo, ompBin: validOmp });
+  const verifierCacheDir = path.join(wsTampered, '.cache', 'verifier');
+  const cacheFile = path.join(
+    verifierCacheDir,
+    fs.readdirSync(verifierCacheDir).find((name) => name.endsWith('.json')),
+  );
+  const original = readJson(cacheFile);
+  for (const mutate of [
+    (entry) => {
+      entry.messages[0].servedTier = 'priority';
+    },
+    (entry) => {
+      entry.ompVersion = '19.0.0';
+    },
+    (entry) => {
+      entry.revived = true;
+    },
+  ]) {
+    const poisoned = structuredClone(original);
+    mutate(poisoned.entry);
+    fs.writeFileSync(cacheFile, `${JSON.stringify(poisoned, null, 2)}\n`);
+    const beforeCount = fs
+      .readFileSync(logFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.role === 'verifier').length;
+    await runHeadlessBenchmark(validOpts, { repoRoot: repo, ompBin: validOmp });
+    const afterCount = fs
+      .readFileSync(logFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.role === 'verifier').length;
+    assert.equal(afterCount, beforeCount + 1);
+  }
+});
+
+test('run.mjs strictly rejects duplicate, invented, out-of-order, hyphenated, and mismatched-backtick verifier outputs', async () => {
+  const id1 = 'code-1/C1-gpt-6.3-astra-medium/run-1/full#1';
+  const id2 = 'code-1/C1-gpt-6.3-astra-medium/run-1/full#2';
+  const id3 = 'code-1/C1-gpt-6.3-astra-medium/run-1/full#3';
+
+  const ok = parseStrictVerifierVerdicts(
+    [`### Review verification`, `- \`${id1}\`: keep - confirmed.`, `- \`${id2}\`: \`reject\` - false positive.`].join('\n'),
+    [id1, id2],
+  );
+  assert.equal(ok.valid, true);
+  assert.deepEqual(ok.verdicts, { [id1]: 'keep', [id2]: 'reject' });
+
+  const invalidCases = [
+    ['conflicting duplicate', `- \`${id1}\`: keep - a\n- \`${id1}\`: reject - b\n- \`${id2}\`: keep - c`],
+    ['repeated duplicate', `- \`${id1}\`: keep - a\n- \`${id1}\`: keep - b\n- \`${id2}\`: keep - c`],
+    ['invented id', `- \`${id1}\`: keep - a\n- \`${id2}\`: keep - b\n- \`${id3}\`: keep - c`],
+    ['out of order', `- \`${id2}\`: keep - b\n- \`${id1}\`: keep - a`],
+    ['keep-alive', `- \`${id1}\`: keep-alive - a\n- \`${id2}\`: keep - b`],
+    ['mismatched opening backtick on id', `- \`${id1}: keep - a\n- \`${id2}\`: keep - b`],
+    ['mismatched closing backtick on id', `- ${id1}\`: keep - a\n- \`${id2}\`: keep - b`],
+    ['mismatched opening backtick on verdict', `- \`${id1}\`: \`keep - a\n- \`${id2}\`: keep - b`],
+    ['mismatched closing backtick on verdict', `- \`${id1}\`: keep\` - a\n- \`${id2}\`: keep - b`],
+  ];
+  for (const [label, reply] of invalidCases) {
+    const parsed = parseStrictVerifierVerdicts(reply, [id1, id2]);
+    assert.equal(parsed.valid, false, `${label} must be rejected`);
+  }
+
+  const twoFindingBlock = [
+    '### Code review round 1',
+    '',
+    'Code-review: fixes-required',
+    '',
+    '## Standards',
+    '',
+    '- [HIGH] Bug - src/app.mjs:1 - returns wrong constant - return 2 instead of 1',
+    '- [MEDIUM] Bug - src/app.mjs:1 - second finding - fix second',
+    '',
+    '## Spec',
+    '',
+    'None.',
+  ].join('\n');
+
+  const root = makeTempRoot();
+  const { repo, casesDir } = createSyntheticRepo(root, { includePlugin: true });
+  const endToEndTemplates = [
+    '- `$1`: keep - a\n- `$1`: reject - b\n- `$2`: keep - c',
+    '- `$1`: keep - a\n- `$1`: keep - b\n- `$2`: keep - c',
+    '- `$1`: keep - a\n- `$2`: keep - b\n- `code-1/C1-gpt-6.3-astra-medium/run-1/full#99`: keep - c',
+    '- `$2`: keep - b\n- `$1`: keep - a',
+    '- `$1`: keep-alive - a\n- `$2`: keep - b',
+    '- `$1: keep - a\n- `$2`: keep - b',
+    '- `$1`: `keep - a\n- `$2`: keep - b',
+  ];
+  for (const [idx, template] of endToEndTemplates.entries()) {
+    const ws = path.join(root, `ws-bad-verdict-${idx}`);
+    const badOmp = writeMockVerifierOmp(root, { codeBlock: twoFindingBlock, verifierReply: template });
+    await assert.rejects(
+      () =>
+        runHeadlessBenchmark(
+          parseRunArgs([
+            '--out',
+            ws,
+            '--configs',
+            'openai-codex/gpt-6.3-astra:medium',
+            '--cases',
+            'code-1',
+            '--cases-dir',
+            casesDir,
+            '--verifier',
+            'openai-codex/gpt-6.2-sol:high',
+            '--skip-probe',
+          ]),
+          { repoRoot: repo, ompBin: badOmp },
+        ),
+      /headless verifier returned invalid verdicts/,
+    );
+    assert.equal(fs.existsSync(path.join(ws, '.cache', 'verifier')), false);
+    const manifest = readJson(path.join(ws, 'manifest.json'));
+    assert.equal(manifest.status, 'failed');
+    assert.ok(manifest.summary.failedTasks >= 1);
+  }
 });

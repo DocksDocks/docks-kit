@@ -1552,7 +1552,7 @@ function reviewerReasons(config, label, entry) {
 // The invalid reasons that the transcript facts of the manager `label` (its meta.json `entry`) give: a revived agent,
 // the manager setting `setting` (configReasons) when it is not null, and the omp version (pinReasons). managerStage
 // (`report`) and settingsCommand (the probe) both use it.
-function managerReasons(setting, label, entry) {
+export function managerReasons(setting, label, entry) {
   const reasons = entry?.revived ? [`${label}: ${REVIVED_AGENT}`] : [];
   if (setting) reasons.push(...configReasons(setting, label, entry));
   reasons.push(...pinReasons(label, entry));
@@ -1593,17 +1593,17 @@ function runFacts(entries) {
   };
 }
 
+const isKeptVerdict = (verdict) => verdict === 'reproduced' || verdict === 'keep';
+const isFilteredVerdict = (verdict) => verdict === 'rejected' || verdict === 'reject' || verdict === 'downgrade';
+
 // The manager stage of a run (see ../SKILL.md, Stages). A run takes part when its meta.json, or the meta.json of its
 // round 1, records the manager setting `managerConfig`, which `prepare.mjs case` writes when `agents` wrote a manager.
 // Its stage is complete when each finding of the run has a verdict in the verdict file of its round (`managerVerdicts`
 // of the round meta) and, in a run with a configuration, the manager of each round with findings has transcript facts
 // that show the manager setting (see configReasons). `status` is `none` (the run does not take part), `incomplete`,
 // or `complete`; `reasons` names what keeps a run that takes part from a complete stage. A complete stage gives `kept`,
-// the known defects that a reproduced finding matched, and `rejectedTrue`, the count of rejected findings that matched
+// the known defects kept findings matched, and `rejectedTrue`, the count of filtered findings that matched
 // a known defect or that the judge rated valid. A run without findings needs no manager, so its stage is complete.
-const isKeptVerdict = (verdict) => verdict === 'reproduced' || verdict === 'keep';
-const isFilteredVerdict = (verdict) => verdict === 'rejected' || verdict === 'reject' || verdict === 'downgrade';
-
 function managerStage({ findings, metaOf, judged, knownIds, config, managerConfig, hasRounds }) {
   const empty = {
     kept: null,
@@ -1630,7 +1630,8 @@ function managerStage({ findings, metaOf, judged, knownIds, config, managerConfi
     reasons.push(...managerReasons(config && open.length === 0 ? managerConfig : null, label, entry));
   }
   if (reasons.length) return { status: 'incomplete', reasons, ...empty };
-  const kept = judgeFindings(
+  const rawFound = judgeFindings(findings, judged).found;
+  const keptFound = judgeFindings(
     findings.filter((finding) => isKeptVerdict(verdictOf(finding))),
     judged,
   ).found;
@@ -1649,9 +1650,9 @@ function managerStage({ findings, metaOf, judged, knownIds, config, managerConfi
   return {
     status: 'complete',
     reasons: [],
-    kept: knownIds.filter((id) => kept.has(id)),
+    kept: knownIds.filter((id) => keptFound.has(id)),
     rejectedTrue: findings.filter((finding) => isFilteredVerdict(verdictOf(finding)) && isTrue(finding)).length,
-    rejectedKnown: findings.filter((finding) => isFilteredVerdict(verdictOf(finding)) && isKnown(finding)).length,
+    rejectedKnown: knownIds.filter((id) => rawFound.has(id) && !keptFound.has(id)).length,
     keptDefects: findings.filter(
       (finding) => isKeptVerdict(verdictOf(finding)) && isValidExtra(finding) && qualityOf(finding) === 'defect',
     ).length,
@@ -1667,7 +1668,7 @@ function managerStage({ findings, metaOf, judged, knownIds, config, managerConfi
     rejectedWrong: findings.filter((finding) => isFilteredVerdict(verdictOf(finding)) && isWrongExtra(finding)).length,
     keptWrong: findings.filter((finding) => isKeptVerdict(verdictOf(finding)) && isWrongExtra(finding)).length,
     downgraded: findings.filter((finding) => verdictOf(finding) === 'downgrade').length,
-    verifierSeconds: findingRounds.length === 0 ? 0 : secondsValues.length > 0 ? sum(secondsValues) : null,
+    verifierSeconds: findingRounds.length > 0 && secondsValues.length > 0 ? sum(secondsValues) : null,
     verifierCostUsd: costValues.length > 0 ? Number(sum(costValues).toFixed(6)) : null,
   };
 }
@@ -3129,10 +3130,13 @@ function stageTable(runs) {
           managedPerRun('Wrong kept per run', 'keptWrong'),
           [
             'Verifier seconds median',
-            (list) =>
-              managed(list)
-                ? oneDecimal(summarize(list.map((run) => run.manager.verifierSeconds)).median)
-                : NOT_AVAILABLE,
+            (list) => {
+              if (!managed(list)) return NOT_AVAILABLE;
+              const seconds = list
+                .map((run) => run.manager.verifierSeconds)
+                .filter((value) => typeof value === 'number' && Number.isFinite(value));
+              return seconds.length ? oneDecimal(summarize(seconds).median) : NOT_AVAILABLE;
+            },
           ],
           [
             'Verifier cost USD total',
@@ -3159,7 +3163,7 @@ function stageSection(runs) {
   return [
     '## Stages',
     '',
-    'A column holds the valid runs of one arm folder in one case group, without control cases. Raw recall is the known defects that the reviewer findings of all rounds of a run matched, pooled over the runs: their sum divided by the sum of the known defects. Kept recall counts only the findings that the manager or verifier kept (`reproduced` or `keep`). True findings rejected per run counts the findings that matched a known defect or that the judge rated valid and that the manager or verifier filtered (`rejected`, `reject`, or `downgrade`). When quality-rated valid extras and a complete manager or verifier stage are present, the table adds quality-aware verifier breakdown rows, median verifier seconds, and total verifier USD cost. All manager and verifier rows need a complete stage in every run of the column, else they show n/a. Final loop recall is the known defects that a fix step of a review loop repaired; it needs a loop in every run of the column, else it shows n/a.',
+    'A column holds the valid runs of one arm folder in one case group, without control cases. Raw recall is the known defects that the reviewer findings of all rounds of a run matched, pooled over the runs: their sum divided by the sum of the known defects. Kept recall counts only the findings that the manager or verifier kept (`reproduced` or `keep`). True findings rejected per run counts the findings that matched a known defect or that the judge rated valid and that the manager or verifier filtered (`rejected`, `reject`, or `downgrade`). When quality-rated valid extras and a complete manager or verifier stage are present, the table adds quality-aware verifier breakdown rows, median verifier seconds across runs with findings, and total verifier USD cost. All manager and verifier rows need a complete stage in every run of the column, else they show n/a. Final loop recall is the known defects that a fix step of a review loop repaired; it needs a loop in every run of the column, else it shows n/a.',
     '',
     ...bySplit(shown).flatMap(([group, groupRuns]) => [`### Stages: ${group}`, '', ...stageTable(groupRuns), '']),
     ...(incomplete.length
@@ -5772,17 +5776,16 @@ function requireCurrentKeys(pairsDoc, keys) {
   }
 }
 
-// A line of the verdict file of a manager: `<finding id>: reproduced - <evidence>` or `<finding id>: rejected -
-// <evidence>` (see prepare.mjs managerPrompt), maybe after a list marker and with the id in backticks.
-const MANAGER_VERDICT = /^\s*(?:[-*+]\s+)?`?([^\s`:]+#\d+)`?\s*:\s*`?(reproduced|rejected|keep|downgrade|reject)\b`?(?!\w)/i;
+// A verdict line: `<finding id>: <verdict> - <evidence>`, with optional list marker and matched backticks.
+export const MANAGER_VERDICT =
+  /^\s*(?:[-*+]\s+)?(?:`([^\s`:]+#\d+)`|([^\s`:]+#\d+))\s*:\s*(?:`(reproduced|rejected|keep|downgrade|reject)`|(reproduced|rejected|keep|downgrade|reject))(?=\s|$|[.,:;!?)])/i;
 
-// The verdicts of a manager verdict file: each finding id that a line names, with `reproduced` or `rejected`; a later
-// line of an id wins.
+// The verdicts of a verdict file: each finding id mapped to its lowercase verdict; a later line wins.
 export function managerVerdicts(text) {
   const verdicts = {};
   for (const line of text.split('\n')) {
     const match = MANAGER_VERDICT.exec(line);
-    if (match) verdicts[match[1]] = match[2].toLowerCase();
+    if (match) verdicts[match[1] ?? match[2]] = (match[3] ?? match[4]).toLowerCase();
   }
   return verdicts;
 }
