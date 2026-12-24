@@ -45,15 +45,17 @@ A decision `match` does not replace a rating. It is no `match` answer for a know
 
 Then rate each finding of each run that got no `match` answer in the match pass. Read the reviewed tree of the run at its locator and trace the claim through the code or the plan.
 
+Decide `rating` first, using only the rules below. `quality` never changes `rating`: do not upgrade a `wrong` claim or pure style preference to `valid` just to label it `nit`.
+
 - `valid`: the defect is real in the reviewed tree. The severity of the finding does not change the rating.
-- `wrong`: the claim is false in this code, the plan records the behavior as intended, or the finding describes no defect. A recorded intent does not make a finding wrong when the finding shows that the recorded behavior breaks a repository instruction file (`AGENTS.md`, `CLAUDE.md`), the plan contract, or the correctness of the code: rate it `valid` when the instruction or contract rule that it quotes applies to the path, or when the broken effect holds in the reviewed tree.
+- `wrong`: the claim is false in this code, the plan records the behavior as intended, or the finding describes no defect (for example pure style preference with no repository rule or functional impact). A recorded intent does not make a finding wrong when the finding shows that the recorded behavior breaks a repository instruction file (`AGENTS.md`, `CLAUDE.md`), the plan contract, or the correctness of the code: rate it `valid` when the instruction or contract rule that it quotes applies to the path, or when the broken effect holds in the reviewed tree.
 - `unknown`: neither the snapshot nor official documentation shows whether the claim is true. Say what is missing.
 
-For every `valid` adjudication, also set `quality` to classify whether the extra finding is worth fixing:
+For every finding already rated `valid`, also set `quality` to classify how worth fixing it is:
 
-- `defect`: a real bug, broken contract/spec/plan requirement, security issue, race, data loss, wrong behavior, or failing edge case that actually breaks or misleads under real use and should be fixed before landing.
-- `plausible`: a real gap, fragile assumption, missing guard, or maintainability/test weakness that could plausibly cause trouble or drift under reasonable changes or uncommon inputs, even if it is not a direct failure on the primary path.
-- `nit`: a technically true observation that is low-impact or unnecessary to fix before landing: minor wording/style polish, trivial redundancy, contrived hypotheticals with negligible practical impact, or optional cleanup that does not affect correctness or contract compliance.
+- `defect`: a real bug, broken contract/spec/plan requirement, security issue, race, data loss, wrong behavior, or failing edge case that demonstrably breaks or misleads under real use and should be fixed before landing.
+- `plausible`: a real gap, fragile assumption, missing guard, or maintainability/test weakness that could plausibly cause trouble or drift under reasonable changes or uncommon inputs, without a direct failure demonstrated on the primary path. Tie-break: if a concrete failing trigger is shown in real use, choose `defect`; if the failure depends on future changes or uncommon inputs, choose `plausible`.
+- `nit`: a real but minor defect or rule breach that is low-impact and unnecessary to fix before landing: minor wording or documentation drift, small redundancy, or a contrived edge case with negligible practical impact.
 
 Omit `quality` on `wrong` and `unknown` adjudications.
 

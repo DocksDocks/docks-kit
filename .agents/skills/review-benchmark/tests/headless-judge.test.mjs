@@ -2408,7 +2408,7 @@ test('validateShardJudgment enforces adjudication quality rules and strips null 
         },
         shard,
       ),
-    /conflicting adjudication ratings for F-1/,
+    /conflicting adjudication rating or quality for F-1/,
   );
 });
 

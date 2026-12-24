@@ -2029,7 +2029,7 @@ test('legacy judgments without quality score cleanly and omit quality columns an
     'Extra defects',
     'Extra plausible',
     'Extra nits',
-    'break down valid extras by adjudication quality',
+    'break down quality-rated valid extras by adjudication quality',
   ]) {
     assert.equal(report.includes(marker), false, `legacy report must omit ${marker}`);
   }
@@ -2087,7 +2087,7 @@ test('adjudication quality aggregates accurately across summary, runs, single-re
   const report = renderReport(scores, { configs: ['low', 'high'], reference: 'low' });
   assert.ok(
     report.includes(
-      'Valid extra defects, plausible, and nits break down valid extras by adjudication quality (defect, plausible, nit).',
+      'Valid extra defects, plausible, and nits break down quality-rated valid extras by adjudication quality (defect, plausible, nit); unrated valid extras are omitted from those counts.',
     ),
   );
 
@@ -2175,12 +2175,63 @@ test('scoreRuns, fixPlan, and judgeAgreement reject invalid, misplaced, and conf
   assert.deepEqual(
     score.judgeAgreement(first, {
       matches: [],
+      adjudications: [{ finding: 'F-0000000001', rating: 'valid', quality: 'nit' }],
+    }),
+    { answers: 1, agreed: 1, rate: 1, matchAnswers: 0, matchChecked: 0 },
+  );
+  assert.deepEqual(
+    score.judgeAgreement(first, {
+      matches: [],
       adjudications: [
         { finding: 'F-0000000001', rating: 'valid', quality: 'nit' },
         { finding: 'F-0000000002', rating: 'wrong' },
       ],
     }),
     { answers: 2, agreed: 2, rate: 1, matchAnswers: 0, matchChecked: 0 },
+  );
+  assert.deepEqual(
+    score.judgeAgreement(first, {
+      matches: [],
+      adjudications: [
+        { finding: 'F-0000000001', rating: 'valid', quality: 'defect' },
+        { finding: 'F-0000000001', rating: 'valid', quality: 'defect' },
+        { finding: 'F-0000000002', rating: 'valid', quality: 'nit' },
+      ],
+    }),
+    { answers: 2, agreed: 1, rate: 0.5, matchAnswers: 0, matchChecked: 0 },
+  );
+  assert.throws(
+    () =>
+      score.judgeAgreement(first, {
+        matches: [],
+        adjudications: [
+          { finding: 'F-0000000001', rating: 'valid', quality: 'defect' },
+          { finding: 'F-0000000001', rating: 'wrong' },
+        ],
+      }),
+    /F-0000000001 two different answers/,
+  );
+  assert.throws(
+    () =>
+      score.judgeAgreement(first, {
+        matches: [],
+        adjudications: [
+          { finding: 'F-0000000001', rating: 'valid', quality: 'defect' },
+          { finding: 'F-0000000001', rating: 'valid', quality: 'nit' },
+        ],
+      }),
+    /F-0000000001 quality two different answers/,
+  );
+  assert.throws(
+    () =>
+      score.judgeAgreement(first, {
+        matches: [],
+        adjudications: [
+          { finding: 'F-0000000001', rating: 'valid', quality: 'defect' },
+          { finding: 'F-0000000001', rating: 'valid' },
+        ],
+      }),
+    /F-0000000001 quality two different answers/,
   );
   assert.throws(
     () =>
@@ -2244,4 +2295,49 @@ test('scoreRuns, fixPlan, and judgeAgreement reject invalid, misplaced, and conf
       }),
     /quality two different answers/,
   );
+});
+
+test('controlSection scopes quality rows per split so legacy heldout controls omit them', () => {
+  const fixture = gridFixture(
+    {
+      'ctrl-dev': { split: 'dev', known: [] },
+      'ctrl-heldout': { split: 'heldout', known: [] },
+    },
+    [
+      { case: 'ctrl-dev', config: 'low', single: true, rounds: [[9, 90, 'full', 0, ['valid', 'valid']]] },
+      { case: 'ctrl-heldout', config: 'low', single: true, rounds: [[10, 100, 'full', 0, ['valid']]] },
+    ],
+  );
+  for (const entry of fixture.pairs.cases) entry.control = true;
+
+  const idByBlind = new Map(fixture.findings.findings.map((finding) => [finding.blind, finding.id]));
+  const qualityById = new Map([
+    ['ctrl-dev/C1-low/run-1/full#1', 'defect'],
+    ['ctrl-dev/C1-low/run-1/full#2', 'plausible'],
+  ]);
+  for (const entry of fixture.judgments.adjudications) {
+    const quality = qualityById.get(idByBlind.get(entry.finding));
+    if (quality) entry.quality = quality;
+  }
+
+  const scores = scoreRuns(fixture);
+  const report = renderReport(scores, { configs: ['low'] });
+
+  const devTable = tableAfter(report, '### Controls: dev');
+  assert.ok(devTable.includes('| Valid extra defects per run | 1.00 |'));
+  assert.ok(devTable.includes('| Valid extra plausible per run | 1.00 |'));
+  assert.ok(devTable.includes('| Valid extra nits per run | 0.00 |'));
+
+  const heldoutTable = tableAfter(report, '### Controls: heldout');
+  for (const label of [
+    'Valid extra defects per run',
+    'Valid extra plausible per run',
+    'Valid extra nits per run',
+  ]) {
+    assert.equal(
+      heldoutTable.some((line) => line.includes(label)),
+      false,
+      `heldout control table must omit ${label}`,
+    );
+  }
 });

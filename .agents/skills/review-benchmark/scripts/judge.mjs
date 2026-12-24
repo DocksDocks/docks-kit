@@ -1291,7 +1291,7 @@ export function validateShardJudgment(parsed, shard) {
       (adjudicationMap.get(entry.finding).rating !== entry.rating ||
         adjudicationMap.get(entry.finding).quality !== quality)
     ) {
-      throw new Error(`conflicting adjudication ratings for ${entry.finding}`);
+      throw new Error(`conflicting adjudication rating or quality for ${entry.finding}`);
     }
     adjudicationMap.set(entry.finding, {
       finding: entry.finding,

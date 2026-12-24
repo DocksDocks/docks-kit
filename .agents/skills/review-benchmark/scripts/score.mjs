@@ -2166,11 +2166,19 @@ export function judgeAgreement(judgments, second) {
     if (verdicts.get(pair) === entry.verdict) agreed += 1;
     if (verdicts.get(pair) === 'match') matchChecked += 1;
   }
+  const secondRatings = new Map();
+  const secondQualities = new Map();
   for (const entry of second.adjudications ?? []) {
     if (!ratings.has(entry.finding))
       fail(`judgments-second.json answers ${fieldOf(entry.finding)}, which judgments.json does not answer`);
     if (!RATINGS.has(entry.rating)) fail(`judgments-second.json has rating ${fieldOf(entry.rating)}`);
-    validateAdjudicationQuality(entry, 'judgments-second.json');
+    const quality = validateAdjudicationQuality(entry, 'judgments-second.json');
+    const seen = secondRatings.has(entry.finding);
+    recordOnce(secondRatings, entry.finding, entry.rating, fieldOf(entry.finding));
+    if (entry.rating === 'valid') {
+      recordOnce(secondQualities, entry.finding, quality, `${fieldOf(entry.finding)} quality`);
+    }
+    if (seen) continue;
     answers += 1;
     if (ratings.get(entry.finding) === entry.rating) agreed += 1;
   }
@@ -3089,24 +3097,24 @@ function controlSection(runs) {
   const shown = runs.filter((run) => run.invalid.length === 0 && run.control);
   if (shown.length === 0) return [];
   const findings = (run) => run.validExtras + run.wrong + run.unknown + run.unjudged;
-  const rows = [
-    ['Runs', (list) => list.length],
-    CASES_ROW,
-    ...[
-      ['Findings per run', findings],
-      ['Wrong per run', (run) => run.wrong],
-      ['Unknown ratings per run', (run) => run.unknown],
-      ['Valid extras per run', (run) => run.validExtras],
-    ].map(perRunRow),
-    ...qualityRows(shown),
-    ...[['Unjudged per run', (run) => run.unjudged]].map(perRunRow),
-  ];
   return [
     '## Controls',
     '',
     'A control case is a change that landed without a later revert or defect fix, so it has no known defect. A column holds the valid runs of one arm folder on the control cases of one case group.',
     '',
     ...bySplit(shown).flatMap(([group, groupRuns]) => {
+      const rows = [
+        ['Runs', (list) => list.length],
+        CASES_ROW,
+        ...[
+          ['Findings per run', findings],
+          ['Wrong per run', (run) => run.wrong],
+          ['Unknown ratings per run', (run) => run.unknown],
+          ['Valid extras per run', (run) => run.validExtras],
+        ].map(perRunRow),
+        ...qualityRows(groupRuns),
+        ...[['Unjudged per run', (run) => run.unjudged]].map(perRunRow),
+      ];
       const columns = distinct(groupRuns.map(armColumn));
       return [`### Controls: ${group}`, '', ...measureTable(rows, columns, columnRuns(groupRuns, armColumn)), ''];
     }),
@@ -3221,7 +3229,9 @@ export function renderReport(
     'Unresolved is the number of known defects that a run did not find, where the judge answered unknown for a pair of the defect with a finding of the run.',
     'Unknown pairs is the number of unknown answers for pairs of a finding of the run and a known defect. Unresolved counts the known defects of those answers that can change recall. Doubtful extras counts the valid extras that have an unknown pair, so they can repeat a known defect.',
     ...(hasQuality
-      ? ['Valid extra defects, plausible, and nits break down valid extras by adjudication quality (defect, plausible, nit).']
+      ? [
+          'Valid extra defects, plausible, and nits break down quality-rated valid extras by adjudication quality (defect, plausible, nit); unrated valid extras are omitted from those counts.',
+        ]
       : []),
     'Diff read is the share of the lines of the own diff of a reviewer (its focus, full, or delta diff) that its read results showed whole; a line of a focus diff also counts when a read of the full diff showed it. The Runs table gives the lowest share of the reviewers of a run. The summary and the decision tables give the mean over the reviewers of their runs. It is an observation: it makes no run invalid.',
     'Seconds is the slowest reviewer of a round, added over the rounds of a run. Tokens is the sum over the reviewers and rounds of a run. A dash means no value.',
