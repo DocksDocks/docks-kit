@@ -56,21 +56,34 @@ surrounding context, output `keep`.
    repository pins no version. Use `web_search` only to locate the official
    source, put no private code, path, or secret in a query, and cite the exact
    URL in the verdict evidence.
-5. Classify every candidate finding ID with exactly one verdict:
+5. Apply Stage 1's trusted-input and threat-model rules in order, using the
+   `Threat model:` line in plan `## Research` when supplied. Trusted inputs are
+   only the sole assignee's comments and the run's own checkout. Never invent a
+   looser trust boundary:
+   - A refusal listed by the plan, the plan contract, or the code that claims
+     to catch an input and misses it stays `keep`.
+   - A scenario requiring deliberate tampering with a trusted input, the sole
+     assignee's comments or the run's own checkout, is out of scope and gets
+     `reject`.
+   - Every other input, including one of unresolved source, keeps its normal
+     rating and stays `keep`.
+6. Classify every candidate finding ID with exactly one verdict:
    - `keep`: A confirmed defect with a concrete failure scenario or spec,
      security, performance, or maintainability impact that meets the finding
-     bar. Also use `keep` when uncertainty remains after reading the code and
-     callers.
-   - `downgrade`: A technically true minor observation, cosmetic, wording,
-     comment, or shorthand nit, or a speculative hypothesis without a concrete
+     bar, or any finding where uncertainty remains after reading the code and
+     callers. A proven `LOW` or `Unreached:` defect is `keep`. A comment or
+     instruction that disagrees with the code is `keep`. Never downgrade a
+     `Security` or `security_risk` finding only because its reach is inferred.
+   - `downgrade`: Strictly an observation that causes no concrete defect, such
+     as pure cosmetic, wording, or shorthand preferences, comments that do not
+     contradict the code, or speculative hypotheses naming no concrete
      triggering input or state. These items belong in notes rather than
      actionable findings.
    - `reject`: Factually false in the code or plan, already prevented by a read
      guard, caller, schema, or test, contradicted by version-pinned official
-     documentation, out of scope under the threat model (such as a scenario
-     requiring deliberate tampering with a trusted input), or re-arguing a
-     recorded plan decision whose factual premise holds.
-6. Return one verdict line per candidate finding ID in exact input order, with
+     documentation, out of scope under the trusted-input threat model above, or
+     re-arguing a recorded plan decision whose factual premise holds.
+7. Return one verdict line per candidate finding ID in exact input order, with
    no omitted or invented IDs.
 
 ## Output Format

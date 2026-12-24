@@ -264,11 +264,12 @@ Repairs says. Before applying repairs or rejecting a finding, you may run
 [Stage 2 finding verification](#stage-2-finding-verification). When a finding
 returns after a repair, redesign the fix yourself, in the practices Redesign
 order when it returned after two different approaches, and ask the user only in
-the cases that item 5 of the contract's review loop names. Record a code repair that adds no decision as the contract's
-Repairs item 4 says: only on paths that a Files cell lists, in the `Repaired`
-line with its commit, and with check results, renewed for a new reviewed head
-when the Checklist needs them, in Verification Results. Add no step and no
-Research text for it; a repair that needs another path is a plan repair.
+the cases that item 5 of the contract's review loop names. Record a code repair
+that adds no decision as the contract's Repairs item 4 says: only on paths that
+a Files cell lists, in the `Repaired` line with its commit, and with check
+results, renewed for a new reviewed head when the Checklist needs them, in
+Verification Results. Add no step and no Research text for it; a repair that
+needs another path is a plan repair.
 
 Make each repair complete, as the contract's Repairs says, before you commit
 it:
@@ -292,11 +293,26 @@ After Stage 1 (`plan-reviewer` or `code-reviewer`) returns findings in
 [Code pass, repairs, and tests](#code-pass-repairs-and-tests), and before
 applying repairs or accepting a blocking verdict, the manager may dispatch the
 read-only cross-family `review-verifier` agent (`@review_verifier`) with the
-round inputs and candidate findings to separate confirmed defects (`keep`) from
-notes (`downgrade`) and false positives (`reject`). The manager still owns the
-final `Repaired`/`Rejected` record, never alters posted Stage 1 reviewer blocks,
-and on a trusted checkout runs targeted reproduction checks for confirmed code
-findings before editing.
+round inputs and candidate findings. The verifier classifies each finding as
+`keep` (confirmed or uncertain, retained for manager verification),
+`downgrade`, or `reject`.
+
+- Assign one unique temporary ID per candidate finding, for example
+  `r<k>-<lens>-<n>` for panel rounds or `r<k>-<n>` for single-reviewer or plan
+  rounds. Keep the mapping to the original finding and lens attribution without
+  modifying posted Stage 1 blocks, and pass each ID with its locator and full
+  finding text.
+- Treat `review-verifier` verdicts as advisory only. They change no rating,
+  kind, or derived verdict, and close no finding. Every finding still receives
+  independent manager reproduction or grading and its contract-required
+  `Repaired`, `Rejected`, or `Transferred` line under `Plan pass`, `Code pass`,
+  and `Repairs`. Never alter posted Stage 1 reviewer blocks. On a trusted
+  checkout, targeted reproduction covers code findings as required by
+  `Code pass`, not limited only to `keep`.
+- A `review-verifier` dispatch carries no `Dispatch:` line and no `Children:`
+  line. It is not a round dispatch, does not count toward the failed-dispatch
+  stall, and is omitted from the round's `Models` list, preserving
+  `plan-contract.md` and `roundTelemetry`.
 
 ## Blocked reviewers and code-review resume
 

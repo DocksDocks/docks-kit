@@ -88,10 +88,15 @@ oid=$(docks-kit plan base-blob "$base" "<path>") && git cat-file blob "$oid"
    `file:line` refs, trace symbols, include real tool output, and pick the
    preventive check via the [claim gate](skill://setup/references/claim-gate.md)
    (or `none`). Reject only for missing evidence; use `confidence: low|medium|high`
-   when exploitability is uncertain. For large or high-stakes diffs, run a
-   second-pass read-only `review-verifier` check over candidate findings, plus
-   targeted reproduction commands on trusted revisions per `## Check execution`,
-   before presenting the final findings list. Full checklist in
+   when exploitability is uncertain. For large or high-stakes diffs, you may run
+   a second-pass read-only `review-verifier` check over candidate findings
+   before presenting the final findings list. Before dispatching
+   `review-verifier`, assign one unique temporary ID per candidate finding, for
+   example `f1`, `f2`, ..., and keep the mapping to each finding. Skip
+   `review-verifier` during `plan-manager` self-review lenses (`practices.md`,
+   Self-review in code review) and in any run that cannot dispatch agents, and
+   report when the step was skipped. Keep targeted reproduction checks on
+   trusted revisions per `## Check execution`. Full checklist in
    [`references/two-axis-and-scope.md`](references/two-axis-and-scope.md#false-positive-guard).
 5. **Report (and optionally fix).** Order by severity (critical -> high ->
    medium -> low), then leverage (impact / effort), putting unblocking findings

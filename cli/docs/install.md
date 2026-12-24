@@ -37,16 +37,18 @@ bun add -g --no-cache docks-kit@latest
 
 `docks-kit-omp` is the kit plugin published as an npm package. The second command installs the CLI that the plugin's plan, scratch, and tidy commands call. Do not run `docks-kit sync` on this route, because sync deploys the kit `AGENTS.md`, `config.yml`, `models.yml`, and `mcp.json` into the omp agent folder.
 
-You keep your own models, providers, and settings. Because you do not receive the kit's model roles, `code-reviewer` and `plan-reviewer` run on your default task model. To give them separate models, add these keys to `~/.omp/agent/config.yml`:
+You keep your own models, providers, and settings. Because you do not receive the kit's model roles, `code-reviewer`, `plan-reviewer`, and `review-verifier` run on your default task model. To give them separate models, add these keys to `~/.omp/agent/config.yml`:
 
 ```yaml
 modelRoles:
   code_reviewer: <provider>/<model>
   plan_reviewer: <provider>/<model>
+  review_verifier: <provider>/<model>
 task:
   agentModelOverrides:
     code-reviewer: "@code_reviewer"
     plan-reviewer: "@plan_reviewer"
+    review-verifier: "@review_verifier"
 ```
 
 At session start, the plugin compares its version with the `docks-kit` CLI on `PATH`. When they differ or the CLI is missing, it tells the agent the command that fixes it.
