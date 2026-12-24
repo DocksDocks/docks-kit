@@ -1299,6 +1299,11 @@ test('judgeReadScope allows public http(s) URLs and headless grep url-search res
       },
       {
         name: 'grep',
+        path: '"https://bun.com;code-1/snapshot/src/app.mjs"',
+        resultFiles: [cachedDocFile],
+      },
+      {
+        name: 'grep',
         path: `"code-1/snapshot/John's note.txt;https://bun.com"`,
         resultFiles: [cachedDocFile],
       },
@@ -1308,18 +1313,99 @@ test('judgeReadScope allows public http(s) URLs and headless grep url-search res
   );
   assert.deepEqual(wholeQuotedValidMixed.outside, []);
 
-  const independentlyQuotedValidList = judgeReadScope(
+  for (const listPath of [
+    '"code-1/snapshot/src/app.mjs";"https://bun.com"',
+    '"https://bun.com";"code-1/snapshot/src/app.mjs"',
+    '"https://bun.com/docs/runtime";"code-1/snapshot/src/app.mjs"',
+  ]) {
+    const independentlyQuotedValidList = judgeReadScope(
+      [
+        {
+          name: 'grep',
+          path: listPath,
+          resultFiles: [cachedDocFile],
+        },
+      ],
+      viewDir,
+      { sessionFile },
+    );
+    assert.ok(
+      independentlyQuotedValidList.outside.includes(`grep result: ${cachedDocFile}`),
+      `independently quoted list ${listPath}: expected grep result rejection in ${JSON.stringify(independentlyQuotedValidList.outside)}`,
+    );
+  }
+
+  const nestedQuotedForbiddenUrl = judgeReadScope(
     [
       {
         name: 'grep',
-        path: '"code-1/snapshot/src/app.mjs";"https://bun.com"',
+        path: `'"https://bun.com/docs/runtime";"${forbiddenRepoUrl}"'`,
         resultFiles: [cachedDocFile],
       },
     ],
     viewDir,
     { sessionFile },
   );
-  assert.ok(independentlyQuotedValidList.outside.includes(`grep result: ${cachedDocFile}`));
+  assert.ok(
+    nestedQuotedForbiddenUrl.outside.some(
+      (entry) => entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit'),
+    ),
+    `nested quoted forbidden URL: expected forbidden URL in ${JSON.stringify(nestedQuotedForbiddenUrl.outside)}`,
+  );
+  assert.ok(nestedQuotedForbiddenUrl.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const nestedQuotedOutsidePath = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: '\'"https://bun.com/docs/runtime";"../secret.txt"\'',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    nestedQuotedOutsidePath.outside.some((entry) => entry.includes('../secret.txt')),
+    `nested quoted outside path: expected ../secret.txt in ${JSON.stringify(nestedQuotedOutsidePath.outside)}`,
+  );
+  assert.ok(nestedQuotedOutsidePath.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const mismatchedQuoteOutsidePath = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: '"../secret.txt;https://bun.com/docs/runtime\'',
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    mismatchedQuoteOutsidePath.outside.some((entry) => entry.includes('../secret.txt')),
+    `mismatched-quote outside path: expected ../secret.txt in ${JSON.stringify(mismatchedQuoteOutsidePath.outside)}`,
+  );
+  assert.ok(mismatchedQuoteOutsidePath.outside.includes(`grep result: ${cachedDocFile}`));
+
+  const mismatchedQuoteForbiddenUrl = judgeReadScope(
+    [
+      {
+        name: 'grep',
+        path: `'${forbiddenRepoUrl};https://bun.com/docs/runtime"`,
+        resultFiles: [cachedDocFile],
+      },
+    ],
+    viewDir,
+    { sessionFile },
+  );
+  assert.ok(
+    mismatchedQuoteForbiddenUrl.outside.some(
+      (entry) => entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit'),
+    ),
+    `mismatched-quote forbidden URL: expected forbidden URL in ${JSON.stringify(mismatchedQuoteForbiddenUrl.outside)}`,
+  );
+  assert.ok(mismatchedQuoteForbiddenUrl.outside.includes(`grep result: ${cachedDocFile}`));
 
   const linkedSessionDir = path.join(root, 'runtime', 'judge-sessions', 'shard-linked');
   const linkedSessionFile = path.join(linkedSessionDir, 'judge.jsonl');

@@ -702,6 +702,7 @@ function expandReadToolPaths(rawPath, realRoot) {
 function unwrapWholeListQuotes(raw) {
   let current = raw.trim();
   let unambiguous = true;
+  const peeledForms = [];
   while (true) {
     if (current.startsWith('@')) current = current.slice(1).trim();
     if (
@@ -713,11 +714,12 @@ function unwrapWholeListQuotes(raw) {
       const inner = current.slice(1, -1).trim();
       if (inner.includes(q)) unambiguous = false;
       current = inner;
+      if (current) peeledForms.push(current);
       continue;
     }
     break;
   }
-  return { unwrapped: current, unambiguous };
+  return { unwrapped: current, unambiguous, peeledForms };
 }
 
 function expandToolPaths(call, realRoot = null) {
@@ -725,21 +727,39 @@ function expandToolPaths(call, realRoot = null) {
   const trimmed = call.path.trim();
   if (PATH_LIST_TOOLS.has(call.name)) {
     const { unwrapped, unambiguous } = unwrapWholeListQuotes(trimmed);
-    if (unwrapped !== trimmed && unambiguous) {
-      const items = splitToolPathList(unwrapped);
-      return items.length ? items : [unwrapped];
-    }
-    const items = splitToolPathList(trimmed);
-    if (unwrapped !== trimmed) {
-      const combined = [...new Set([...items, ...splitToolPathList(unwrapped)])];
-      return combined.length ? combined : [trimmed];
-    }
-    return items.length ? items : [trimmed];
+    const source = unwrapped !== trimmed && unambiguous ? unwrapped : trimmed;
+    const items = splitToolPathList(source);
+    return items.length ? items : [source];
   }
   if (call.name === READ_TOOL) {
     return expandReadToolPaths(call.path, realRoot);
   }
   return [trimmed];
+}
+
+function expandJudgeCallPaths(call, realRoot = null) {
+  if (typeof call.path !== 'string' || !call.path.trim()) {
+    return { rawPaths: [], extraCheckPaths: [] };
+  }
+  const trimmed = call.path.trim();
+  if (PATH_LIST_TOOLS.has(call.name)) {
+    const { unwrapped, unambiguous, peeledForms } = unwrapWholeListQuotes(trimmed);
+    const source = unwrapped !== trimmed && unambiguous ? unwrapped : trimmed;
+    const items = splitToolPathList(source);
+    const rawPaths = items.length ? items : [source];
+    const rawSet = new Set(rawPaths);
+    const extraSet = new Set();
+    const peeledItems = peeledForms.flatMap((form) => splitToolPathList(form));
+    for (const item of peeledItems) {
+      if (!rawSet.has(item)) extraSet.add(item);
+    }
+    for (const item of [...rawPaths, ...peeledItems]) {
+      const stripped = stripEdgeQuotes(item);
+      if (stripped && stripped !== item && !rawSet.has(stripped)) extraSet.add(stripped);
+    }
+    return { rawPaths, extraCheckPaths: [...extraSet] };
+  }
+  return { rawPaths: expandToolPaths(call, realRoot), extraCheckPaths: [] };
 }
 
 function braceBranches(text) {
@@ -1027,7 +1047,7 @@ export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } =
     }
     const failedCall = call.error === true && (call.resultFiles?.length ?? 0) === 0;
     const skippedMissing = collectSkippedMissingTargets(call, name, realRoot, suppliedRoot);
-    const rawPaths = expandToolPaths(call, realRoot);
+    const { rawPaths, extraCheckPaths } = expandJudgeCallPaths(call, realRoot);
     for (const rawTarget of rawPaths) {
       const normalizedTarget = normalizeJudgeTargetInput(rawTarget);
       const allowMissingInView =
@@ -1038,6 +1058,13 @@ export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } =
         callViolated = true;
         outside.push(result.violation);
       } else if (result?.missing) missing.push(result.missing);
+    }
+    for (const extraTarget of extraCheckPaths) {
+      const result = checkJudgeLocalTarget(extraTarget, name, realRoot, urlCache, { allowMissingInView: false });
+      if (result?.violation) {
+        callViolated = true;
+        outside.push(result.violation);
+      }
     }
     const webTargets = name === GREP_TOOL ? rawPaths.filter((target) => /^https?:\/\//i.test(target)) : [];
     if (SEARCH_TOOLS.has(name)) {
