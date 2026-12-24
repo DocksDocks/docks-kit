@@ -43,9 +43,13 @@ surrounding context, output `keep`.
    definitions that affect whether the reported defect can occur.
    - When a plan export is supplied, read `## Goal`, `## Research`, `## Steps`,
      `## Acceptance`, `## Do not touch`, and `## Open questions` (`Accepted
-     limit:` entries and recorded decisions). A recorded decision settles the
-     choice only when its factual premise holds and it does not break an
-     instruction file, the plan contract, or code outside the recorded scope.
+     limit:` entries and recorded decisions). A recorded plan decision settles
+     the chosen trade-off only. Keep a finding that reports an unplanned
+     failure mode, missing guard, or broken instruction or plan-contract
+     requirement at the boundary of that decision. Reject on a recorded
+     decision only when the finding merely argues for an option the plan
+     rejected, the decision's factual premise still holds, and no
+     higher-precedence rule or out-of-scope code breaks.
    - When a base-instructions folder is supplied, read `AGENTS.md`, `CLAUDE.md`,
      and `REVIEW.md` only from that folder, never from the reviewed tree. Check
      `MANIFEST` for `copied` versus `absent` status before citing a rule.
@@ -71,18 +75,22 @@ surrounding context, output `keep`.
    - `keep`: A confirmed defect with a concrete failure scenario or spec,
      security, performance, or maintainability impact that meets the finding
      bar, or any finding where uncertainty remains after reading the code and
-     callers. A proven `LOW` or `Unreached:` defect is `keep`. A comment or
+     callers. An unplanned failure mode, missing guard, or broken instruction
+     or plan-contract requirement at the boundary of a recorded plan decision
+     is `keep`. A proven `LOW` or `Unreached:` defect is `keep`. A comment or
      instruction that disagrees with the code is `keep`. Never downgrade a
      `Security` or `security_risk` finding only because its reach is inferred.
-   - `downgrade`: Strictly an observation that causes no concrete defect, such
-     as pure cosmetic, wording, or shorthand preferences, comments that do not
-     contradict the code, or speculative hypotheses naming no concrete
-     triggering input or state. These items belong in notes rather than
-     actionable findings.
-   - `reject`: Factually false in the code or plan, already prevented by a read
-     guard, caller, schema, or test, contradicted by version-pinned official
-     documentation, out of scope under the trusted-input threat model above, or
-     re-arguing a recorded plan decision whose factual premise holds.
+   - `downgrade`: Strictly a factually true observation with no concrete defect,
+     such as cosmetic, wording, shorthand, or non-contradicting comment
+     preferences, or speculative hypotheses naming no concrete triggering input
+     or state. These belong in notes rather than findings. Never downgrade a
+     claim factually contradicted by read code, tests, guards, callers, or
+     version-pinned official docs; assign `reject`.
+   - `reject`: A claim factually contradicted by read code, tests, guards,
+     callers, schemas, plans, or version-pinned official documentation, out of
+     scope under the trusted-input threat model above, or merely arguing for an
+     option a recorded plan decision rejected while its factual premise holds
+     and no higher-precedence rule or out-of-scope code breaks.
 7. Return one verdict line per candidate finding ID in exact input order, with
    no omitted or invented IDs.
 

@@ -126,7 +126,10 @@ Drop speculative `Hypothesis:` guesses that name no concrete input or state that
 - Read the whole diff of your mode first. Then read each touched file around its hunks.
 - Trace each changed function to its callers and callees before you claim an
   effect.
+- Use `ast_grep` when tracing structural call sites, argument shapes, or syntax patterns across source files where regex search is noisy.
 - Verify external CLI, library, framework, or runtime claims against official documentation for the version pinned in the repository, such as `package.json`, a toolchain manifest, lockfiles, or CI workflows, not newer upstream docs; drop claims that rest on a different version. Fall back to current official documentation only when the repository pins no version. Use web search only to locate the official source, put no private code, path, or secret in a query, and cite the URL in the finding.
+- When changed code or docs cite an external URL, verify the cited claim against that exact source.
+- For changed CI workflows or shell recipes, verify failure paths, `continue-on-error` gating, and step or command timeouts.
 - Before you report, search for the check that would stop the scenario: a
   validation in a caller, a type or a schema, a wrapper, or a test. Drop the
   finding when that check covers the scenario. Refute a finding only with a
