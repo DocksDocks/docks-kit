@@ -1432,6 +1432,106 @@ test('judgeReadScope allows public http(s) URLs and headless grep url-search res
   assert.deepEqual(linkedRejected.outside, [`grep result: ${linkedResultFile}`]);
 });
 
+test('judgeReadScope rejects mixed allowed URLs with @/colon mismatched-quote targets and url-search results while keeping clean mixed targets allowed', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+
+  const sessionDir = path.join(root, 'runtime', 'judge-sessions', 'shard-prefix-fix');
+  const sessionFile = path.join(sessionDir, '2026-12-24T12-10-00Z_judge.jsonl');
+  const stemCacheDir = path.join(sessionDir, '2026-12-24T12-10-00Z_judge', 'url-search');
+  fs.mkdirSync(stemCacheDir, { recursive: true });
+  fs.writeFileSync(sessionFile, '{"type":"session","version":1}\n');
+  const cachedDocFile = path.join(stemCacheDir, '4z8q1m2n.md');
+  fs.writeFileSync(cachedDocFile, '# Node.js fs docs\n');
+
+  const allowedUrl = 'https://nodejs.org/api/fs.html';
+  const badTargets = [
+    {
+      label: 'forbidden benchmark URL',
+      target: 'https://github.com/DocksDocks/docks-kit/blob/main/x.md',
+      expected: (entry) => entry.startsWith('grep:') && entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit'),
+    },
+    {
+      label: 'outside absolute path',
+      target: '/etc/passwd',
+      expected: (entry) => entry.startsWith('grep:') && entry.includes('/etc/passwd'),
+    },
+    {
+      label: 'outside home path',
+      target: '~/x',
+      expected: (entry) => entry.startsWith('grep:') && entry.includes('~/x'),
+    },
+    {
+      label: 'outside traversal path',
+      target: '../x',
+      expected: (entry) => entry.startsWith('grep:') && entry.includes('../x'),
+    },
+    {
+      label: 'non-http scheme',
+      target: 'file:///etc/passwd',
+      expected: (entry) => entry.startsWith('grep:') && entry.includes('file:///etc/passwd'),
+    },
+  ];
+  const wrappers = [
+    { label: '@"X', wrap: (value) => `@"${value}` },
+    { label: "@'X", wrap: (value) => `@'${value}` },
+    { label: '@"X\'', wrap: (value) => `@"${value}'` },
+    { label: "@'X\"", wrap: (value) => `@'${value}"` },
+    { label: '"@"X', wrap: (value) => `"@"${value}` },
+    { label: ':"X', wrap: (value) => `:"${value}` },
+    { label: ':X', wrap: (value) => `:${value}` },
+  ];
+
+  for (const { label: targetLabel, target, expected } of badTargets) {
+    for (const { label: wrapLabel, wrap } of wrappers) {
+      const wrapped = wrap(target);
+      for (const [posLabel, listPath] of [
+        ['allowed;bad', `${allowedUrl};${wrapped}`],
+        ['bad;allowed', `${wrapped};${allowedUrl}`],
+      ]) {
+        const scope = judgeReadScope(
+          [
+            {
+              name: 'grep',
+              path: listPath,
+              resultFiles: [cachedDocFile],
+            },
+          ],
+          viewDir,
+          { sessionFile },
+        );
+        assert.ok(
+          scope.outside.some(expected),
+          `${targetLabel} ${wrapLabel} (${posLabel}): expected target violation in ${JSON.stringify(scope.outside)}`,
+        );
+        assert.ok(
+          scope.outside.includes(`grep result: ${cachedDocFile}`),
+          `${targetLabel} ${wrapLabel} (${posLabel}): expected grep result rejection in ${JSON.stringify(scope.outside)}`,
+        );
+      }
+    }
+  }
+
+  for (const cleanPath of [
+    `${allowedUrl};code-1/snapshot/src/app.mjs`,
+    `${allowedUrl};@code-1/snapshot/src/app.mjs`,
+  ]) {
+    const cleanScope = judgeReadScope(
+      [
+        {
+          name: 'grep',
+          path: cleanPath,
+          resultFiles: [cachedDocFile],
+        },
+      ],
+      viewDir,
+      { sessionFile },
+    );
+    assert.deepEqual(cleanScope.outside, [], `clean mixed path ${cleanPath} should stay allowed`);
+  }
+});
+
 test('judgeReadScope splits read semicolon lists and rejects single-slash URLs', () => {
   const root = makeTempRoot();
   const viewDir = path.join(root, '.judge-view');

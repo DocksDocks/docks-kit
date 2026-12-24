@@ -476,6 +476,21 @@ function stripEdgeQuotes(raw) {
   return value;
 }
 
+function stripEdgeQuotesAndPrefixes(raw) {
+  let value = normalizeJudgeTargetInput(raw);
+  for (;;) {
+    let next = normalizeJudgeTargetInput(stripEdgeQuotes(value));
+    if (next.startsWith(':')) {
+      const afterColon = normalizeJudgeTargetInput(stripEdgeQuotes(next.slice(1)));
+      if (/^([/\\~]|\.\.?[/\\]|[a-zA-Z][a-zA-Z0-9+.-]*:)/.test(afterColon)) {
+        next = afterColon;
+      }
+    }
+    if (next === value) return value;
+    value = next;
+  }
+}
+
 function isQuotedExistingLocalList(raw, realRoot) {
   if (!realRoot) return false;
   const delimiters = [(ch) => ch === ';', (ch) => ch === ',', (ch) => /\s/.test(ch)];
@@ -738,7 +753,7 @@ function expandJudgeCallPaths(call, realRoot = null) {
     const addExtra = (candidate) => {
       if (!candidate) return;
       const normalized = normalizeJudgeTargetInput(candidate);
-      const edgeNormalized = normalizeJudgeTargetInput(stripEdgeQuotes(normalized));
+      const edgeNormalized = stripEdgeQuotesAndPrefixes(normalized);
       if (
         !normalized ||
         rawNormalized.has(normalized) ||
@@ -755,7 +770,7 @@ function expandJudgeCallPaths(call, realRoot = null) {
       addExtra(item);
     }
     for (const item of [...rawPaths, ...peeledItems]) {
-      const stripped = stripEdgeQuotes(item);
+      const stripped = stripEdgeQuotesAndPrefixes(item);
       if (stripped && stripped !== item) addExtra(stripped);
     }
     return { rawPaths, extraCheckPaths };
