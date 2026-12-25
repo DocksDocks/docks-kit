@@ -39,6 +39,7 @@ import {
   extensionRegistrations,
   FAKE_OMP_VERSION,
   type Registrations,
+  removeFolder,
   tempDir,
   withEnv,
 } from "../../lib/extensions/harness";
@@ -533,6 +534,7 @@ function rows(home: string): Array<Record<string, unknown>> {
   if (!existsSync(kitDbFile(home))) return [];
   const db = new DatabaseSync(kitDbFile(home), { readOnly: true });
   try {
+    db.exec("PRAGMA busy_timeout = 5000");
     return db.prepare("SELECT * FROM review_dispatch").all();
   } finally {
     db.close();
@@ -861,6 +863,82 @@ describe.skipIf(process.platform === "win32")("the review-telemetry extension", 
         ended_at: enabledSince + 500,
         duration_ms: 0,
       });
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "waits past a brief concurrent BEGIN IMMEDIATE write lock when reading rows",
+    async () => {
+      const home = tempDir("review-telemetry-busy-");
+      let child: ReturnType<typeof spawn> | undefined;
+      let exited: Promise<Array<unknown>> | undefined;
+      try {
+        cli(home, "on");
+        const file = kitDbFile(home);
+        const holdScript = `
+          import { writeSync } from "node:fs";
+          import { DatabaseSync } from "node:sqlite";
+          const db = new DatabaseSync(${JSON.stringify(file)});
+          try {
+            db.exec("PRAGMA locking_mode = EXCLUSIVE");
+            db.exec("BEGIN IMMEDIATE");
+            db.prepare(\`INSERT INTO review_dispatch (
+              dispatch_key, recorded_at, repository, plan, phase, round, lens, reason, agent,
+              models, started_at, ended_at, duration_ms, kit_version
+            ) VALUES ('session-locked', 201, ?, 7, 'code', 3, 'correctness', 'new-head', 'code-reviewer',
+              '[]', 200, 201, 1, '1.0.0')\`).run(${JSON.stringify(DISPATCH.repository)});
+            writeSync(1, "locked\\n");
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            db.exec("COMMIT");
+          } finally {
+            db.close();
+          }
+        `;
+        const proc = spawn(BUN_RUNTIME, ["-e", holdScript], {
+          env: isolatedHomeEnv(home),
+          timeout: 5_000,
+          killSignal: "SIGKILL",
+        });
+        child = proc;
+        let stdout = "";
+        let stderr = "";
+        exited = once(proc, "close");
+        exited.catch(() => {});
+        const locked = new Promise<void>((resolve, reject) => {
+          proc.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+            stdout += chunk;
+            if (stdout.includes("locked\n")) resolve();
+          });
+          proc.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+            stderr += chunk;
+          });
+          proc.once("error", reject);
+          proc.once("close", (code, signal) => {
+            if (!stdout.includes("locked\n")) {
+              reject(
+                new Error(`lock holder exited (${String(code)}, ${String(signal)}): ${stderr}`),
+              );
+            }
+          });
+        });
+        await locked;
+        const result = rows(home);
+        expect(await exited, stderr).toEqual([0, null]);
+        expect(result).toHaveLength(1);
+        expect(result[0]).toMatchObject({ dispatch_key: "session-locked" });
+      } finally {
+        if (
+          child !== undefined &&
+          child.pid !== undefined &&
+          child.exitCode === null &&
+          child.signalCode === null
+        ) {
+          child.kill("SIGKILL");
+          await exited;
+        }
+        removeFolder(home);
+      }
     },
     SPAWN_TIMEOUT_MS,
   );
