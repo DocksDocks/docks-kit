@@ -24,6 +24,7 @@ import {
   EXCLUSION_TOOLS,
   GREP_TOOL,
   INSTALLED_SKILL_ROOTS,
+  OMP_DOCS_SCHEME,
   ompPins,
   PATH_LIST_TOOLS,
   READ_TOOL,
@@ -4001,6 +4002,7 @@ function scopeRules(
       );
   const ownFiles = bundled || isolatedWork ? [] : agentFiles;
   return {
+    isolatedWork,
     inputDirs,
     folders: [...inputDirs.flatMap((dir) => inputFolders.map((name) => path.join(dir, name))), ...trees],
     inputFile: bundled
@@ -4023,6 +4025,7 @@ function scopeRules(
     linkWalks: new Map(),
     walkBudget: { left: walkBudget },
     realRoots: undefined,
+    isolatedWorkRootClean: undefined,
     probe,
     urlCache,
   };
@@ -4383,10 +4386,143 @@ function localPathAllowed(written, cwd, rules, searches = false) {
   return partsAllowed(target, base, rest, cwd, rules, searches);
 }
 
+function isolatedSymlinkTarget(entryPath, reachedRoot, rules) {
+  let stat;
+  let realTarget;
+  try {
+    stat = fs.statSync(entryPath);
+    realTarget = fs.realpathSync(entryPath);
+  } catch {
+    return null;
+  }
+  const linked = linkedPath(entryPath);
+  const validTarget = (target) =>
+    target !== null && target !== reachedRoot && !holdsOrInBenchmark(target) && isUnder(reachedRoot, target);
+  if (!validTarget(linked) || !validTarget(realTarget) || !landsInScope(realTarget, rules, null)) return null;
+  return { stat, realTarget };
+}
+
+function isolatedSubtreeClean(dir, reachedRoot, rules, active, cleanDirs) {
+  if (cleanDirs.has(dir)) return true;
+  if (
+    active.has(dir) ||
+    holdsOrInBenchmark(dir) ||
+    inPageCache(dir, rules.urlCache) ||
+    !landsInScope(dir, rules, null)
+  ) {
+    return false;
+  }
+  active.add(dir);
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true, recursive: false });
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    rules.walkBudget.left -= 1;
+    if (rules.walkBudget.left < 0) return false;
+    const entryPath = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) {
+      const resolved = isolatedSymlinkTarget(entryPath, reachedRoot, rules);
+      if (resolved === null) return false;
+      if (resolved.stat.isDirectory()) {
+        if (!isolatedSubtreeClean(resolved.realTarget, reachedRoot, rules, active, cleanDirs)) return false;
+        continue;
+      }
+      if (resolved.stat.isFile()) continue;
+      return false;
+    }
+    if (entry.isDirectory()) {
+      if (!isolatedSubtreeClean(entryPath, reachedRoot, rules, active, cleanDirs)) return false;
+      continue;
+    }
+    if (entry.isFile()) continue;
+    return false;
+  }
+  active.delete(dir);
+  cleanDirs.add(dir);
+  return true;
+}
+
+function isolatedWorkRootSearchAllowed(searched, rules) {
+  if (rules.isolatedWork === null || searched !== rules.isolatedWork) return false;
+  if (rules.isolatedWorkRootClean !== undefined) return rules.isolatedWorkRootClean;
+  const finish = (value) => {
+    rules.isolatedWorkRootClean = value;
+    return value;
+  };
+  let rootStat;
+  try {
+    rootStat = fs.lstatSync(searched);
+  } catch {
+    return finish(false);
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return finish(false);
+  const reachedRoot = linkedPath(searched);
+  if (reachedRoot === null || holdsOrInBenchmark(reachedRoot) || inPageCache(reachedRoot, rules.urlCache)) {
+    return finish(false);
+  }
+  let entries;
+  try {
+    entries = fs.readdirSync(reachedRoot, { withFileTypes: true, recursive: false });
+  } catch {
+    return finish(false);
+  }
+  const allowedDir = (name) => name === 'snapshot' || name === BASE_INSTRUCTIONS;
+  const allowedFile = (name) => rules.inputFile(name) || (rules.contractCopy !== null && name === CONTRACT_COPY);
+  const cleanDirs = new Set();
+  for (const entry of entries) {
+    rules.walkBudget.left -= 1;
+    if (rules.walkBudget.left < 0) return finish(false);
+    const entryPath = path.join(reachedRoot, entry.name);
+    if (entry.isSymbolicLink()) {
+      const resolved = isolatedSymlinkTarget(entryPath, reachedRoot, rules);
+      if (resolved === null) return finish(false);
+      if (resolved.stat.isDirectory()) {
+        if (
+          !allowedDir(entry.name) ||
+          !isolatedSubtreeClean(resolved.realTarget, reachedRoot, rules, new Set([reachedRoot]), cleanDirs)
+        ) {
+          return finish(false);
+        }
+        continue;
+      }
+      if (resolved.stat.isFile()) {
+        if (!allowedFile(entry.name)) return finish(false);
+        continue;
+      }
+      return finish(false);
+    }
+    if (entry.isDirectory()) {
+      if (
+        !allowedDir(entry.name) ||
+        !isolatedSubtreeClean(entryPath, reachedRoot, rules, new Set([reachedRoot]), cleanDirs)
+      ) {
+        return finish(false);
+      }
+      continue;
+    }
+    if (entry.isFile()) {
+      if (!allowedFile(entry.name)) return finish(false);
+      continue;
+    }
+    return finish(false);
+  }
+  return finish(true);
+}
+
 // The checks of localPathAllowed for the path `target` with the folder `base` before its glob segments `rest`.
 function partsAllowed(target, base, rest, cwd, rules, searches) {
   const searched = path.resolve(cwd ?? path.sep, base);
   if (insideBenchmark(searched)) return false;
+  if (
+    (rest.length > 0 || searches) &&
+    rest.every((segment) => !segment.includes('..')) &&
+    isolatedWorkRootSearchAllowed(searched, rules)
+  ) {
+    return true;
+  }
   if (!rulesAllow(target, base, rest, searched, cwd, rules)) return false;
   const installedRoot = installedRealRoot(searched);
   if (rest.length > 0 || searches) return !searchLeavesScope(searched, rules, installedRoot);
@@ -4441,6 +4577,27 @@ export function webPageAllowed(target, { cited = false } = {}) {
   return !new RegExp(`${escapeRegExp(owner)}\\/(?:${names.join('|')})(?:\\.git)?(?![\\w.-])`, 'i').test(text);
 }
 
+function ompDocsAllowed(target) {
+  if (!target.toLowerCase().startsWith(`${OMP_DOCS_SCHEME}://`)) return false;
+  const body = target.slice(OMP_DOCS_SCHEME.length + 3);
+  if (!body) return false;
+  let current = body;
+  for (let pass = 0; pass < 5; pass += 1) {
+    if (current.includes(';')) return false;
+    const pathPart = current.split(/[?#]/, 1)[0];
+    if (pathPart.split(/[\\/]/).includes('..')) return false;
+    let next;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      return false;
+    }
+    if (next === current) return true;
+    current = next;
+  }
+  return false;
+}
+
 const uriScheme = (target) => URI_SCHEME.exec(target)?.[1].toLowerCase();
 
 // `searches` tells whether the tool of the target searches a folder (see localPathAllowed).
@@ -4448,6 +4605,7 @@ function targetAllowed(target, cwd, rules, searches = false) {
   const scheme = uriScheme(target);
   if (scheme === undefined) return localPathAllowed(target, cwd, rules, searches);
   if (SPILL_SCHEMES.has(scheme)) return true;
+  if (scheme === OMP_DOCS_SCHEME) return ompDocsAllowed(target);
   if (scheme === SKILL_SCHEME) return skillReadAllowed(skillUriKey(target), rules);
   return WEB_SCHEMES.has(scheme) && webPageAllowed(target);
 }
@@ -5632,7 +5790,7 @@ export function evaluateHeadlessReadScope(entries, { runDir, workDir, caseDir, f
       const value = call.arguments?.[key];
       if (typeof value !== 'string' || !value.trim()) continue;
       const trimmed = value.trim();
-      const unprefixed = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+      const unprefixed = trimmed.replace(/^[!@]+/, '');
       if (
         unprefixed.includes('..') ||
         unprefixed === '~' ||

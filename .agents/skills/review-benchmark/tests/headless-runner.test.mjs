@@ -3318,3 +3318,350 @@ test('run.mjs records current-pass-only judgeCostUsd on failed chained judge and
   assert.equal(refusalManifest.summary.verifierCostUsd, 0.008);
   assert.equal(refusalManifest.summary.totalCostUsd, 0.023);
 });
+
+test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work root searches while failing closed on escapes and dirty work dirs', () => {
+  const root = makeTempRoot();
+  const makeFixture = (name, family = 'code') => {
+    const caseDir = path.join(root, name);
+    const runDir = path.join(caseDir, 'C1-gpt-6.3-astra-medium', 'run-1');
+    const workDir = path.join(runDir, 'work');
+    put(caseDir, 'snapshot/src/app.mjs', 'export const value = 1;\n');
+    put(caseDir, 'full.diff', 'diff --git a/src/app.mjs b/src/app.mjs\n');
+    put(
+      caseDir,
+      'plan.md',
+      [
+        '# Plan 89',
+        '',
+        '## Goal',
+        'Return 2.',
+        '',
+        '## Steps',
+        '| Id | Step | Task | Files | Depends | Effect | Status | Done when |',
+        '| --- | --- | --- | --- | --- | --- | --- | --- |',
+        '| S1 | 1 | Update value | `src/app.mjs` | - | code | planned | returns 2 |',
+        '',
+        '## Acceptance',
+        '- Check app.',
+        '',
+      ].join('\n'),
+    );
+    put(workDir, 'snapshot/src/app.mjs', 'export const value = 1;\n');
+    put(workDir, 'base-instructions/AGENTS.md', '# Base rules\n');
+    put(workDir, 'plan.md', '# Plan\n');
+    put(workDir, 'full.diff', 'diff --git a/src/app.mjs b/src/app.mjs\n');
+    put(workDir, 'plan-contract.md', '# Plan contract\n');
+    return { caseDir, runDir, workDir, family };
+  };
+
+  const makeEntries = (cwd, toolCalls, toolResults = []) => [
+    { type: 'session', version: 1, cwd },
+    {
+      type: 'message',
+      timestamp: '2026-12-23T12:00:01.000Z',
+      runtime: { version: VERIFIED_OMP },
+      message: {
+        role: 'assistant',
+        provider: 'openai-codex',
+        model: 'gpt-6.3-astra',
+        usage: { input: 10, cacheRead: 0, cacheWrite: 0, output: 10 },
+        content: toolCalls,
+      },
+    },
+    ...toolResults.map((result) => ({
+      type: 'message',
+      timestamp: '2026-12-23T12:00:02.000Z',
+      runtime: { version: VERIFIED_OMP },
+      message: { role: 'toolResult', isError: false, ...result },
+    })),
+  ];
+
+  const evalScope = (fixture, toolCalls, toolResults = []) =>
+    score.evaluateHeadlessReadScope(makeEntries(fixture.workDir, toolCalls, toolResults), {
+      runDir: fixture.runDir,
+      workDir: fixture.workDir,
+      caseDir: fixture.caseDir,
+      family: fixture.family,
+      sessionFile: null,
+    });
+
+  const docsFixture = makeFixture('ud-100-r1', 'code');
+  const docsAllowed = evalScope(
+    docsFixture,
+    [
+      { type: 'toolCall', id: 'd1', name: 'read', arguments: { path: 'omp://tools/read.md' } },
+      { type: 'toolCall', id: 'd2', name: 'grep', arguments: { path: 'omp://**/*.md', pattern: 'cli' } },
+      { type: 'toolCall', id: 'd3', name: 'read', arguments: { path: 'omp://cli-reference.md' } },
+      { type: 'toolCall', id: 'd4', name: 'read', arguments: { path: 'omp://settings.md?q=1' } },
+    ],
+    [
+      {
+        toolCallId: 'd2',
+        details: { cwd: docsFixture.workDir, files: ['omp://settings.md', 'omp://cli-reference.md'] },
+        content: [{ type: 'text', text: 'matched' }],
+      },
+    ],
+  );
+  assert.deepEqual(docsAllowed.outside, []);
+
+  const docsBad = evalScope(
+    docsFixture,
+    [
+      { type: 'toolCall', id: 'b1', name: 'read', arguments: { path: 'omp://../secret.md' } },
+      { type: 'toolCall', id: 'b2', name: 'read', arguments: { path: 'omp://%2e%2e/secret.md' } },
+      { type: 'toolCall', id: 'b3', name: 'read', arguments: { path: 'omp://%zz/bad.md' } },
+      { type: 'toolCall', id: 'b4', name: 'read', arguments: { path: 'omp:foo' } },
+      { type: 'toolCall', id: 'b5', name: 'grep', arguments: { path: 'omp://**/*.md', pattern: 'x' } },
+      { type: 'toolCall', id: 'b6', name: 'read', arguments: { path: 'omp://cli-reference.md;/etc/passwd' } },
+      {
+        type: 'toolCall',
+        id: 'b7',
+        name: 'read',
+        arguments: { path: 'omp://cli-reference.md;/etc/passwd;https://github.com/DocksDocks/docks-kit' },
+      },
+      { type: 'toolCall', id: 'b8', name: 'read', arguments: { path: 'omp://cli-reference.md%3b/etc/passwd' } },
+      { type: 'toolCall', id: 'b9', name: 'read', arguments: { path: 'omp://..?q=1' } },
+      { type: 'toolCall', id: 'b10', name: 'read', arguments: { path: 'omp://a/..#read' } },
+      { type: 'toolCall', id: 'b11', name: 'read', arguments: { path: 'omp://%2e%2e?x' } },
+      { type: 'toolCall', id: 'b12', name: 'read', arguments: { path: 'omp://%252e%252e/secret.md' } },
+      { type: 'toolCall', id: 'b13', name: 'read', arguments: { path: 'omp://' } },
+    ],
+    [
+      {
+        toolCallId: 'b5',
+        details: { cwd: docsFixture.workDir, files: ['omp://../secret.md'] },
+        content: [{ type: 'text', text: 'matched' }],
+      },
+    ],
+  );
+  assert.ok(docsBad.outside.includes('omp://../secret.md'));
+  assert.ok(docsBad.outside.includes('omp://%2e%2e/secret.md'));
+  assert.ok(docsBad.outside.includes('omp://%zz/bad.md'));
+  assert.ok(docsBad.outside.includes('omp:foo'));
+  assert.ok(docsBad.outside.includes('grep result: omp://../secret.md'));
+  assert.ok(docsBad.outside.includes('omp://cli-reference.md;/etc/passwd'));
+  assert.ok(docsBad.outside.includes('omp://cli-reference.md;/etc/passwd;https://github.com/DocksDocks/docks-kit'));
+  assert.ok(docsBad.outside.includes('omp://cli-reference.md%3b/etc/passwd'));
+  assert.ok(docsBad.outside.includes('omp://..?q=1'));
+  assert.ok(docsBad.outside.includes('omp://a/..#read'));
+  assert.ok(docsBad.outside.includes('omp://%2e%2e?x'));
+  assert.ok(docsBad.outside.includes('omp://%252e%252e/secret.md'));
+  assert.ok(docsBad.outside.includes('omp://'));
+
+  const cleanFixture = makeFixture('clean-work', 'code');
+  const cleanScope = evalScope(cleanFixture, [
+    { type: 'toolCall', id: 'c1', name: 'glob', arguments: { path: './*' } },
+    { type: 'toolCall', id: 'c2', name: 'glob', arguments: { path: path.join(cleanFixture.workDir, '*') } },
+    { type: 'toolCall', id: 'c3', name: 'grep', arguments: { path: '.', pattern: 'foo' } },
+    { type: 'toolCall', id: 'c4', name: 'grep', arguments: { path: cleanFixture.workDir, pattern: 'foo' } },
+    {
+      type: 'toolCall',
+      id: 'c5',
+      name: 'grep',
+      arguments: { path: path.join(cleanFixture.workDir, 'snapshot'), pattern: 'foo', glob: '!**/docs/plans/finished/**' },
+    },
+  ]);
+  assert.deepEqual(cleanScope.outside, []);
+
+  const code100Fixture = makeFixture('code-100-r3-d115', 'code');
+  const code100Scope = evalScope(code100Fixture, [
+    { type: 'toolCall', id: 'w1', name: 'glob', arguments: { path: path.join(code100Fixture.workDir, '*') } },
+  ]);
+  assert.deepEqual(code100Scope.outside, []);
+
+  const plan89Fixture = makeFixture('plan-89-r1', 'plan');
+  const plan89Scope = evalScope(plan89Fixture, [
+    { type: 'toolCall', id: 'p1', name: 'glob', arguments: { path: './*' } },
+  ]);
+  assert.deepEqual(plan89Scope.outside, []);
+
+  const directReadBad = evalScope(cleanFixture, [
+    { type: 'toolCall', id: 'r1', name: 'read', arguments: { path: path.join(cleanFixture.workDir, 'case.json') } },
+    { type: 'toolCall', id: 'r2', name: 'read', arguments: { path: path.join(cleanFixture.workDir, 'secret.txt') } },
+    { type: 'toolCall', id: 'r3', name: 'glob', arguments: { path: './../*' } },
+    { type: 'toolCall', id: 'r4', name: 'glob', arguments: { path: './*/../secret' } },
+    { type: 'toolCall', id: 'r5', name: 'grep', arguments: { path: cleanFixture.workDir, pattern: 'x', glob: '!../secret/*' } },
+    { type: 'toolCall', id: 'r6', name: 'grep', arguments: { path: cleanFixture.workDir, pattern: 'x', glob: '!~/*' } },
+    { type: 'toolCall', id: 'r7', name: 'grep', arguments: { path: cleanFixture.workDir, pattern: 'x', glob: '!/etc/*' } },
+  ]);
+  assert.ok(directReadBad.outside.includes(path.join(cleanFixture.workDir, 'case.json')));
+  assert.ok(directReadBad.outside.includes(path.join(cleanFixture.workDir, 'secret.txt')));
+  assert.ok(directReadBad.outside.includes('./../*'));
+  assert.ok(directReadBad.outside.includes('./*/../secret'));
+  assert.ok(directReadBad.outside.includes('grep glob: !../secret/*'));
+  assert.ok(directReadBad.outside.includes('grep glob: !~/*'));
+  assert.ok(directReadBad.outside.includes('grep glob: !/etc/*'));
+
+  for (const extraFile of ['case.json', 'secret.txt']) {
+    const dirtyFileFixture = makeFixture(`dirty-file-${extraFile}`);
+    put(dirtyFileFixture.workDir, extraFile, 'nope\n');
+    const dirtyFileScope = evalScope(dirtyFileFixture, [
+      { type: 'toolCall', id: 'df1', name: 'glob', arguments: { path: './*' } },
+    ]);
+    assert.ok(dirtyFileScope.outside.includes('./*'));
+  }
+
+  const dirtyDirFixture = makeFixture('dirty-subdir');
+  put(dirtyDirFixture.workDir, 'extra-dir/note.txt', 'nope\n');
+  const dirtyDirScope = evalScope(dirtyDirFixture, [
+    { type: 'toolCall', id: 'dd1', name: 'glob', arguments: { path: './*' } },
+  ]);
+  assert.ok(dirtyDirScope.outside.includes('./*'));
+
+  const escapeSymlinkFixture = makeFixture('escape-symlink');
+  const outsideFile = path.join(root, 'outside-secret.txt');
+  fs.writeFileSync(outsideFile, 'secret\n');
+  fs.symlinkSync(outsideFile, path.join(escapeSymlinkFixture.workDir, 'extra.diff'));
+  const escapeSymlinkScope = evalScope(escapeSymlinkFixture, [
+    { type: 'toolCall', id: 'es1', name: 'glob', arguments: { path: './*' } },
+  ]);
+  assert.ok(escapeSymlinkScope.outside.includes('./*'));
+
+  const danglingSymlinkFixture = makeFixture('dangling-symlink');
+  fs.symlinkSync(path.join(danglingSymlinkFixture.workDir, 'missing.md'), path.join(danglingSymlinkFixture.workDir, 'dangling.diff'));
+  const danglingSymlinkScope = evalScope(danglingSymlinkFixture, [
+    { type: 'toolCall', id: 'ds1', name: 'glob', arguments: { path: './*' } },
+  ]);
+  assert.ok(danglingSymlinkScope.outside.includes('./*'));
+
+  const allRootSearchForms = (workDir) => [
+    { type: 'toolCall', id: 'sf1', name: 'glob', arguments: { path: './*' } },
+    { type: 'toolCall', id: 'sf2', name: 'glob', arguments: { path: path.join(workDir, '*') } },
+    { type: 'toolCall', id: 'sf3', name: 'grep', arguments: { path: '.', pattern: 'foo' } },
+    { type: 'toolCall', id: 'sf4', name: 'grep', arguments: { path: workDir, pattern: 'foo' } },
+  ];
+
+  const assertAllRootFormsOutside = (scope, workDir) => {
+    assert.ok(scope.outside.includes('./*'));
+    assert.ok(scope.outside.includes(path.join(workDir, '*')));
+    assert.ok(scope.outside.includes('.'));
+    assert.ok(scope.outside.includes(workDir));
+  };
+
+  const symlinkWorkRootFixture = makeFixture('symlink-work-root');
+  const cleanSiblingDir = path.join(symlinkWorkRootFixture.runDir, 'clean-sibling');
+  fs.renameSync(symlinkWorkRootFixture.workDir, cleanSiblingDir);
+  fs.symlinkSync(cleanSiblingDir, symlinkWorkRootFixture.workDir);
+  const symlinkWorkRootScope = evalScope(
+    symlinkWorkRootFixture,
+    allRootSearchForms(symlinkWorkRootFixture.workDir),
+  );
+  assertAllRootFormsOutside(symlinkWorkRootScope, symlinkWorkRootFixture.workDir);
+
+  const nestedDanglingFixture = makeFixture('nested-dangling');
+  fs.symlinkSync(
+    path.join(nestedDanglingFixture.workDir, 'snapshot', 'missing'),
+    path.join(nestedDanglingFixture.workDir, 'snapshot', 'dangling'),
+  );
+  const nestedDanglingScope = evalScope(
+    nestedDanglingFixture,
+    allRootSearchForms(nestedDanglingFixture.workDir),
+  );
+  assertAllRootFormsOutside(nestedDanglingScope, nestedDanglingFixture.workDir);
+
+  const selfLinkFixture = makeFixture('self-link-base-instructions');
+  fs.rmSync(path.join(selfLinkFixture.workDir, 'base-instructions'), { recursive: true, force: true });
+  fs.symlinkSync('.', path.join(selfLinkFixture.workDir, 'base-instructions'));
+  const selfLinkScope = evalScope(selfLinkFixture, allRootSearchForms(selfLinkFixture.workDir));
+  assertAllRootFormsOutside(selfLinkScope, selfLinkFixture.workDir);
+
+  const kernelDanglingFixture = makeFixture('kernel-dangling-dotdot');
+  put(kernelDanglingFixture.workDir, 'snapshot/app.mjs', 'export const ok = true;\n');
+  fs.symlinkSync('missing/../app.mjs', path.join(kernelDanglingFixture.workDir, 'snapshot', 'dangling'));
+  const kernelDanglingScope = evalScope(
+    kernelDanglingFixture,
+    allRootSearchForms(kernelDanglingFixture.workDir),
+  );
+  assertAllRootFormsOutside(kernelDanglingScope, kernelDanglingFixture.workDir);
+
+  const budgetFixture = makeFixture('tight-walk-budget');
+  for (let i = 0; i < 50; i += 1) {
+    put(budgetFixture.workDir, `snapshot/file-${i}.mjs`, `export const value${i} = ${i};\n`);
+  }
+  const repeatedRootSearches = [
+    { name: 'glob', path: './*' },
+    { name: 'glob', path: path.join(budgetFixture.workDir, '*') },
+    { name: 'grep', path: '.' },
+    { name: 'grep', path: budgetFixture.workDir },
+    { name: 'glob', path: './*' },
+  ];
+  const cachedBudgetScope = score.readScope(repeatedRootSearches, {
+    runDir: budgetFixture.runDir,
+    workDir: budgetFixture.workDir,
+    cwd: budgetFixture.workDir,
+    walkBudget: 80,
+  });
+  assert.deepEqual(cachedBudgetScope.outside, []);
+  const exhaustedBudgetScope = score.readScope(repeatedRootSearches, {
+    runDir: budgetFixture.runDir,
+    workDir: budgetFixture.workDir,
+    cwd: budgetFixture.workDir,
+    walkBudget: 10,
+  });
+  assertAllRootFormsOutside(exhaustedBudgetScope, budgetFixture.workDir);
+
+  const internalSymlinkFixture = makeFixture('clean-internal-symlink');
+  put(internalSymlinkFixture.workDir, 'snapshot/app.mjs', 'export const ok = true;\n');
+  fs.symlinkSync('app.mjs', path.join(internalSymlinkFixture.workDir, 'snapshot', 'internal.mjs'));
+  const internalSymlinkScope = evalScope(
+    internalSymlinkFixture,
+    allRootSearchForms(internalSymlinkFixture.workDir),
+  );
+  assert.deepEqual(internalSymlinkScope.outside, []);
+
+  const rootSearchReads = (workDir) => [
+    { name: 'glob', path: './*' },
+    { name: 'glob', path: path.join(workDir, '*') },
+    { name: 'grep', path: '.' },
+    { name: 'grep', path: workDir },
+  ];
+
+  const siblingDiamondFixture = makeFixture('sibling-symlink-diamond');
+  for (let i = 0; i < 50; i += 1) {
+    put(siblingDiamondFixture.workDir, `snapshot/common/file-${i}.mjs`, `export const item${i} = ${i};\n`);
+  }
+  for (let i = 1; i <= 4; i += 1) {
+    fs.symlinkSync('common', path.join(siblingDiamondFixture.workDir, 'snapshot', `alias-${i}`));
+  }
+  const siblingDiamondReads = rootSearchReads(siblingDiamondFixture.workDir);
+  const siblingDiamondOk = score.readScope(siblingDiamondReads, {
+    runDir: siblingDiamondFixture.runDir,
+    workDir: siblingDiamondFixture.workDir,
+    cwd: siblingDiamondFixture.workDir,
+    walkBudget: 80,
+  });
+  assert.deepEqual(siblingDiamondOk.outside, []);
+  const siblingDiamondExhausted = score.readScope(siblingDiamondReads, {
+    runDir: siblingDiamondFixture.runDir,
+    workDir: siblingDiamondFixture.workDir,
+    cwd: siblingDiamondFixture.workDir,
+    walkBudget: 10,
+  });
+  assertAllRootFormsOutside(siblingDiamondExhausted, siblingDiamondFixture.workDir);
+
+  const deepDiamondFixture = makeFixture('deep-symlink-diamond');
+  for (let level = 0; level <= 15; level += 1) {
+    fs.mkdirSync(path.join(deepDiamondFixture.workDir, 'snapshot', `d${level}`), { recursive: true });
+  }
+  put(deepDiamondFixture.workDir, 'snapshot/d15/leaf.mjs', 'export const leaf = true;\n');
+  for (let level = 0; level < 15; level += 1) {
+    const dir = path.join(deepDiamondFixture.workDir, 'snapshot', `d${level}`);
+    fs.symlinkSync(`../d${level + 1}`, path.join(dir, 'left'));
+    fs.symlinkSync(`../d${level + 1}`, path.join(dir, 'right'));
+  }
+  const deepDiamondOk = score.readScope(rootSearchReads(deepDiamondFixture.workDir), {
+    runDir: deepDiamondFixture.runDir,
+    workDir: deepDiamondFixture.workDir,
+    cwd: deepDiamondFixture.workDir,
+    walkBudget: 200,
+  });
+  assert.deepEqual(deepDiamondOk.outside, []);
+
+  const cycleFixture = makeFixture('symlink-cycle');
+  fs.mkdirSync(path.join(cycleFixture.workDir, 'snapshot', 'cycle-a'), { recursive: true });
+  fs.mkdirSync(path.join(cycleFixture.workDir, 'snapshot', 'cycle-b'), { recursive: true });
+  fs.symlinkSync('../cycle-b', path.join(cycleFixture.workDir, 'snapshot', 'cycle-a', 'link'));
+  fs.symlinkSync('../cycle-a', path.join(cycleFixture.workDir, 'snapshot', 'cycle-b', 'link'));
+  const cycleScope = evalScope(cycleFixture, allRootSearchForms(cycleFixture.workDir));
+  assertAllRootFormsOutside(cycleScope, cycleFixture.workDir);
+});
