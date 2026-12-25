@@ -4402,16 +4402,17 @@ function isolatedSymlinkTarget(entryPath, reachedRoot, rules) {
   return { stat, realTarget };
 }
 
-function isolatedSubtreeClean(dir, reachedRoot, rules, visited) {
+function isolatedSubtreeClean(dir, reachedRoot, rules, active, cleanDirs) {
+  if (cleanDirs.has(dir)) return true;
   if (
-    visited.has(dir) ||
+    active.has(dir) ||
     holdsOrInBenchmark(dir) ||
     inPageCache(dir, rules.urlCache) ||
     !landsInScope(dir, rules, null)
   ) {
     return false;
   }
-  visited.add(dir);
+  active.add(dir);
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true, recursive: false });
@@ -4426,20 +4427,21 @@ function isolatedSubtreeClean(dir, reachedRoot, rules, visited) {
       const resolved = isolatedSymlinkTarget(entryPath, reachedRoot, rules);
       if (resolved === null) return false;
       if (resolved.stat.isDirectory()) {
-        if (!isolatedSubtreeClean(resolved.realTarget, reachedRoot, rules, visited)) return false;
+        if (!isolatedSubtreeClean(resolved.realTarget, reachedRoot, rules, active, cleanDirs)) return false;
         continue;
       }
       if (resolved.stat.isFile()) continue;
       return false;
     }
     if (entry.isDirectory()) {
-      if (!isolatedSubtreeClean(entryPath, reachedRoot, rules, visited)) return false;
+      if (!isolatedSubtreeClean(entryPath, reachedRoot, rules, active, cleanDirs)) return false;
       continue;
     }
     if (entry.isFile()) continue;
     return false;
   }
-  visited.delete(dir);
+  active.delete(dir);
+  cleanDirs.add(dir);
   return true;
 }
 
@@ -4469,6 +4471,7 @@ function isolatedWorkRootSearchAllowed(searched, rules) {
   }
   const allowedDir = (name) => name === 'snapshot' || name === BASE_INSTRUCTIONS;
   const allowedFile = (name) => rules.inputFile(name) || (rules.contractCopy !== null && name === CONTRACT_COPY);
+  const cleanDirs = new Set();
   for (const entry of entries) {
     rules.walkBudget.left -= 1;
     if (rules.walkBudget.left < 0) return finish(false);
@@ -4479,7 +4482,7 @@ function isolatedWorkRootSearchAllowed(searched, rules) {
       if (resolved.stat.isDirectory()) {
         if (
           !allowedDir(entry.name) ||
-          !isolatedSubtreeClean(resolved.realTarget, reachedRoot, rules, new Set([reachedRoot]))
+          !isolatedSubtreeClean(resolved.realTarget, reachedRoot, rules, new Set([reachedRoot]), cleanDirs)
         ) {
           return finish(false);
         }
@@ -4492,7 +4495,10 @@ function isolatedWorkRootSearchAllowed(searched, rules) {
       return finish(false);
     }
     if (entry.isDirectory()) {
-      if (!allowedDir(entry.name) || !isolatedSubtreeClean(entryPath, reachedRoot, rules, new Set([reachedRoot]))) {
+      if (
+        !allowedDir(entry.name) ||
+        !isolatedSubtreeClean(entryPath, reachedRoot, rules, new Set([reachedRoot]), cleanDirs)
+      ) {
         return finish(false);
       }
       continue;

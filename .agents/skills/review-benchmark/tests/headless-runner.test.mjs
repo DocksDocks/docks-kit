@@ -3608,4 +3608,60 @@ test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work roo
     allRootSearchForms(internalSymlinkFixture.workDir),
   );
   assert.deepEqual(internalSymlinkScope.outside, []);
+
+  const rootSearchReads = (workDir) => [
+    { name: 'glob', path: './*' },
+    { name: 'glob', path: path.join(workDir, '*') },
+    { name: 'grep', path: '.' },
+    { name: 'grep', path: workDir },
+  ];
+
+  const siblingDiamondFixture = makeFixture('sibling-symlink-diamond');
+  for (let i = 0; i < 50; i += 1) {
+    put(siblingDiamondFixture.workDir, `snapshot/common/file-${i}.mjs`, `export const item${i} = ${i};\n`);
+  }
+  for (let i = 1; i <= 4; i += 1) {
+    fs.symlinkSync('common', path.join(siblingDiamondFixture.workDir, 'snapshot', `alias-${i}`));
+  }
+  const siblingDiamondReads = rootSearchReads(siblingDiamondFixture.workDir);
+  const siblingDiamondOk = score.readScope(siblingDiamondReads, {
+    runDir: siblingDiamondFixture.runDir,
+    workDir: siblingDiamondFixture.workDir,
+    cwd: siblingDiamondFixture.workDir,
+    walkBudget: 80,
+  });
+  assert.deepEqual(siblingDiamondOk.outside, []);
+  const siblingDiamondExhausted = score.readScope(siblingDiamondReads, {
+    runDir: siblingDiamondFixture.runDir,
+    workDir: siblingDiamondFixture.workDir,
+    cwd: siblingDiamondFixture.workDir,
+    walkBudget: 10,
+  });
+  assertAllRootFormsOutside(siblingDiamondExhausted, siblingDiamondFixture.workDir);
+
+  const deepDiamondFixture = makeFixture('deep-symlink-diamond');
+  for (let level = 0; level <= 15; level += 1) {
+    fs.mkdirSync(path.join(deepDiamondFixture.workDir, 'snapshot', `d${level}`), { recursive: true });
+  }
+  put(deepDiamondFixture.workDir, 'snapshot/d15/leaf.mjs', 'export const leaf = true;\n');
+  for (let level = 0; level < 15; level += 1) {
+    const dir = path.join(deepDiamondFixture.workDir, 'snapshot', `d${level}`);
+    fs.symlinkSync(`../d${level + 1}`, path.join(dir, 'left'));
+    fs.symlinkSync(`../d${level + 1}`, path.join(dir, 'right'));
+  }
+  const deepDiamondOk = score.readScope(rootSearchReads(deepDiamondFixture.workDir), {
+    runDir: deepDiamondFixture.runDir,
+    workDir: deepDiamondFixture.workDir,
+    cwd: deepDiamondFixture.workDir,
+    walkBudget: 200,
+  });
+  assert.deepEqual(deepDiamondOk.outside, []);
+
+  const cycleFixture = makeFixture('symlink-cycle');
+  fs.mkdirSync(path.join(cycleFixture.workDir, 'snapshot', 'cycle-a'), { recursive: true });
+  fs.mkdirSync(path.join(cycleFixture.workDir, 'snapshot', 'cycle-b'), { recursive: true });
+  fs.symlinkSync('../cycle-b', path.join(cycleFixture.workDir, 'snapshot', 'cycle-a', 'link'));
+  fs.symlinkSync('../cycle-a', path.join(cycleFixture.workDir, 'snapshot', 'cycle-b', 'link'));
+  const cycleScope = evalScope(cycleFixture, allRootSearchForms(cycleFixture.workDir));
+  assertAllRootFormsOutside(cycleScope, cycleFixture.workDir);
 });
