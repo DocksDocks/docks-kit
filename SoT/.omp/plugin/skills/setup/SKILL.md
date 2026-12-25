@@ -2,7 +2,7 @@
 name: setup
 description: "Use when running a complete setup or audit pass for minimal agent context: inventory agent text, convert rules to checks, cut restated prose, fix pointers, and run a blinded ablation. Not for an individual setup step alone: layout (use agent-first-setup), nested nodes (use context-tree), or one skill refresh (use skill-maintenance)."
 metadata:
-  updated: "2026-12-22"
+  updated: "2026-12-25"
 ---
 
 # Setup

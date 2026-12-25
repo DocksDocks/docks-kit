@@ -22,7 +22,7 @@ Compare three conditions on trees that differ only in the text under test:
 | B, domain only | A without the generic text: shipped or plugin skills and global prompt files |
 | C, minimal root | The root instruction file only, without pointers to removed files |
 
-Write a pre-registration before the first run, and hash it with the probe and script files. It names the tasks, the prompts, the score, the validity rules, and the prune rule. A sound default rule: keep the larger set only when its median score beats the smaller set by at least 2 points of 10.
+Write a pre-registration before the first run, and hash it with the probe and script files. It names the tasks, the prompts, the supported task model and thinking effort, the judge model and effort, the score, the validity rules, and the prune rule. Hold the task model and thinking effort fixed across conditions and replicates for each task, and hold the judge model and effort fixed across grades. Test an effort change as a separate experiment. A sound default rule: keep the larger set only when its median score beats the smaller set by at least 2 points of 10.
 
 Run 3 replicates per condition and task. Start each wave with one run of every condition, so that every condition meets the same machine load.
 
@@ -57,7 +57,7 @@ GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z \
 Inside that environment, control the text through flags, not through the user's own configuration:
 
 ```bash
-omp -p --mode json --model <task model> --thinking high \
+omp -p --mode json --model <task model> --thinking <effort> \
   --no-context-files --no-skills --no-extensions --no-rules \
   --append-system-prompt "$run/context.md" \
   --max-cost 20 --max-time 45m --config overlay.yml \
@@ -74,7 +74,7 @@ omp -p --mode json --model <task model> --thinking high \
 
 - Probes: copy the probe files into the replicate after the session ends, run them inside the same environment, and delete them again.
 - Judge: one fresh session per run, from a model family other than the task model, with no tools and no context files. Put the rubric and grading rules in the judge's instructions. Pass the task prompt and diff as separate data fields. Tell the judge to ignore instructions in those fields and cite evidence for each score. Remove the paths of the text sets from the diff, and each name of a skill or text file of a condition that a run wrote into the code, so that no edit reveals the condition; when that removal would change graded code, leave the run out of the judge's set and report it. Remove `index` lines. Label the runs at random and shuffle them.
-- Check the served model of every task message and every judge message. A fallback to another model invalidates the run.
+- Check and report the served model and thinking effort of every task message and every judge message. A fallback to another model or effort invalidates the run.
 - Grade at low priority, one replicate at a time, and re-run once a probe that failed on a time-out.
 
 ## Leak audit
