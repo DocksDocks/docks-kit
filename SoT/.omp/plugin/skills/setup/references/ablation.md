@@ -57,7 +57,7 @@ GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z \
 Inside that environment, control the text through flags, not through the user's own configuration:
 
 ```bash
-omp -p --mode json --model <task model> --thinking high \
+omp -p --mode json --model <task model> --thinking <effort> \
   --no-context-files --no-skills --no-extensions --no-rules \
   --append-system-prompt "$run/context.md" \
   --max-cost 20 --max-time 45m --config overlay.yml \
