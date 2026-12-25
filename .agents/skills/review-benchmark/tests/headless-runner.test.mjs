@@ -3664,4 +3664,91 @@ test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work roo
   fs.symlinkSync('../cycle-a', path.join(cycleFixture.workDir, 'snapshot', 'cycle-b', 'link'));
   const cycleScope = evalScope(cycleFixture, allRootSearchForms(cycleFixture.workDir));
   assertAllRootFormsOutside(cycleScope, cycleFixture.workDir);
+
+  const crossTopLevelAliasFixture = makeFixture('cross-top-level-alias');
+  fs.rmSync(path.join(crossTopLevelAliasFixture.workDir, 'base-instructions'), { recursive: true, force: true });
+  fs.symlinkSync('snapshot', path.join(crossTopLevelAliasFixture.workDir, 'base-instructions'));
+  const aliasFileCount = 50;
+  for (let i = 0; i < aliasFileCount; i += 1) {
+    put(crossTopLevelAliasFixture.workDir, `snapshot/file-${i}.mjs`, `export const item${i} = ${i};\n`);
+  }
+  const exactSingleWalkBudget = 5 + (1 + aliasFileCount) + 1;
+  const crossTopLevelReads = rootSearchReads(crossTopLevelAliasFixture.workDir);
+  const crossTopLevelExact = score.readScope(crossTopLevelReads, {
+    runDir: crossTopLevelAliasFixture.runDir,
+    workDir: crossTopLevelAliasFixture.workDir,
+    cwd: crossTopLevelAliasFixture.workDir,
+    walkBudget: exactSingleWalkBudget,
+  });
+  assert.deepEqual(crossTopLevelExact.outside, []);
+  const crossTopLevelUnderBudget = score.readScope(crossTopLevelReads, {
+    runDir: crossTopLevelAliasFixture.runDir,
+    workDir: crossTopLevelAliasFixture.workDir,
+    cwd: crossTopLevelAliasFixture.workDir,
+    walkBudget: exactSingleWalkBudget - 1,
+  });
+  assertAllRootFormsOutside(crossTopLevelUnderBudget, crossTopLevelAliasFixture.workDir);
+
+  const dirtyDiamondSymlinkFixture = makeFixture('dirty-diamond-symlink');
+  put(dirtyDiamondSymlinkFixture.workDir, 'snapshot/shared/clean.mjs', 'export const ok = true;\n');
+  fs.symlinkSync(outsideFile, path.join(dirtyDiamondSymlinkFixture.workDir, 'snapshot', 'shared', 'escape.mjs'));
+  fs.symlinkSync('shared', path.join(dirtyDiamondSymlinkFixture.workDir, 'snapshot', 'alias-1'));
+  fs.symlinkSync('shared', path.join(dirtyDiamondSymlinkFixture.workDir, 'snapshot', 'alias-2'));
+  const dirtyDiamondSymlinkScope = evalScope(
+    dirtyDiamondSymlinkFixture,
+    allRootSearchForms(dirtyDiamondSymlinkFixture.workDir),
+  );
+  assertAllRootFormsOutside(dirtyDiamondSymlinkScope, dirtyDiamondSymlinkFixture.workDir);
+
+  const dirtyDiamondDanglingFixture = makeFixture('dirty-diamond-dangling');
+  put(dirtyDiamondDanglingFixture.workDir, 'snapshot/shared/clean.mjs', 'export const ok = true;\n');
+  fs.symlinkSync('missing.mjs', path.join(dirtyDiamondDanglingFixture.workDir, 'snapshot', 'shared', 'dangling.mjs'));
+  fs.symlinkSync('shared', path.join(dirtyDiamondDanglingFixture.workDir, 'snapshot', 'alias-1'));
+  fs.symlinkSync('shared', path.join(dirtyDiamondDanglingFixture.workDir, 'snapshot', 'alias-2'));
+  const dirtyDiamondDanglingScope = evalScope(
+    dirtyDiamondDanglingFixture,
+    allRootSearchForms(dirtyDiamondDanglingFixture.workDir),
+  );
+  assertAllRootFormsOutside(dirtyDiamondDanglingScope, dirtyDiamondDanglingFixture.workDir);
+
+  const dirtyDiamondCacheFixture = makeFixture('dirty-diamond-cache-file');
+  put(dirtyDiamondCacheFixture.workDir, 'snapshot/shared/url-search/4z8q1m2n.md', '# cached page\n');
+  fs.symlinkSync('shared', path.join(dirtyDiamondCacheFixture.workDir, 'snapshot', 'alias-1'));
+  fs.symlinkSync('shared', path.join(dirtyDiamondCacheFixture.workDir, 'snapshot', 'alias-2'));
+  const dirtyCacheDir = fs.realpathSync(path.join(dirtyDiamondCacheFixture.workDir, 'snapshot', 'shared', 'url-search'));
+  const dirtyDiamondCacheScope = score.readScope(rootSearchReads(dirtyDiamondCacheFixture.workDir), {
+    runDir: dirtyDiamondCacheFixture.runDir,
+    workDir: dirtyDiamondCacheFixture.workDir,
+    cwd: dirtyDiamondCacheFixture.workDir,
+    urlCache: { roots: [dirtyCacheDir], real: dirtyCacheDir, realRoots: [dirtyCacheDir] },
+  });
+  assertAllRootFormsOutside(dirtyDiamondCacheScope, dirtyDiamondCacheFixture.workDir);
+
+  const diamondBackCycleFixture = makeFixture('diamond-back-cycle');
+  fs.mkdirSync(path.join(diamondBackCycleFixture.workDir, 'snapshot', 'd0'), { recursive: true });
+  fs.mkdirSync(path.join(diamondBackCycleFixture.workDir, 'snapshot', 'd1'), { recursive: true });
+  fs.symlinkSync('../d1', path.join(diamondBackCycleFixture.workDir, 'snapshot', 'd0', 'left'));
+  fs.symlinkSync('../d1', path.join(diamondBackCycleFixture.workDir, 'snapshot', 'd0', 'right'));
+  fs.symlinkSync('../d0', path.join(diamondBackCycleFixture.workDir, 'snapshot', 'd1', 'back'));
+  const diamondBackCycleScope = evalScope(
+    diamondBackCycleFixture,
+    allRootSearchForms(diamondBackCycleFixture.workDir),
+  );
+  assertAllRootFormsOutside(diamondBackCycleScope, diamondBackCycleFixture.workDir);
+
+  const diamondDeepCycleFixture = makeFixture('diamond-deep-cycle');
+  fs.mkdirSync(path.join(diamondDeepCycleFixture.workDir, 'snapshot', 'd0'), { recursive: true });
+  fs.mkdirSync(path.join(diamondDeepCycleFixture.workDir, 'snapshot', 'd1'), { recursive: true });
+  fs.mkdirSync(path.join(diamondDeepCycleFixture.workDir, 'snapshot', 'cycle-a'), { recursive: true });
+  fs.mkdirSync(path.join(diamondDeepCycleFixture.workDir, 'snapshot', 'cycle-b'), { recursive: true });
+  fs.symlinkSync('../d1', path.join(diamondDeepCycleFixture.workDir, 'snapshot', 'd0', 'left'));
+  fs.symlinkSync('../d1', path.join(diamondDeepCycleFixture.workDir, 'snapshot', 'd0', 'right'));
+  fs.symlinkSync('../cycle-a', path.join(diamondDeepCycleFixture.workDir, 'snapshot', 'd1', 'next'));
+  fs.symlinkSync('../cycle-b', path.join(diamondDeepCycleFixture.workDir, 'snapshot', 'cycle-a', 'link'));
+  fs.symlinkSync('../cycle-a', path.join(diamondDeepCycleFixture.workDir, 'snapshot', 'cycle-b', 'link'));
+  const diamondDeepCycleScope = evalScope(
+    diamondDeepCycleFixture,
+    allRootSearchForms(diamondDeepCycleFixture.workDir),
+  );
+  assertAllRootFormsOutside(diamondDeepCycleScope, diamondDeepCycleFixture.workDir);
 });

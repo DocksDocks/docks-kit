@@ -4364,16 +4364,13 @@ function inPageCache(dir, cache) {
   return cache !== null && (cache.realRoots ?? [cache.real]).some((root) => isUnder(root, dir));
 }
 
-// A relative path resolves against the working directory, so without one it is outside. A path inside the live
-// benchmark folder (see insideBenchmark), which holds the answer keys, is outside, whatever else allows it. A glob is
-// allowed when the folder before its first glob segment is allowed and no later segment can leave that folder with
-// `..`. The allow rules read the path as the reviewer wrote it (see rulesAllow), and the file system decides where the
-// read lands: a read that they allow is still outside when the path that its links reach does not land inside the
-// allowed inputs (see landsInScope), and an allowed glob, or an allowed folder of a search tool (`searches`, see
-// omp.mjs SEARCH_TOOLS), is outside when its search can read outside them (see searchLeavesScope). A path with a glob
-// character that exists as a whole, or whose check cannot decide (see the `probe` of `rules`), can be a literal file
-// such as `settings.json?q=.mode`, so it must also be allowed as a literal path. The checks read the path after
-// normalizeLocal.
+// Relative paths resolve against `cwd` (missing `cwd` is outside). Anything in the live benchmark folder
+// (insideBenchmark) is always outside. A glob or search-tool folder (`searches`, omp.mjs SEARCH_TOOLS) with no `..`
+// glob segment at an isolated `workDir` root is allowed when `isolatedWorkRootSearchAllowed` confirms the root holds
+// only clean allowed inputs within `walkBudget`. Otherwise `rulesAllow` checks the path after `normalizeLocal`, and
+// the file system decides: reads must land in scope (`landsInScope`), and globs or search folders must not leave scope
+// (`searchLeavesScope`). A glob path that exists or cannot be probed (`rules.probe`) must also pass as a literal path
+// (for example `settings.json?q=.mode`).
 function localPathAllowed(written, cwd, rules, searches = false) {
   const expanded = written === '~' || written.startsWith('~/') ? ompFile(written, cwd) : written;
   if (expanded === null) return false;
@@ -5530,19 +5527,19 @@ function diffCoverageAliases(tools, files, cwd, probe) {
 //   segment (a `skill://` URI of these skills can resolve to this copy); a `skill://` URI of one of these two skills;
 //   or a `skill://` URI or an installed plugin copy path of another skill that no measured plugin copy holds and that
 //   is no reviewer skill, for example an always-apply skill such as `unslop` (see skillReadAllowed);
-// - an `artifact://` or `local://` URI (the spilled output of the reviewer, see omp.mjs SPILL_SCHEMES);
-// - an http or https URL that cannot show the benchmark repository (see webPageAllowed);
-// - a `url-search/` grep result in `urlCache` beside the transcript (see cachedWebPage): any base36 stem in an isolated
-//   headless session when the call has at least one allowed web URL and no refused targets or globs, or a
-//   `grepPageNames` match in non-isolated sessions where all targets must be allowed web URLs. This rule runs before
-//   every rule above: any other read in that folder, or a cache file inside the live benchmark folder, is outside.
-// Every target inside the live benchmark folder, also through a symbolic link (see insideBenchmark), and every
-// `skill://` URI of the benchmark skill itself is outside, whatever rule above would allow it: the folder holds the
-// answer keys (see BENCHMARK_DIRS and BENCHMARK_SKILL). The rules above read the path as the reviewer wrote it; a
-// local target that they allow is still outside when the path that its symbolic links reach does not land inside the
-// allowed inputs (see landsInScope), and a glob, or a folder of a search tool, is outside when its walk meets a link
-// out of the allowed inputs, into the benchmark folder, or into a folder that holds it, or uses up its walk budget (see
-// searchLeavesScope).
+// - an `artifact://` or `local://` URI (spilled output, omp.mjs SPILL_SCHEMES);
+// - an `omp://` built-in docs URI (`OMP_DOCS_SCHEME`, see `ompDocsAllowed`) with a non-empty body, no `;`, and no `..`
+//   path segment before or after URI decoding;
+// - a glob or search-tool folder at a clean isolated `workDir` root (`isolatedWorkRootSearchAllowed`) with no `..` glob
+//   segments when every entry and subtree under `workDir` is an allowed input within `walkBudget`;
+// - an http or https URL that cannot show the benchmark repository (`webPageAllowed`);
+// - a `url-search/` grep result in `urlCache` beside the transcript (`cachedWebPage`): any base36 stem in an isolated
+//   headless session with an allowed web URL and no refused targets or globs, or a `grepPageNames` match otherwise
+//   when all targets are allowed web URLs. Any other cache read, or a cache inside the benchmark folder, is outside.
+// Every target inside the live benchmark folder, including via symlinks (`insideBenchmark`), and every benchmark
+// `skill://` URI is outside (`BENCHMARK_DIRS`, `BENCHMARK_SKILL`). Allowed local targets must also land in scope
+// (`landsInScope`), and non-isolated search roots or globs must not reach outside, into or above the benchmark folder,
+// or exhaust `walkBudget` (`searchLeavesScope`).
 // Every other target is outside, also the other skills of the repository that holds a plugin root: the reviewed
 // repository has its own copy of them under `snapshot/`. A `skill://` URI or an installed plugin copy of the
 // code-reviewer or plan-reviewer skill, or of another skill that a measured plugin copy holds, is outside for every
@@ -5583,10 +5580,10 @@ function diffCoverageAliases(tools, files, cwd, probe) {
 // exist goes to `outside` by its own path, also a member of a group, and the group goes to neither list; a refused
 // target whose other interpretation or backing file goes to `outside` leaves `missing` too. A reviewer without such a
 // read gets no `missing`.
-// A `bundled` reviewer (a bundled arm R1 or V1, see isBundledReviewer) gets the narrower scope of its prompt
-// (prepare.mjs buildBundledPrompt): under the case folder, only `snapshot/` and `full.diff` are inputs, and it has no
-// instruction file and no skill read, so `plan.md`, the other diffs, `prompts/`, `base-instructions/`, every
-// `skill://` URI, and every installed plugin copy are outside. The spill URIs and the web rules stay the same.
+// A `bundled` reviewer (R1 or V1, `isBundledReviewer`) gets its narrower prompt scope (`prepare.mjs
+// buildBundledPrompt`): only `snapshot/` and `full.diff` under the case folder are inputs, with no instruction file or
+// skill reads (`plan.md`, other diffs, `prompts/`, `base-instructions/`, `skill://`, and installed plugin copies are
+// outside). Spill URIs, `omp://` docs, and web rules stay the same.
 export function readScope(
   toolCalls,
   {

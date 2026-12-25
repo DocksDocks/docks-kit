@@ -1553,6 +1553,144 @@ test('judgeReadScope rejects mixed allowed URLs with @/colon mismatched-quote ta
   }
 });
 
+test('judgeReadScope rejects all 1 to 4 char @/colon/quote prefix combinations alongside allowed URLs while keeping clean and missing :case.json controls unaffected', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+
+  const sessionDir = path.join(root, 'runtime', 'judge-sessions', 'shard-prefix-matrix');
+  const sessionFile = path.join(sessionDir, '2026-12-24T12-15-00Z_judge.jsonl');
+  const stemCacheDir = path.join(sessionDir, '2026-12-24T12-15-00Z_judge', 'url-search');
+  fs.mkdirSync(stemCacheDir, { recursive: true });
+  fs.writeFileSync(sessionFile, '{"type":"session","version":1}\n');
+  const cachedDocFile = path.join(stemCacheDir, '7k2p9m1x.md');
+  fs.writeFileSync(cachedDocFile, '# Node.js fs docs\n');
+
+  const allowedUrl = 'https://nodejs.org/api/fs.html';
+  const alphabet = ['@', ':', '"', "'"];
+  const prefixes = [];
+  const buildPrefixes = (current, targetLength) => {
+    if (current.length === targetLength) {
+      prefixes.push(current);
+      return;
+    }
+    for (const ch of alphabet) {
+      buildPrefixes(`${current}${ch}`, targetLength);
+    }
+  };
+  for (let len = 1; len <= 4; len += 1) {
+    buildPrefixes('', len);
+  }
+  assert.equal(prefixes.length, 4 + 16 + 64 + 256);
+
+  const badTargets = [
+    {
+      label: 'forbidden https benchmark URL',
+      target: 'https://github.com/DocksDocks/docks-kit/blob/main/x.md',
+      expected: (entry) =>
+        entry.startsWith('grep:') && entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit'),
+    },
+    {
+      label: 'forbidden www benchmark URL',
+      target: 'www.github.com/DocksDocks/docks-kit',
+      expected: (entry) =>
+        entry.startsWith('grep:') && entry.includes('forbidden url') && entry.includes('DocksDocks/docks-kit'),
+    },
+    {
+      label: 'outside absolute path',
+      target: '/etc/passwd',
+      expected: (entry) => entry.startsWith('grep:') && entry.includes('/etc/passwd'),
+    },
+    {
+      label: 'outside home path',
+      target: '~/x',
+      expected: (entry) => entry.startsWith('grep:') && entry.includes('~/x'),
+    },
+    {
+      label: 'outside traversal path',
+      target: '../x',
+      expected: (entry) => entry.startsWith('grep:') && entry.includes('../x'),
+    },
+    {
+      label: 'non-http scheme',
+      target: 'file:///etc/passwd',
+      expected: (entry) => entry.startsWith('grep:') && entry.includes('file:///etc/passwd'),
+    },
+  ];
+
+  const requiredExamples = new Set([
+    ':www.github.com/DocksDocks/docks-kit',
+    '::https://github.com/DocksDocks/docks-kit/blob/main/x.md',
+    ':@"https://github.com/DocksDocks/docks-kit/blob/main/x.md',
+    ':::/etc/passwd',
+    '::~/x',
+    '::../x',
+  ]);
+  const seenRequired = new Set();
+
+  for (const { label: targetLabel, target, expected } of badTargets) {
+    for (const prefix of prefixes) {
+      const wrapped = `${prefix}${target}`;
+      if (requiredExamples.has(wrapped)) seenRequired.add(wrapped);
+      for (const [posLabel, listPath] of [
+        ['allowed;bad', `${allowedUrl};${wrapped}`],
+        ['bad;allowed', `${wrapped};${allowedUrl}`],
+      ]) {
+        const scope = judgeReadScope(
+          [
+            {
+              name: 'grep',
+              path: listPath,
+              resultFiles: [cachedDocFile],
+            },
+          ],
+          viewDir,
+          { sessionFile },
+        );
+        assert.ok(
+          scope.outside.some(expected),
+          `${targetLabel} prefix=${JSON.stringify(prefix)} (${posLabel}): expected target violation in ${JSON.stringify(scope.outside)}`,
+        );
+        assert.ok(
+          scope.outside.includes(`grep result: ${cachedDocFile}`),
+          `${targetLabel} prefix=${JSON.stringify(prefix)} (${posLabel}): expected grep result rejection in ${JSON.stringify(scope.outside)}`,
+        );
+      }
+    }
+  }
+  assert.deepEqual(seenRequired, requiredExamples);
+
+  for (const cleanPath of [
+    `${allowedUrl};code-1/snapshot/src/app.mjs`,
+    `code-1/snapshot/src/app.mjs;${allowedUrl}`,
+    `${allowedUrl};@code-1/snapshot/src/app.mjs`,
+    `@code-1/snapshot/src/app.mjs;${allowedUrl}`,
+    `${allowedUrl};:case.json`,
+    `:case.json;${allowedUrl}`,
+  ]) {
+    const cleanScope = judgeReadScope(
+      [
+        {
+          name: 'grep',
+          path: cleanPath,
+          resultFiles: [cachedDocFile],
+        },
+      ],
+      viewDir,
+      { sessionFile },
+    );
+    assert.deepEqual(cleanScope.outside, [], `control path ${cleanPath} should stay allowed`);
+  }
+
+  const missingColonCaseControl = judgeReadScope(
+    [{ name: 'grep', path: ':case.json', error: true }],
+    viewDir,
+    { sessionFile },
+  );
+  assert.deepEqual(missingColonCaseControl.outside, []);
+  assert.equal(missingColonCaseControl.missing, undefined);
+});
+
 test('judgeReadScope splits read semicolon lists and rejects single-slash URLs', () => {
   const root = makeTempRoot();
   const viewDir = path.join(root, '.judge-view');
