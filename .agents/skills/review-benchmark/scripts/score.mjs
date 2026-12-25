@@ -4025,6 +4025,7 @@ function scopeRules(
     linkWalks: new Map(),
     walkBudget: { left: walkBudget },
     realRoots: undefined,
+    isolatedWorkRootClean: undefined,
     probe,
     urlCache,
   };
@@ -4385,8 +4386,31 @@ function localPathAllowed(written, cwd, rules, searches = false) {
   return partsAllowed(target, base, rest, cwd, rules, searches);
 }
 
+function isolatedSymlinkTarget(entryPath, reachedRoot, rules) {
+  let stat;
+  let realTarget;
+  try {
+    stat = fs.statSync(entryPath);
+    realTarget = fs.realpathSync(entryPath);
+  } catch {
+    return null;
+  }
+  const linked = linkedPath(entryPath);
+  const validTarget = (target) =>
+    target !== null && target !== reachedRoot && !holdsOrInBenchmark(target) && isUnder(reachedRoot, target);
+  if (!validTarget(linked) || !validTarget(realTarget) || !landsInScope(realTarget, rules, null)) return null;
+  return { stat, realTarget };
+}
+
 function isolatedSubtreeClean(dir, reachedRoot, rules, visited) {
-  if (visited.has(dir) || holdsOrInBenchmark(dir) || inPageCache(dir, rules.urlCache)) return false;
+  if (
+    visited.has(dir) ||
+    holdsOrInBenchmark(dir) ||
+    inPageCache(dir, rules.urlCache) ||
+    !landsInScope(dir, rules, null)
+  ) {
+    return false;
+  }
   visited.add(dir);
   let entries;
   try {
@@ -4399,19 +4423,13 @@ function isolatedSubtreeClean(dir, reachedRoot, rules, visited) {
     if (rules.walkBudget.left < 0) return false;
     const entryPath = path.join(dir, entry.name);
     if (entry.isSymbolicLink()) {
-      const linked = linkedPath(entryPath);
-      if (linked === null || holdsOrInBenchmark(linked) || !isUnder(reachedRoot, linked)) return false;
-      let stat;
-      try {
-        stat = fs.statSync(linked);
-      } catch {
-        return false;
-      }
-      if (stat.isDirectory()) {
-        if (linked === reachedRoot || !isolatedSubtreeClean(linked, reachedRoot, rules, visited)) return false;
+      const resolved = isolatedSymlinkTarget(entryPath, reachedRoot, rules);
+      if (resolved === null) return false;
+      if (resolved.stat.isDirectory()) {
+        if (!isolatedSubtreeClean(resolved.realTarget, reachedRoot, rules, visited)) return false;
         continue;
       }
-      if (stat.isFile()) continue;
+      if (resolved.stat.isFile()) continue;
       return false;
     }
     if (entry.isDirectory()) {
@@ -4427,71 +4445,65 @@ function isolatedSubtreeClean(dir, reachedRoot, rules, visited) {
 
 function isolatedWorkRootSearchAllowed(searched, rules) {
   if (rules.isolatedWork === null || searched !== rules.isolatedWork) return false;
+  if (rules.isolatedWorkRootClean !== undefined) return rules.isolatedWorkRootClean;
+  const finish = (value) => {
+    rules.isolatedWorkRootClean = value;
+    return value;
+  };
   let rootStat;
   try {
     rootStat = fs.lstatSync(searched);
   } catch {
-    return false;
+    return finish(false);
   }
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false;
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return finish(false);
   const reachedRoot = linkedPath(searched);
-  if (reachedRoot === null || holdsOrInBenchmark(reachedRoot) || inPageCache(reachedRoot, rules.urlCache)) return false;
+  if (reachedRoot === null || holdsOrInBenchmark(reachedRoot) || inPageCache(reachedRoot, rules.urlCache)) {
+    return finish(false);
+  }
   let entries;
   try {
     entries = fs.readdirSync(reachedRoot, { withFileTypes: true, recursive: false });
   } catch {
-    return false;
+    return finish(false);
   }
   const allowedDir = (name) => name === 'snapshot' || name === BASE_INSTRUCTIONS;
   const allowedFile = (name) => rules.inputFile(name) || (rules.contractCopy !== null && name === CONTRACT_COPY);
   for (const entry of entries) {
     rules.walkBudget.left -= 1;
-    if (rules.walkBudget.left < 0) return false;
+    if (rules.walkBudget.left < 0) return finish(false);
     const entryPath = path.join(reachedRoot, entry.name);
     if (entry.isSymbolicLink()) {
-      const linked = linkedPath(entryPath);
-      if (linked === null || linked === reachedRoot || holdsOrInBenchmark(linked) || !isUnder(reachedRoot, linked)) {
-        return false;
-      }
-      let stat;
-      try {
-        stat = fs.statSync(linked);
-      } catch {
-        return false;
-      }
-      if (stat.isDirectory()) {
+      const resolved = isolatedSymlinkTarget(entryPath, reachedRoot, rules);
+      if (resolved === null) return finish(false);
+      if (resolved.stat.isDirectory()) {
         if (
           !allowedDir(entry.name) ||
-          searchLeavesScope(entryPath, rules, null) ||
-          !isolatedSubtreeClean(linked, reachedRoot, rules, new Set([reachedRoot]))
+          !isolatedSubtreeClean(resolved.realTarget, reachedRoot, rules, new Set([reachedRoot]))
         ) {
-          return false;
+          return finish(false);
         }
         continue;
       }
-      if (stat.isFile()) {
-        if (!allowedFile(entry.name)) return false;
+      if (resolved.stat.isFile()) {
+        if (!allowedFile(entry.name)) return finish(false);
         continue;
       }
-      return false;
+      return finish(false);
     }
     if (entry.isDirectory()) {
-      if (
-        !allowedDir(entry.name) ||
-        searchLeavesScope(entryPath, rules, null) ||
-        !isolatedSubtreeClean(entryPath, reachedRoot, rules, new Set([reachedRoot]))
-      ) {
-        return false;
+      if (!allowedDir(entry.name) || !isolatedSubtreeClean(entryPath, reachedRoot, rules, new Set([reachedRoot]))) {
+        return finish(false);
       }
       continue;
     }
     if (entry.isFile()) {
-      if (!allowedFile(entry.name)) return false;
+      if (!allowedFile(entry.name)) return finish(false);
       continue;
     }
-    return false;
+    return finish(false);
   }
-  return true;
+  return finish(true);
 }
 
 // The checks of localPathAllowed for the path `target` with the folder `base` before its glob segments `rest`.

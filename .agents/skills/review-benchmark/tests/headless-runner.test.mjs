@@ -3564,4 +3564,48 @@ test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work roo
   fs.symlinkSync('.', path.join(selfLinkFixture.workDir, 'base-instructions'));
   const selfLinkScope = evalScope(selfLinkFixture, allRootSearchForms(selfLinkFixture.workDir));
   assertAllRootFormsOutside(selfLinkScope, selfLinkFixture.workDir);
+
+  const kernelDanglingFixture = makeFixture('kernel-dangling-dotdot');
+  put(kernelDanglingFixture.workDir, 'snapshot/app.mjs', 'export const ok = true;\n');
+  fs.symlinkSync('missing/../app.mjs', path.join(kernelDanglingFixture.workDir, 'snapshot', 'dangling'));
+  const kernelDanglingScope = evalScope(
+    kernelDanglingFixture,
+    allRootSearchForms(kernelDanglingFixture.workDir),
+  );
+  assertAllRootFormsOutside(kernelDanglingScope, kernelDanglingFixture.workDir);
+
+  const budgetFixture = makeFixture('tight-walk-budget');
+  for (let i = 0; i < 50; i += 1) {
+    put(budgetFixture.workDir, `snapshot/file-${i}.mjs`, `export const value${i} = ${i};\n`);
+  }
+  const repeatedRootSearches = [
+    { name: 'glob', path: './*' },
+    { name: 'glob', path: path.join(budgetFixture.workDir, '*') },
+    { name: 'grep', path: '.' },
+    { name: 'grep', path: budgetFixture.workDir },
+    { name: 'glob', path: './*' },
+  ];
+  const cachedBudgetScope = score.readScope(repeatedRootSearches, {
+    runDir: budgetFixture.runDir,
+    workDir: budgetFixture.workDir,
+    cwd: budgetFixture.workDir,
+    walkBudget: 80,
+  });
+  assert.deepEqual(cachedBudgetScope.outside, []);
+  const exhaustedBudgetScope = score.readScope(repeatedRootSearches, {
+    runDir: budgetFixture.runDir,
+    workDir: budgetFixture.workDir,
+    cwd: budgetFixture.workDir,
+    walkBudget: 10,
+  });
+  assertAllRootFormsOutside(exhaustedBudgetScope, budgetFixture.workDir);
+
+  const internalSymlinkFixture = makeFixture('clean-internal-symlink');
+  put(internalSymlinkFixture.workDir, 'snapshot/app.mjs', 'export const ok = true;\n');
+  fs.symlinkSync('app.mjs', path.join(internalSymlinkFixture.workDir, 'snapshot', 'internal.mjs'));
+  const internalSymlinkScope = evalScope(
+    internalSymlinkFixture,
+    allRootSearchForms(internalSymlinkFixture.workDir),
+  );
+  assert.deepEqual(internalSymlinkScope.outside, []);
 });
