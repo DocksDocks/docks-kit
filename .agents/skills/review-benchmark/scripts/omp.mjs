@@ -261,6 +261,7 @@ export const ABORTED_STOP_REASON = 'aborted';
 // The internal URI schemes of the own output of an agent: `artifact://<id>` and the spill files `local://<N>.log`.
 // A read of them shows no repository file.
 export const SPILL_SCHEMES = new Set(['artifact', 'local']);
+export const OMP_DOCS_SCHEME = 'omp';
 // `skill://<skill>[/<path>]` resolves to the installed copy of a skill.
 export const SKILL_SCHEME = 'skill';
 // The folders of the installed copy of a plugin skill, as regular expression sources that end at `skills/`: the old

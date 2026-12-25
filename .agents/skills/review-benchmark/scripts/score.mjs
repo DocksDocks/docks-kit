@@ -24,6 +24,7 @@ import {
   EXCLUSION_TOOLS,
   GREP_TOOL,
   INSTALLED_SKILL_ROOTS,
+  OMP_DOCS_SCHEME,
   ompPins,
   PATH_LIST_TOOLS,
   READ_TOOL,
@@ -4001,6 +4002,7 @@ function scopeRules(
       );
   const ownFiles = bundled || isolatedWork ? [] : agentFiles;
   return {
+    isolatedWork,
     inputDirs,
     folders: [...inputDirs.flatMap((dir) => inputFolders.map((name) => path.join(dir, name))), ...trees],
     inputFile: bundled
@@ -4383,10 +4385,65 @@ function localPathAllowed(written, cwd, rules, searches = false) {
   return partsAllowed(target, base, rest, cwd, rules, searches);
 }
 
+function isolatedWorkRootSearchAllowed(searched, rules) {
+  if (rules.isolatedWork === null || searched !== rules.isolatedWork) return false;
+  const reachedRoot = linkedPath(searched);
+  if (reachedRoot === null || holdsOrInBenchmark(reachedRoot) || inPageCache(reachedRoot, rules.urlCache)) return false;
+  let entries;
+  try {
+    entries = fs.readdirSync(reachedRoot, { withFileTypes: true, recursive: false });
+  } catch {
+    return false;
+  }
+  const allowedDir = (name) => name === 'snapshot' || name === BASE_INSTRUCTIONS;
+  const allowedFile = (name) => rules.inputFile(name) || (rules.contractCopy !== null && name === CONTRACT_COPY);
+  for (const entry of entries) {
+    rules.walkBudget.left -= 1;
+    if (rules.walkBudget.left < 0) return false;
+    const entryPath = path.join(reachedRoot, entry.name);
+    if (entry.isSymbolicLink()) {
+      const linked = linkedPath(entryPath);
+      if (linked === null || holdsOrInBenchmark(linked) || !isUnder(reachedRoot, linked)) return false;
+      let stat;
+      try {
+        stat = fs.statSync(linked);
+      } catch {
+        return false;
+      }
+      if (stat.isDirectory()) {
+        if (!allowedDir(entry.name) || searchLeavesScope(entryPath, rules, null)) return false;
+        continue;
+      }
+      if (stat.isFile()) {
+        if (!allowedFile(entry.name)) return false;
+        continue;
+      }
+      return false;
+    }
+    if (entry.isDirectory()) {
+      if (!allowedDir(entry.name) || searchLeavesScope(entryPath, rules, null)) return false;
+      continue;
+    }
+    if (entry.isFile()) {
+      if (!allowedFile(entry.name)) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 // The checks of localPathAllowed for the path `target` with the folder `base` before its glob segments `rest`.
 function partsAllowed(target, base, rest, cwd, rules, searches) {
   const searched = path.resolve(cwd ?? path.sep, base);
   if (insideBenchmark(searched)) return false;
+  if (
+    (rest.length > 0 || searches) &&
+    rest.every((segment) => !segment.includes('..')) &&
+    isolatedWorkRootSearchAllowed(searched, rules)
+  ) {
+    return true;
+  }
   if (!rulesAllow(target, base, rest, searched, cwd, rules)) return false;
   const installedRoot = installedRealRoot(searched);
   if (rest.length > 0 || searches) return !searchLeavesScope(searched, rules, installedRoot);
@@ -4441,6 +4498,18 @@ export function webPageAllowed(target, { cited = false } = {}) {
   return !new RegExp(`${escapeRegExp(owner)}\\/(?:${names.join('|')})(?:\\.git)?(?![\\w.-])`, 'i').test(text);
 }
 
+function ompDocsAllowed(target) {
+  if (!target.toLowerCase().startsWith(`${OMP_DOCS_SCHEME}://`)) return false;
+  const body = target.slice(OMP_DOCS_SCHEME.length + 3);
+  let decoded;
+  try {
+    decoded = decodeURIComponent(body);
+  } catch {
+    return false;
+  }
+  return !decoded.split(/[\\/]/).includes('..') && !body.split(/[\\/]/).includes('..');
+}
+
 const uriScheme = (target) => URI_SCHEME.exec(target)?.[1].toLowerCase();
 
 // `searches` tells whether the tool of the target searches a folder (see localPathAllowed).
@@ -4448,6 +4517,7 @@ function targetAllowed(target, cwd, rules, searches = false) {
   const scheme = uriScheme(target);
   if (scheme === undefined) return localPathAllowed(target, cwd, rules, searches);
   if (SPILL_SCHEMES.has(scheme)) return true;
+  if (scheme === OMP_DOCS_SCHEME) return ompDocsAllowed(target);
   if (scheme === SKILL_SCHEME) return skillReadAllowed(skillUriKey(target), rules);
   return WEB_SCHEMES.has(scheme) && webPageAllowed(target);
 }
@@ -5632,7 +5702,7 @@ export function evaluateHeadlessReadScope(entries, { runDir, workDir, caseDir, f
       const value = call.arguments?.[key];
       if (typeof value !== 'string' || !value.trim()) continue;
       const trimmed = value.trim();
-      const unprefixed = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+      const unprefixed = trimmed.replace(/^[!@]+/, '');
       if (
         unprefixed.includes('..') ||
         unprefixed === '~' ||
