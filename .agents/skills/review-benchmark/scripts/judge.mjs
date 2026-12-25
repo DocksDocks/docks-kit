@@ -476,13 +476,22 @@ function stripEdgeQuotes(raw) {
   return value;
 }
 
+function stripQuotesAndAt(raw) {
+  let current = raw;
+  for (;;) {
+    const next = normalizeJudgeTargetInput(stripEdgeQuotes(current));
+    if (next === current) return current;
+    current = next;
+  }
+}
+
 function stripEdgeQuotesAndPrefixes(raw) {
   let value = normalizeJudgeTargetInput(raw);
   for (;;) {
-    let next = normalizeJudgeTargetInput(stripEdgeQuotes(value));
+    let next = stripQuotesAndAt(value);
     if (next.startsWith(':')) {
-      const afterColon = normalizeJudgeTargetInput(stripEdgeQuotes(next.slice(1)));
-      if (/^([/\\~]|\.\.?[/\\]|[a-zA-Z][a-zA-Z0-9+.-]*:)/.test(afterColon)) {
+      const afterColon = stripQuotesAndAt(next.slice(1));
+      if (/^(:|[/\\~]|\.\.?[/\\]|www\.|[a-zA-Z][a-zA-Z0-9+.-]*:)/i.test(afterColon)) {
         next = afterColon;
       }
     }
