@@ -93,11 +93,11 @@ retry:
     astra:
       - anthropic/claude-fable-5-2:medium
     reviewer:
-      - anthropic/claude-sonnet-5-6:xhigh
+      - anthropic/claude-sonnet-5-6:high
     code_reviewer:
-      - anthropic/claude-sonnet-5-6:xhigh
+      - anthropic/claude-sonnet-5-6:high
     plan_reviewer:
-      - anthropic/claude-sonnet-5-6:xhigh
+      - anthropic/claude-sonnet-5-6:high
     review_verifier:
       - anthropic/claude-opus-5-6:medium
     web:

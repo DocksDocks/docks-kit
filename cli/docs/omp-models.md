@@ -75,11 +75,31 @@ The index measures harnesses, not omp roles.
   `reviewer` and `plan_reviewer` stay on GPT-6.3 Astra `medium`.
 - `review_verifier` uses Claude Sonnet 5.6 `high`, with Claude Opus 5.6
   `medium` as fallback, for optional cross-family Stage 2 finding verification.
-- The reviewer fallback is Sonnet 5.6 `xhigh`, not Opus 5.6, so a failed
+  Keeping `review_verifier` on Sonnet 5.6 `high` is a directional dev-only
+  owner trade-off on `dev-smoke-16`, not a formal ship gate, and compares
+  separate batches rather than a controlled arm: in the 2-run `dev-smoke-16`
+  Wave 3 runs in `.agents/skills/review-benchmark/results.md`, Claude Opus 5.6
+  `high` as verifier cost `$35.48` across 32 `main` runs (`~$1.11` per run,
+  with 1 incomplete `P1` verifier stage) and `$32.29` across 32 PR #759 runs
+  (`~$1.01` per run) while filtering 0 code findings and 3 wrong plan findings
+  per arm, compared with `$9.86` across 16 like-for-like `gpt-6.3-astra:high`
+  runs (`~$0.62` per run) for Sonnet 5.6 `high` in the earlier separate
+  `dev-smoke-16` batch.
+- The reviewer fallback is Sonnet 5.6 `high`, not Opus 5.6, so a failed
   review round does not draw on the Opus capacity of the main session and its
-  `task` agents. On AA v5.1, Sonnet `max` scores 59 against Opus `high` at 61,
-  while Sonnet `xhigh` scores 57 at $2.83 per task instead of $7.89 for
-  Sonnet `max`.
+  `task` agents. Moving that fallback from Sonnet 5.6 `xhigh` to `high` is a
+  directional dev-only owner trade-off on `dev-smoke-16`, not a formal ship
+  gate. In the 2-run `dev-smoke-16` Wave 2 Claude comparison in
+  `.agents/skills/review-benchmark/results.md`, Sonnet 5.6 `high` beat Sonnet
+  5.6 `xhigh` on escaped defects per 50 known (`W` `30.00` vs `30.42`, `48` vs
+  `47` known defects out of `120`), `C1` raw recall (`0.37` vs `0.33`), median
+  wall time (`180.4 s` vs `388.1 s`), Stage 1 cost (`$32.21` vs `$56.77`),
+  wrong findings (`3/32` vs `4/32`), and unknown ratings (`1/32` vs `4/32`).
+  Against Opus 5.6 `high`, Sonnet 5.6 `high` cost less (`$32.21` vs `$57.26`),
+  had higher `C1` raw recall (`0.37` vs `0.24`), and tied on shared-case `W`
+  (`30.00` vs `30.00`), while running slower (`180.4 s` vs `148.6 s` median)
+  and trailing on equal-case-weight `N` (`-3.70` vs `-6.74` against Opus 5.6
+  `medium`).
 - `task.capEffortAtParent` is `false`. Since omp 19.8.5, omp caps each
   subagent's thinking effort at the parent session's level by default; 19.8.7
   added this setting. Turning that ceiling off keeps the omp 19.7.1 behavior,
@@ -130,7 +150,7 @@ started with.
 The flags never change the Anthropic tier. In a session whose current model
 is Anthropic, `/fast on` sets the Anthropic tier to `priority` for that
 session, and the reviewers inherit it. Their review fallback, Sonnet 5.6
-`xhigh`, then runs fast too. To keep Anthropic models on normal processing,
+`high`, then runs fast too. To keep Anthropic models on normal processing,
 use `docks-kit --fast` or `--ultrafast` and a new session, not `/fast` in an
 Opus session.
 
