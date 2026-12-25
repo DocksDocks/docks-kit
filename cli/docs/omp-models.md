@@ -75,11 +75,19 @@ The index measures harnesses, not omp roles.
   `reviewer` and `plan_reviewer` stay on GPT-6.3 Astra `medium`.
 - `review_verifier` uses Claude Sonnet 5.6 `high`, with Claude Opus 5.6
   `medium` as fallback, for optional cross-family Stage 2 finding verification.
-- The reviewer fallback is Sonnet 5.6 `xhigh`, not Opus 5.6, so a failed
+  In the 2-run `dev-smoke-16` Wave 3 baseline arm in
+  `.agents/skills/review-benchmark/results.md`, Claude Opus 5.6 `high` as
+  verifier cost `$35.48` across 32 runs (vs about `$0.52` per run for Sonnet
+  5.6 `high` on `dev-smoke-16`) and filtered 0 code findings and 3 wrong plan
+  findings, so `review_verifier` stays on Sonnet 5.6 `high`.
+- The reviewer fallback is Sonnet 5.6 `high`, not Opus 5.6, so a failed
   review round does not draw on the Opus capacity of the main session and its
-  `task` agents. On AA v5.1, Sonnet `max` scores 59 against Opus `high` at 61,
-  while Sonnet `xhigh` scores 57 at $2.83 per task instead of $7.89 for
-  Sonnet `max`.
+  `task` agents. In the 2-run `dev-smoke-16` Wave 2 Claude comparison in
+  `.agents/skills/review-benchmark/results.md`, Sonnet 5.6 `high` beat Sonnet
+  5.6 `xhigh` on escaped defects per 50 known (`W` `30.00` vs `30.42`), `C1`
+  raw recall (`0.37` vs `0.33`), median wall time (`180.4 s` vs `388.1 s`),
+  Stage 1 cost (`$32.21` vs `$56.77`), wrong findings (`3/32` vs `4/32`), and
+  unknown ratings (`1/32` vs `4/32`).
 - `task.capEffortAtParent` is `false`. Since omp 19.8.5, omp caps each
   subagent's thinking effort at the parent session's level by default; 19.8.7
   added this setting. Turning that ceiling off keeps the omp 19.7.1 behavior,
@@ -130,7 +138,7 @@ started with.
 The flags never change the Anthropic tier. In a session whose current model
 is Anthropic, `/fast on` sets the Anthropic tier to `priority` for that
 session, and the reviewers inherit it. Their review fallback, Sonnet 5.6
-`xhigh`, then runs fast too. To keep Anthropic models on normal processing,
+`high`, then runs fast too. To keep Anthropic models on normal processing,
 use `docks-kit --fast` or `--ultrafast` and a new session, not `/fast` in an
 Opus session.
 
