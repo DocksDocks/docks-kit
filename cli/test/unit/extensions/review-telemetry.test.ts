@@ -39,7 +39,6 @@ import {
   extensionRegistrations,
   FAKE_OMP_VERSION,
   type Registrations,
-  removeFolder,
   tempDir,
   withEnv,
 } from "../../lib/extensions/harness";
@@ -889,7 +888,7 @@ describe.skipIf(process.platform === "win32")("the review-telemetry extension", 
             ) VALUES ('session-locked', 201, ?, 7, 'code', 3, 'correctness', 'new-head', 'code-reviewer',
               '[]', 200, 201, 1, '1.0.0')\`).run(${JSON.stringify(DISPATCH.repository)});
             writeSync(1, "locked\\n");
-            await new Promise((resolve) => setTimeout(resolve, 100));
+            await new Promise((resolve) => setTimeout(resolve, 300));
             db.exec("COMMIT");
           } finally {
             db.close();
@@ -937,7 +936,6 @@ describe.skipIf(process.platform === "win32")("the review-telemetry extension", 
           child.kill("SIGKILL");
           await exited;
         }
-        removeFolder(home);
       }
     },
     SPAWN_TIMEOUT_MS,
