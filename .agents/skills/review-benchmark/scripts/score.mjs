@@ -4385,8 +4385,55 @@ function localPathAllowed(written, cwd, rules, searches = false) {
   return partsAllowed(target, base, rest, cwd, rules, searches);
 }
 
+function isolatedSubtreeClean(dir, reachedRoot, rules, visited) {
+  if (visited.has(dir) || holdsOrInBenchmark(dir) || inPageCache(dir, rules.urlCache)) return false;
+  visited.add(dir);
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true, recursive: false });
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    rules.walkBudget.left -= 1;
+    if (rules.walkBudget.left < 0) return false;
+    const entryPath = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) {
+      const linked = linkedPath(entryPath);
+      if (linked === null || holdsOrInBenchmark(linked) || !isUnder(reachedRoot, linked)) return false;
+      let stat;
+      try {
+        stat = fs.statSync(linked);
+      } catch {
+        return false;
+      }
+      if (stat.isDirectory()) {
+        if (linked === reachedRoot || !isolatedSubtreeClean(linked, reachedRoot, rules, visited)) return false;
+        continue;
+      }
+      if (stat.isFile()) continue;
+      return false;
+    }
+    if (entry.isDirectory()) {
+      if (!isolatedSubtreeClean(entryPath, reachedRoot, rules, visited)) return false;
+      continue;
+    }
+    if (entry.isFile()) continue;
+    return false;
+  }
+  visited.delete(dir);
+  return true;
+}
+
 function isolatedWorkRootSearchAllowed(searched, rules) {
   if (rules.isolatedWork === null || searched !== rules.isolatedWork) return false;
+  let rootStat;
+  try {
+    rootStat = fs.lstatSync(searched);
+  } catch {
+    return false;
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false;
   const reachedRoot = linkedPath(searched);
   if (reachedRoot === null || holdsOrInBenchmark(reachedRoot) || inPageCache(reachedRoot, rules.urlCache)) return false;
   let entries;
@@ -4403,7 +4450,9 @@ function isolatedWorkRootSearchAllowed(searched, rules) {
     const entryPath = path.join(reachedRoot, entry.name);
     if (entry.isSymbolicLink()) {
       const linked = linkedPath(entryPath);
-      if (linked === null || holdsOrInBenchmark(linked) || !isUnder(reachedRoot, linked)) return false;
+      if (linked === null || linked === reachedRoot || holdsOrInBenchmark(linked) || !isUnder(reachedRoot, linked)) {
+        return false;
+      }
       let stat;
       try {
         stat = fs.statSync(linked);
@@ -4411,7 +4460,13 @@ function isolatedWorkRootSearchAllowed(searched, rules) {
         return false;
       }
       if (stat.isDirectory()) {
-        if (!allowedDir(entry.name) || searchLeavesScope(entryPath, rules, null)) return false;
+        if (
+          !allowedDir(entry.name) ||
+          searchLeavesScope(entryPath, rules, null) ||
+          !isolatedSubtreeClean(linked, reachedRoot, rules, new Set([reachedRoot]))
+        ) {
+          return false;
+        }
         continue;
       }
       if (stat.isFile()) {
@@ -4421,7 +4476,13 @@ function isolatedWorkRootSearchAllowed(searched, rules) {
       return false;
     }
     if (entry.isDirectory()) {
-      if (!allowedDir(entry.name) || searchLeavesScope(entryPath, rules, null)) return false;
+      if (
+        !allowedDir(entry.name) ||
+        searchLeavesScope(entryPath, rules, null) ||
+        !isolatedSubtreeClean(entryPath, reachedRoot, rules, new Set([reachedRoot]))
+      ) {
+        return false;
+      }
       continue;
     }
     if (entry.isFile()) {
@@ -4501,13 +4562,22 @@ export function webPageAllowed(target, { cited = false } = {}) {
 function ompDocsAllowed(target) {
   if (!target.toLowerCase().startsWith(`${OMP_DOCS_SCHEME}://`)) return false;
   const body = target.slice(OMP_DOCS_SCHEME.length + 3);
-  let decoded;
-  try {
-    decoded = decodeURIComponent(body);
-  } catch {
-    return false;
+  if (!body) return false;
+  let current = body;
+  for (let pass = 0; pass < 5; pass += 1) {
+    if (current.includes(';')) return false;
+    const pathPart = current.split(/[?#]/, 1)[0];
+    if (pathPart.split(/[\\/]/).includes('..')) return false;
+    let next;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      return false;
+    }
+    if (next === current) return true;
+    current = next;
   }
-  return !decoded.split(/[\\/]/).includes('..') && !body.split(/[\\/]/).includes('..');
+  return false;
 }
 
 const uriScheme = (target) => URI_SCHEME.exec(target)?.[1].toLowerCase();

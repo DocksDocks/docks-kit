@@ -3391,6 +3391,8 @@ test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work roo
     [
       { type: 'toolCall', id: 'd1', name: 'read', arguments: { path: 'omp://tools/read.md' } },
       { type: 'toolCall', id: 'd2', name: 'grep', arguments: { path: 'omp://**/*.md', pattern: 'cli' } },
+      { type: 'toolCall', id: 'd3', name: 'read', arguments: { path: 'omp://cli-reference.md' } },
+      { type: 'toolCall', id: 'd4', name: 'read', arguments: { path: 'omp://settings.md?q=1' } },
     ],
     [
       {
@@ -3410,6 +3412,19 @@ test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work roo
       { type: 'toolCall', id: 'b3', name: 'read', arguments: { path: 'omp://%zz/bad.md' } },
       { type: 'toolCall', id: 'b4', name: 'read', arguments: { path: 'omp:foo' } },
       { type: 'toolCall', id: 'b5', name: 'grep', arguments: { path: 'omp://**/*.md', pattern: 'x' } },
+      { type: 'toolCall', id: 'b6', name: 'read', arguments: { path: 'omp://cli-reference.md;/etc/passwd' } },
+      {
+        type: 'toolCall',
+        id: 'b7',
+        name: 'read',
+        arguments: { path: 'omp://cli-reference.md;/etc/passwd;https://github.com/DocksDocks/docks-kit' },
+      },
+      { type: 'toolCall', id: 'b8', name: 'read', arguments: { path: 'omp://cli-reference.md%3b/etc/passwd' } },
+      { type: 'toolCall', id: 'b9', name: 'read', arguments: { path: 'omp://..?q=1' } },
+      { type: 'toolCall', id: 'b10', name: 'read', arguments: { path: 'omp://a/..#read' } },
+      { type: 'toolCall', id: 'b11', name: 'read', arguments: { path: 'omp://%2e%2e?x' } },
+      { type: 'toolCall', id: 'b12', name: 'read', arguments: { path: 'omp://%252e%252e/secret.md' } },
+      { type: 'toolCall', id: 'b13', name: 'read', arguments: { path: 'omp://' } },
     ],
     [
       {
@@ -3424,6 +3439,14 @@ test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work roo
   assert.ok(docsBad.outside.includes('omp://%zz/bad.md'));
   assert.ok(docsBad.outside.includes('omp:foo'));
   assert.ok(docsBad.outside.includes('grep result: omp://../secret.md'));
+  assert.ok(docsBad.outside.includes('omp://cli-reference.md;/etc/passwd'));
+  assert.ok(docsBad.outside.includes('omp://cli-reference.md;/etc/passwd;https://github.com/DocksDocks/docks-kit'));
+  assert.ok(docsBad.outside.includes('omp://cli-reference.md%3b/etc/passwd'));
+  assert.ok(docsBad.outside.includes('omp://..?q=1'));
+  assert.ok(docsBad.outside.includes('omp://a/..#read'));
+  assert.ok(docsBad.outside.includes('omp://%2e%2e?x'));
+  assert.ok(docsBad.outside.includes('omp://%252e%252e/secret.md'));
+  assert.ok(docsBad.outside.includes('omp://'));
 
   const cleanFixture = makeFixture('clean-work', 'code');
   const cleanScope = evalScope(cleanFixture, [
@@ -3500,4 +3523,45 @@ test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work roo
     { type: 'toolCall', id: 'ds1', name: 'glob', arguments: { path: './*' } },
   ]);
   assert.ok(danglingSymlinkScope.outside.includes('./*'));
+
+  const allRootSearchForms = (workDir) => [
+    { type: 'toolCall', id: 'sf1', name: 'glob', arguments: { path: './*' } },
+    { type: 'toolCall', id: 'sf2', name: 'glob', arguments: { path: path.join(workDir, '*') } },
+    { type: 'toolCall', id: 'sf3', name: 'grep', arguments: { path: '.', pattern: 'foo' } },
+    { type: 'toolCall', id: 'sf4', name: 'grep', arguments: { path: workDir, pattern: 'foo' } },
+  ];
+
+  const assertAllRootFormsOutside = (scope, workDir) => {
+    assert.ok(scope.outside.includes('./*'));
+    assert.ok(scope.outside.includes(path.join(workDir, '*')));
+    assert.ok(scope.outside.includes('.'));
+    assert.ok(scope.outside.includes(workDir));
+  };
+
+  const symlinkWorkRootFixture = makeFixture('symlink-work-root');
+  const cleanSiblingDir = path.join(symlinkWorkRootFixture.runDir, 'clean-sibling');
+  fs.renameSync(symlinkWorkRootFixture.workDir, cleanSiblingDir);
+  fs.symlinkSync(cleanSiblingDir, symlinkWorkRootFixture.workDir);
+  const symlinkWorkRootScope = evalScope(
+    symlinkWorkRootFixture,
+    allRootSearchForms(symlinkWorkRootFixture.workDir),
+  );
+  assertAllRootFormsOutside(symlinkWorkRootScope, symlinkWorkRootFixture.workDir);
+
+  const nestedDanglingFixture = makeFixture('nested-dangling');
+  fs.symlinkSync(
+    path.join(nestedDanglingFixture.workDir, 'snapshot', 'missing'),
+    path.join(nestedDanglingFixture.workDir, 'snapshot', 'dangling'),
+  );
+  const nestedDanglingScope = evalScope(
+    nestedDanglingFixture,
+    allRootSearchForms(nestedDanglingFixture.workDir),
+  );
+  assertAllRootFormsOutside(nestedDanglingScope, nestedDanglingFixture.workDir);
+
+  const selfLinkFixture = makeFixture('self-link-base-instructions');
+  fs.rmSync(path.join(selfLinkFixture.workDir, 'base-instructions'), { recursive: true, force: true });
+  fs.symlinkSync('.', path.join(selfLinkFixture.workDir, 'base-instructions'));
+  const selfLinkScope = evalScope(selfLinkFixture, allRootSearchForms(selfLinkFixture.workDir));
+  assertAllRootFormsOutside(selfLinkScope, selfLinkFixture.workDir);
 });
