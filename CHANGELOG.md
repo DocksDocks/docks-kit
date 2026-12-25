@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-25 - docks-kit 0.44.1: task effort tuning and Sonnet high reviewer fallbacks
+
+### Changed
+
+- `SoT/.omp/config.yml` lowers `modelRoles.task` from `anthropic/claude-opus-5-6:high` to
+  `anthropic/claude-opus-5-6:medium` (#761).
+- `SoT/.omp/config.yml` lowers `retry.fallbackChains` for `reviewer`, `code_reviewer`, and `plan_reviewer`
+  from `anthropic/claude-sonnet-5-6:xhigh` to `anthropic/claude-sonnet-5-6:high`, backed by the six-config
+  Claude reviewer benchmark on `dev-smoke-16` (#763).
+
 ## 2026-12-24 - docks-kit 0.44.0: context-aware command guards, cross-family review verifier, omp 19.8.14, and code reviewer upgrade
 
 ### Added
