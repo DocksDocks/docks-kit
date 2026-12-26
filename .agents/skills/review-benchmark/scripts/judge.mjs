@@ -554,8 +554,8 @@ function ompDocsAllowed(target, { allowRoot = false } = {}) {
   let current = body;
   for (let pass = 0; pass < 5; pass += 1) {
     if (/[;,\s"']/.test(current)) return false;
-    const pathPart = current.split(/[?#]/, 1)[0];
-    if (!allowRoot && !pathPart) return false;
+    const pathPart = current.split(/[?#]/, 1)[0].replace(/(?::[^:/\\]*)+$/, '');
+    if (!allowRoot && /^[/\\]*$/.test(pathPart)) return false;
     if (pathPart.split(/[\\/]/).includes('..')) return false;
     let next;
     try {
