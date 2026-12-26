@@ -2506,3 +2506,178 @@ Across all `292` findings in the `31` valid runs (`70` findings matching the `68
 ### Decision
 
 Drop the candidate `review-verifier.md` changes from closed PR #759 (`b27c5e05` / `4d79f139`) and keep `main`'s `SoT/.omp/plugin/agents/review-verifier.md`. This is a directional dev-only decision on small counts (the wrong-finding difference is `3` paired flips in one direction, two-sided exact sign test `p = 0.25`). On identical Stage 1 findings with the production `anthropic/claude-sonnet-5-6:high` verifier, both arms kept all `70` matched known-defect findings and all `49` `valid/defect` extras, while the candidate filtered fewer wrong findings (`2/10` vs `5/10`), filtered fewer nits (`6/48` vs `9/48`, which the report counts under `True findings rejected per run`, where the candidate was lower on `C1` at `0.42` vs `0.83` and higher on `P1` at `0.27` vs `0.18`), added `$1.00` in verifier cost (`$18.03` vs `$17.03`), and increased `P1` median latency (`92.1 s` vs `73.8 s`).
+
+## Run 2026-12-26: held-out code-reviewer confirmation (gpt-6.3-astra:high vs medium at default tier)
+
+### Setup and validity
+
+- Runtime and harness: `omp 19.8.14`, headless `scripts/run.mjs` on all `48` held-out `code-reviewer` cases (`45` `C1` full and `3` `Cd` delta across `31` distinct plans; `142` known-defect opportunities per config; `22` of `48` cases seeded = `0.46`; external held-out keys enabled, `0` dev cases), repo commit `153f3456c1c76c504e3f43f1263753c2a94ed857`, baseline ref `cli-v0.44.1`, `runs: 1`, `concurrency: 5`, `timeoutSeconds: 1800`, `maxCostUsd: 20`, no Stage 2 verifier, no `--margin`, no batch drift control, and no second judge.
+- Configs (`2` total, `96` Stage 1 tasks): `openai-codex/gpt-6.3-astra:high@default` (reference, shipped `0.44.1` `code_reviewer`) and `openai-codex/gpt-6.3-astra:medium@default`. Both configs passed preflight probe checks and served the `default` tier on every run.
+- Blinded cross-family judge: `anthropic/claude-opus-5-6:high` (`88/88` shards, `1,053` fresh bundles, `2` retries, `2` discarded shards totaling `597,508` tokens and `$1.63` / `$1.627871`, kept shard total `21,506,180` tokens and `$68.01` / `$68.011344`, cumulative `$69.64` / `$69.639215` across `22,103,688` tokens, `4691.1 s`, `0` unjudged findings).
+- Validity and spend: `96/96` valid runs, `0` invalid runs, `0` read-scope violations, `0` missing-path reads, `0` failed tasks. Total spend was `$259.77` (`$259.769165`): `$124.32` (`$124.3227`) for `gpt-6.3-astra:high`, `$65.81` (`$65.8073`) for `gpt-6.3-astra:medium`, and `$69.64` (`$69.639215`) for the judge.
+
+### Decision: heldout
+
+| Measure | gpt-6.3-astra-high | gpt-6.3-astra-medium |
+|---|---:|---:|
+| Runs | 48 | 48 |
+| Known found per run | 2.17 | 1.98 |
+| Escaped per run | 0.79 | 0.98 |
+| Escaped per 50 known | 13.38 | 16.55 |
+| Diff read mean | 1.00 | 1.00 |
+| Model | openai-codex/gpt-6.3-astra | openai-codex/gpt-6.3-astra |
+| Effort | high | medium |
+| Served tier | default | default |
+| Wrong findings / runs | 7 / 48 | 5 / 48 |
+| Unknown ratings / runs | 6 / 48 | 1 / 48 |
+| Reads of missing paths | 0 | 0 |
+| Round 1 recall difference from gpt-6.3-astra-high, 90% interval | - | [-0.11, -0.02] |
+| Escaped per 50 known difference from gpt-6.3-astra-high, 90% interval | - | [0.80, 5.43] |
+| Escaped per 50 known on the cases shared with gpt-6.3-astra-high (this column / gpt-6.3-astra-high) | - | 16.55 / 13.38 |
+| Loop seconds difference from gpt-6.3-astra-high, 90% interval | - | - |
+| Cases with an escaped difference from gpt-6.3-astra-high | - | 10 |
+| Wrong findings more than gpt-6.3-astra-high, one-sided exact Poisson p | - | 0.8062 |
+| Unknown ratings more than gpt-6.3-astra-high, one-sided exact Poisson p | - | 0.9922 |
+| Cases with known defects shared with gpt-6.3-astra-high | - | 48 |
+| Seeded cases of the shared cases with known defects | - | 22 of 48 (0.46) |
+| Escaped per 50 known difference from gpt-6.3-astra-high, each case weighs 1 (N) | - | 2.86 |
+
+### Single reviews: heldout
+
+| Measure | gpt-6.3-astra-high | gpt-6.3-astra-medium |
+|---|---:|---:|
+| Runs | 48 | 48 |
+| Model | openai-codex/gpt-6.3-astra | openai-codex/gpt-6.3-astra |
+| Effort | high | medium |
+| Served tier | default | default |
+| Seconds median | 353.6 | 140.9 |
+| Seconds min | 94.7 | 54.9 |
+| Seconds max | 1047.7 | 694.9 |
+| Known found per run | 2.17 | 1.98 |
+| Escaped per run | 0.79 | 0.98 |
+| Valid extras per run | 10.21 | 7.04 |
+| Valid extra defects per run | 2.19 | 1.94 |
+| Valid extra plausible per run | 5.44 | 3.33 |
+| Valid extra nits per run | 2.58 | 1.77 |
+| Wrong per run | 0.15 | 0.10 |
+| Unjudged per run | 0.00 | 0.00 |
+| Unknown ratings per run | 0.13 | 0.02 |
+| Unknown pairs per run | 0.00 | 0.00 |
+| Doubtful extras per run | 0.00 | 0.00 |
+| Tokens median | 1383270 | 527844 |
+| Cost USD total | $124.3227 | $65.8073 |
+
+### Stages: heldout
+
+| Measure | C1-gpt-6.3-astra-high | C1-gpt-6.3-astra-medium | Cd-gpt-6.3-astra-high | Cd-gpt-6.3-astra-medium |
+|---|---:|---:|---:|---:|
+| Runs | 45 | 45 | 3 | 3 |
+| Runs with a complete manager stage | 0 | 0 | 0 | 0 |
+| Raw recall | 0.74 | 0.67 | 0.50 | 0.50 |
+| Kept recall | n/a | n/a | n/a | n/a |
+| Final loop recall | n/a | n/a | n/a | n/a |
+| True findings rejected per run | n/a | n/a | n/a | n/a |
+
+### Observations and limits
+
+- Recall and defect lift: `gpt-6.3-astra:high` found `104/142` known defects (`73.2%`, `38` escaped, `W = 13.38`) vs `95/142` (`66.9%`, `47` escaped, `W = 16.55`) for `gpt-6.3-astra:medium`, with `C1` raw recall `0.74` vs `0.67` and `Cd` tied at `0.50`. Against `high` as reference, `medium`'s 90% paired bootstrap interval for round-1 recall difference stayed below zero (`[-0.11, -0.02]`), its `W` difference stayed above zero (`[0.80, 5.43]`), `10` cases differed on escaped defects, and equal-case-weight `N` was `+2.86` (medium worse than high). `high` also found more valid extra defects (`2.19` vs `1.94` per run).
+- Noise: wrong findings were `7/48` for `high` vs `5/48` for `medium` (one-sided exact Poisson `p = 0.8062` for medium > high), and unknown ratings were `6/48` vs `1/48` (`p = 0.9922`).
+- Cost and latency trade-off: `high` cost `1.89x` Stage 1 USD (`$124.32` vs `$65.81`), ran `2.51x` slower at the median (`353.6 s` vs `140.9 s`), and used `2.62x` median tokens (`1,383,270` vs `527,844`).
+- Formal gate caveat: this was a single-run (`--runs 1`) held-out confirmation with no `--margin`, no batch drift controls, and no second-family judge, so it is directional held-out confirmation rather than a formal `SKILL.md` Decisions equivalence pass.
+
+### Decision
+
+Keep `code_reviewer` in `SoT/.omp/config.yml` at `openai-codex/gpt-6.3-astra:high`. The 48-case held-out code run replicates the earlier `dev-smoke-code-8` lift in both recall (`+9` known defects out of `142`, `W = 13.38` vs `16.55`, `N = +2.86` worse for `medium`) and extra defects (`2.19` vs `1.94` per run) at the accepted `1.89x` cost and `2.51x` median wall-time trade-off.
+
+## Run 2026-12-26: held-out code and plan confirmation (claude-sonnet-5-6:high vs xhigh)
+
+### Setup and validity
+
+- Runtime and harness: `omp 19.8.14`, headless `scripts/run.mjs` on `--split heldout` (all `96` held-out cases: `48` `code-reviewer` cases across `31` distinct plans and `48` `plan-reviewer` cases across `38` distinct plans; external held-out keys enabled, `0` dev cases), Stage 1 at repo commit `153f3456c1c76c504e3f43f1263753c2a94ed857` (baseline ref `cli-v0.44.1`), final judge pass after PR #770 (`e7bbbc19`) and PR #771 (`a067ed31`), `runs: 1`, `concurrency: 5`, `timeoutSeconds: 1800`, `maxCostUsd: 20`, no Stage 2 verifier, no `--margin`, no batch drift control, and no second judge.
+- Configs (`2` total, `192` Stage 1 tasks): `anthropic/claude-sonnet-5-6:high` (reference, shipped `0.44.1` reviewer retry fallback) and `anthropic/claude-sonnet-5-6:xhigh`.
+- Blinded cross-family judge: `openai-codex/gpt-6.3-astra:high` routed to the OpenAI `default` service tier via an isolated `OMP_BENCH_OMP_BIN` config overlay (confirmed `default` served tier across all `77` Pass 3 judge session transcripts).
+- Execution, restart, and judge-pass history (`manifest.json`, `judge-meta.json`, and run stderr logs):
+  - Stage 1 stopped on a host restart after `109` completed `[done]` lines (`$164.20` logged, `107` cached valid runs). Resuming in place with `--skip-probe` reused `107` cached runs and completed the remaining `85` fresh Stage 1 runs (`$91.37`) for `192/192` completed tasks (`$251.52` / `$251.521625` retained Stage 1 cost across all `192` runs; `$255.57` across all `194` logged completions including `2` replaced uncached pre-restart runs totaling `~$4.05`, excluding any unmeasured spend from terminated in-flight workers at restart; `$236.79` across the `182` valid runs: `$89.31` `high` + `$147.48` `xhigh`).
+  - Judge Pass 1 (`94` shards planned) completed `15` shards (`173` cached bundles, `$10.66` kept + `4` discarded shards totaling `$2.35` / `952,118` tokens) before failing on built-in `omp://` docs read scope (fixed in PR #770).
+  - Judge Pass 2 (`79` shards planned) completed `2` shards (`197` cumulative cached bundles, `$1.21` kept + `4` discarded shards totaling `$1.69` / `500,981` tokens) before failing on built-in `help://` docs read scope (fixed in PR #771).
+  - Judge Pass 3 (`77` shards) completed `77/77` shards (`197` cached + `915` fresh = `1,112/1,112` bundles judged, `0` retries, `0` discarded shards, `$48.55` / `$48.553774`, `18,437,437` tokens, `11,950.1 s`).
+  - Cumulative judge totals across all `3` passes: `$64.47` (`$64.470738`, `24,019,904` tokens), `0` unjudged findings. Retained workspace spend totaled `$315.99` (`$251.52` Stage 1 + `$64.47` cumulative judge; `$320.04` including the `2` replaced pre-restart Stage 1 runs).
+- Invalid runs (`10/192` = `5.2%`, excluded from summary, decision, single-review, and stage tables, leaving `91/96` valid runs per config and `90` shared cases with known defects):
+  - `C1-claude-sonnet-5-6-high`: `1` (`full: no review (blocked)`)
+  - `C1-claude-sonnet-5-6-xhigh`: `1` (`full: no review (blocked)`)
+  - `P1-claude-sonnet-5-6-high`: `3` (`plan: no review (blocked)`), `1` (`plan: read outside its inputs`)
+  - `P1-claude-sonnet-5-6-xhigh`: `2` (`plan: no review (blocked)`), `2` (`plan: read outside its inputs`)
+
+### Decision: heldout
+
+| Measure | claude-sonnet-5-6-high | claude-sonnet-5-6-xhigh |
+|---|---:|---:|
+| Runs | 91 | 91 |
+| Known found per run | 2.03 | 2.18 |
+| Escaped per run | 0.81 | 0.68 |
+| Escaped per 50 known | 14.29 | 11.92 |
+| Diff read mean | 1.00 | 1.00 |
+| Model | anthropic/claude-sonnet-5-6 | anthropic/claude-sonnet-5-6 |
+| Effort | high | xhigh |
+| Served tier | - | - |
+| Wrong findings / runs | 12 / 91 | 15 / 91 |
+| Unknown ratings / runs | 0 / 91 | 1 / 91 |
+| Reads of missing paths | 0 | 0 |
+| Round 1 recall difference from claude-sonnet-5-6-high, 90% interval | - | [0.01, 0.09] |
+| Escaped per 50 known difference from claude-sonnet-5-6-high, 90% interval | - | [-4.73, -0.39] |
+| Escaped per 50 known on the cases shared with claude-sonnet-5-6-high (this column / claude-sonnet-5-6-high) | - | 11.82 / 14.34 |
+| Loop seconds difference from claude-sonnet-5-6-high, 90% interval | - | - |
+| Cases with an escaped difference from claude-sonnet-5-6-high | - | 22 |
+| Wrong findings more than claude-sonnet-5-6-high, one-sided exact Poisson p | - | 0.3506 |
+| Unknown ratings more than claude-sonnet-5-6-high, one-sided exact Poisson p | - | 0.5000 |
+| Cases with known defects shared with claude-sonnet-5-6-high | - | 90 |
+| Seeded cases of the shared cases with known defects | - | - |
+| Escaped per 50 known difference from claude-sonnet-5-6-high, each case weighs 1 (N) | - | -1.14 |
+
+### Single reviews: heldout
+
+| Measure | claude-sonnet-5-6-high | claude-sonnet-5-6-xhigh |
+|---|---:|---:|
+| Runs | 91 | 91 |
+| Model | anthropic/claude-sonnet-5-6 | anthropic/claude-sonnet-5-6 |
+| Effort | high | xhigh |
+| Served tier | - | - |
+| Seconds median | 135.2 | 294.5 |
+| Seconds min | 50.3 | 82.8 |
+| Seconds max | 384.6 | 796.5 |
+| Known found per run | 2.03 | 2.18 |
+| Escaped per run | 0.81 | 0.68 |
+| Valid extras per run | 3.34 | 3.80 |
+| Valid extra defects per run | 2.12 | 2.40 |
+| Valid extra plausible per run | 0.88 | 1.09 |
+| Valid extra nits per run | 0.34 | 0.32 |
+| Wrong per run | 0.13 | 0.16 |
+| Unjudged per run | 0.00 | 0.00 |
+| Unknown ratings per run | 0.00 | 0.01 |
+| Unknown pairs per run | 0.00 | 0.00 |
+| Doubtful extras per run | 0.00 | 0.00 |
+| Tokens median | 906475 | 1973408 |
+| Cost USD total | $89.3135 | $147.4779 |
+
+### Stages: heldout
+
+| Measure | C1-claude-sonnet-5-6-high | C1-claude-sonnet-5-6-xhigh | Cd-claude-sonnet-5-6-high | Cd-claude-sonnet-5-6-xhigh | P1-claude-sonnet-5-6-high | P1-claude-sonnet-5-6-xhigh | Pd-claude-sonnet-5-6-high | Pd-claude-sonnet-5-6-xhigh |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Runs | 44 | 44 | 3 | 3 | 39 | 39 | 5 | 5 |
+| Runs with a complete manager stage | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Raw recall | 0.70 | 0.74 | 0.25 | 0.25 | 0.75 | 0.81 | 0.71 | 0.57 |
+| Kept recall | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
+| Final loop recall | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
+| True findings rejected per run | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
+
+### Observations and limits
+
+- Reversal of `dev-smoke-16`: `dev-smoke-16` (`48` vs `47` out of `120`) leaned toward `high`, but the larger held-out set (`90` shared cases, `91` valid runs per config) favored `claude-sonnet-5-6:xhigh` on recall. Pooled valid-run totals were `198/260` known defects found (`76.2%`, `W = 11.92`) for `xhigh` vs `185/259` (`71.4%`, `W = 14.29`) for `high`: `102/140` vs `96/140` on code (`C1` `0.74` vs `0.70`, `Cd` `0.25` vs `0.25`) and `96/120` vs `89/119` on plan (`P1` `0.81` vs `0.75`, `Pd` `0.57` vs `0.71`).
+- Paired intervals and extra defects: on the `90` shared cases, `xhigh` had shared `W = 11.82` vs `14.34` (`90%` paired bootstrap CI `[-4.73, -0.39]`), round-1 recall difference `[0.01, 0.09]`, `22` cases differing, equal-case-weight `N = -1.14`, and `2.40` vs `2.12` valid extra defects per run.
+- Noise: wrong findings were `15/91` for `xhigh` vs `12/91` for `high` (one-sided exact Poisson `p = 0.3506`), and unknown ratings were `1/91` vs `0/91` (`p = 0.5000`).
+- Cost and latency trade-off: `xhigh` cost `1.65x` valid-run Stage 1 USD (`$147.48` vs `$89.31`, or `39%` lower fallback cost on `high`), ran `2.18x` slower at the median (`294.5 s` vs `135.2 s`), and used `2.18x` median tokens (`1,973,408` vs `906,475`).
+- Formal gate caveat: this was a single-run (`--runs 1`) held-out comparison with `10/192` invalid runs (`5` per config), no `--margin`, no batch drift controls, and no second-family judge, so it is directional held-out evidence rather than a formal `SKILL.md` Decisions equivalence pass.
+
+### Decision
+
+Record the held-out trade-off without changing `SoT/.omp/config.yml` yet. Leave the `retry.fallbackChains` choice (`anthropic/claude-sonnet-5-6:high` for `135.2 s` median wall time and `39%` lower fallback cost vs `anthropic/claude-sonnet-5-6:xhigh` for higher held-out recall at shared `W = 11.82` vs `14.34` and `N = -1.14`) to an explicit owner decision.
