@@ -2368,3 +2368,141 @@ This is a directional, dev-only owner decision on `16` dev cases (`0` held-out c
 ### Decision
 
 Drop PR #759 (closed without merging). Keeping `review_verifier` (`review-verifier`) on `anthropic/claude-sonnet-5-6:high` instead of `anthropic/claude-opus-5-6:high` is a dev-only owner trade-off rather than a formal gate: this comparison spans separate `dev-smoke-16` batches (not a controlled Wave 3 arm) and includes `1` incomplete baseline verifier stage (`plan-89-r1/P1-gpt-6.3-astra-high/run-1`). On a like-for-like `gpt-6.3-astra:high` subset from the earlier `dev-smoke-16` post-improvement batch, `claude-sonnet-5-6:high` cost `$9.86` across `16` `gpt-6.3-astra:high` runs (`~$0.62` per run, versus `$24.84` across all `48` mixed-config runs or `~$0.52` per run overall). In Wave 3, `claude-opus-5-6:high` cost `$35.48` across `32` baseline runs (`~$1.11` per run, with `1` incomplete `P1` verifier stage) and `$32.29` across `32` PR #759 runs (`~$1.01` per run) while filtering `0` code findings and `3` wrong plan findings per arm.
+
+## Run 2026-12-26: dev-smoke-16 paired single-variable A/B test of review-verifier.md (main vs b27c5e05, gpt-6.3-astra:high, claude-sonnet-5-6:high verifier, claude-opus-5-6:high judge)
+
+### Setup and validity
+
+- Runtime and harness: `omp 19.8.14`, headless `scripts/run.mjs` on preset `dev-smoke-16` (`8` code cases, `8` plan cases, `0` held-out cases), baseline ref `cli-v0.44.1`, `runs: 2`, `concurrency: 4`, `timeoutSeconds: 1200`.
+- Shared Stage 1 and judge: Stage 1 ran once on `main` (`7d0201a9607f60da43d185d1353a6a77a4092fa4`) with `openai-codex/gpt-6.3-astra:high` (`tier: null` in `manifest.json`, served `default` tier on all `31` valid runs). `31/32` runs were valid (`116` known-defect opportunities: `60` code and `56` plan; `68/116` known defects found, `48` escaped, `W = 20.69`, `10/31` wrong findings, `1/31` unknown rating, `0` missing-path reads). `1` run was invalid (`ud-100-r1/P1-gpt-6.3-astra-high/run-2: plan: no review (blocked)`, `12` findings, `$1.55` Stage 1 cost, no Stage 2 verifier run). The blinded judge ran `anthropic/claude-opus-5-6:high` (`27/27` shards, `304` fresh bundles covering `292` valid-run findings plus `12` invalid-run findings, `7,050,112` tokens, `1577.4 s`, `$22.34`, `0` retries, `0` discarded shards). Candidate Arm 2 reused all `32/32` cached Stage 1 runs (`$0` fresh Stage 1) and all `304/304` cached judge bundles (`$0` fresh judge, identical `findings.json` and semantically identical `judgments.json`).
+- Arms (single variable isolated): both arms ran Stage 2 verifier `anthropic/claude-sonnet-5-6:high` with `31/31` complete verifier stages and `0` read-scope violations.
+  - Baseline: `main` at `7d0201a9607f60da43d185d1353a6a77a4092fa4` (`SoT/.omp/plugin/agents/review-verifier.md`).
+  - Candidate: `7d0201a9` tree with only `SoT/.omp/plugin/agents/review-verifier.md` replaced by closed PR #759's final verifier text (`b27c5e0546e828a0f38315430cf330967e5f0832`, byte-identical to PR #759 head `4d79f1399e29be53a4283028c247571f9ea5d8f9`), keeping `SoT/.omp/plugin/skills/code-reviewer/SKILL.md` unchanged.
+- Spend and execution history:
+  - Retained Stage 1: `$67.97` (`$67.96503`) across `32` runs (`$66.41` across `31` valid runs plus `$1.55` for invalid `ud-100-r1/run-2`).
+  - Retained blinded judge: `$22.34` (`$22.341298`, `7,050,112` tokens).
+  - Baseline verifier (`main` `7d0201a9`): `$17.03` (`$17.027586`, `20,749,612` tokens across `31` verified runs; Arm 1 manifest total `$107.33`).
+  - Candidate verifier (`b27c5e05` `review-verifier.md` only): `$18.03` (`$18.027976`, `23,799,975` tokens across `31` verified runs; paired incremental cost `$18.03`; combined retained paired spend `$125.36`).
+  - Unretained operational spend: Arm 1 first timed out at `--timeout 600` on `code-102-r1/run-1` after caching `2` runs, resumed at `--timeout 1200` through `32/32` Stage 1 runs and `5/31` verifiers before a session interruption, and finished the remaining `26/31` verifiers and `27/27` judge shards with `--skip-probe`. The first Arm 2 attempt copied `.cache/runs/` into a separate scratch directory, which changed the absolute `workDir` embedded in `promptHash` and invalidated the Stage 1 cache. Because user-level OpenAI configuration had `tier.openai: ultrafast` (`priority`), that attempt ran fresh Stage 1 runs until stopped at `25/32` runs (`24` completed cached runs totaling `$112.37` plus the terminated in-flight run, discarded). Arm 2 then ran in place on the original workspace path after backing up Arm 1 outside the workspace, hitting `32/32` Stage 1 cache and `304/304` judge cache.
+
+### Shared Stage 1: main (commit 7d0201a9)
+
+Both arms share the same Stage 1 runs and blinded judge outputs, so both reports contain identical Stage 1 tables.
+
+#### Decision: dev
+
+| Measure | gpt-6.3-astra-high |
+|---|---:|
+| Runs | 31 |
+| Known found per run | 2.19 |
+| Escaped per run | 1.55 |
+| Escaped per 50 known | 20.69 |
+| Diff read mean | 1.00 |
+| Model | openai-codex/gpt-6.3-astra |
+| Effort | high |
+| Served tier | default |
+| Wrong findings / runs | 10 / 31 |
+| Unknown ratings / runs | 1 / 31 |
+| Reads of missing paths | 0 |
+| Round 1 recall difference from gpt-6.3-astra-high, 90% interval | - |
+| Escaped per 50 known difference from gpt-6.3-astra-high, 90% interval | - |
+| Escaped per 50 known on the cases shared with gpt-6.3-astra-high (this column / gpt-6.3-astra-high) | - |
+| Loop seconds difference from gpt-6.3-astra-high, 90% interval | - |
+| Cases with an escaped difference from gpt-6.3-astra-high | - |
+| Wrong findings more than gpt-6.3-astra-high, one-sided exact Poisson p | - |
+| Unknown ratings more than gpt-6.3-astra-high, one-sided exact Poisson p | - |
+| Cases with known defects shared with gpt-6.3-astra-high | - |
+| Seeded cases of the shared cases with known defects | - |
+| Escaped per 50 known difference from gpt-6.3-astra-high, each case weighs 1 (N) | - |
+
+#### Single reviews: dev
+
+| Measure | gpt-6.3-astra-high |
+|---|---:|
+| Runs | 31 |
+| Model | openai-codex/gpt-6.3-astra |
+| Effort | high |
+| Served tier | default |
+| Seconds median | 299.9 |
+| Seconds min | 56.9 |
+| Seconds max | 792.4 |
+| Known found per run | 2.19 |
+| Escaped per run | 1.55 |
+| Valid extras per run | 6.81 |
+| Valid extra defects per run | 1.58 |
+| Valid extra plausible per run | 3.68 |
+| Valid extra nits per run | 1.55 |
+| Wrong per run | 0.32 |
+| Unjudged per run | 0.00 |
+| Unknown ratings per run | 0.03 |
+| Unknown pairs per run | 0.00 |
+| Doubtful extras per run | 0.00 |
+| Tokens median | 1566738 |
+| Cost USD total | $66.4134 |
+
+### Baseline verifier: main (commit 7d0201a9)
+
+#### Stages: dev
+
+| Measure | Cd-gpt-6.3-astra-high | C1-gpt-6.3-astra-high | Pd-gpt-6.3-astra-high | P1-gpt-6.3-astra-high |
+|---|---:|---:|---:|---:|
+| Runs | 4 | 12 | 4 | 11 |
+| Runs with a complete manager stage | 4 | 12 | 4 | 11 |
+| Raw recall | 0.57 | 0.43 | 1.00 | 0.69 |
+| Kept recall | 0.57 | 0.43 | 1.00 | 0.69 |
+| Final loop recall | n/a | n/a | n/a | n/a |
+| True findings rejected per run | 0.00 | 0.83 | 0.00 | 0.18 |
+| Known defects rejected per run | 0.00 | 0.00 | 0.00 | 0.00 |
+| Kept extra defects per run | 0.00 | 2.75 | 0.50 | 1.27 |
+| Extra defects rejected per run | 0.00 | 0.00 | 0.00 | 0.00 |
+| Extra plausible rejected per run | 0.00 | 0.17 | 0.00 | 0.09 |
+| Extra nits rejected per run | 0.00 | 0.67 | 0.00 | 0.09 |
+| Wrong rejected per run | 0.00 | 0.17 | 0.00 | 0.27 |
+| Wrong kept per run | 0.00 | 0.17 | 0.00 | 0.27 |
+| Extra nits downgraded per run | 0.00 | 0.67 | 0.00 | 0.00 |
+| Wrong downgraded per run | 0.00 | 0.00 | 0.00 | 0.09 |
+| Total downgraded per run | 0.00 | 0.67 | 0.00 | 0.18 |
+| Verifier seconds median | 78.7 | 114.2 | 26.5 | 73.8 |
+| Verifier cost USD total | $2.2047 | $8.6137 | $0.7008 | $5.5084 |
+
+### Candidate verifier: PR #759 review-verifier.md only (commit b27c5e05)
+
+#### Stages: dev
+
+| Measure | Cd-gpt-6.3-astra-high | C1-gpt-6.3-astra-high | Pd-gpt-6.3-astra-high | P1-gpt-6.3-astra-high |
+|---|---:|---:|---:|---:|
+| Runs | 4 | 12 | 4 | 11 |
+| Runs with a complete manager stage | 4 | 12 | 4 | 11 |
+| Raw recall | 0.57 | 0.43 | 1.00 | 0.69 |
+| Kept recall | 0.57 | 0.43 | 1.00 | 0.69 |
+| Final loop recall | n/a | n/a | n/a | n/a |
+| True findings rejected per run | 0.00 | 0.42 | 0.00 | 0.27 |
+| Known defects rejected per run | 0.00 | 0.00 | 0.00 | 0.00 |
+| Kept extra defects per run | 0.00 | 2.75 | 0.50 | 1.27 |
+| Extra defects rejected per run | 0.00 | 0.00 | 0.00 | 0.00 |
+| Extra plausible rejected per run | 0.00 | 0.00 | 0.00 | 0.18 |
+| Extra nits rejected per run | 0.00 | 0.42 | 0.00 | 0.09 |
+| Wrong rejected per run | 0.00 | 0.00 | 0.00 | 0.18 |
+| Wrong kept per run | 0.00 | 0.33 | 0.00 | 0.36 |
+| Extra nits downgraded per run | 0.00 | 0.42 | 0.00 | 0.00 |
+| Wrong downgraded per run | 0.00 | 0.00 | 0.00 | 0.00 |
+| Total downgraded per run | 0.00 | 0.42 | 0.00 | 0.09 |
+| Verifier seconds median | 77.3 | 113.3 | 25.9 | 92.1 |
+| Verifier cost USD total | $2.1329 | $9.2359 | $0.7681 | $5.8910 |
+
+### Paired finding transitions and observations
+
+Across all `292` findings in the `31` valid runs (`70` findings matching the `68` found known defects, `49` `valid/defect`, `114` `valid/plausible`, `48` `valid/nit`, `10` `wrong`, `1` `unknown`):
+
+- Overall verdicts: baseline `274 keep, 10 downgrade, 8 reject` (`18` filtered) vs candidate `281 keep, 6 downgrade, 5 reject` (`11` filtered).
+- Recall protection: `0` matched known defects (`70/70` kept) and `0` `valid/defect` extras (`49/49` kept) lost in either arm.
+- `wrong` findings (`10` total: `4` C1, `6` P1): baseline filtered `5/10` (`2` C1 rejected, `2` P1 rejected, `1` P1 downgraded; `5` kept) vs candidate `2/10` (`0` C1, `2` P1 rejected, `0` downgraded; `8` kept). Candidate let `3` wrong findings slip back to `keep`: `code-22-pr24/C1-gpt-6.3-astra-high/run-1/full#12` (`reject` to `keep`), `code-96-r1/C1-gpt-6.3-astra-high/run-2/full#11` (`reject` to `keep`), and `ud-100-r1/P1-gpt-6.3-astra-high/run-1/plan#12` (`downgrade` to `keep`, `BLOCKING`).
+- `valid/nit` extras (`48` total): baseline filtered `9/48` (`8` C1 downgraded, `1` P1 rejected) vs candidate `6/48` (`5` C1 downgraded, `1` P1 rejected). Candidate flipped `5` nits from `downgrade` to `keep` (`code-22-pr24/C1-gpt-6.3-astra-high/run-1/full#2`, `code-22-pr24/C1-gpt-6.3-astra-high/run-1/full#13`, `code-57-pr58/C1-gpt-6.3-astra-high/run-1/full#13`, `code-57-pr58/C1-gpt-6.3-astra-high/run-2/full#14`, `code-89-r1/C1-gpt-6.3-astra-high/run-2/full#13`) while flipping `2` nits from `keep` to `downgrade` (`code-102-r1/C1-gpt-6.3-astra-high/run-1/full#4`, `code-96-r1/C1-gpt-6.3-astra-high/run-1/full#11`).
+- `valid/plausible` extras (`114` total): baseline filtered `3` (`2` C1 rejected, `1` P1 downgraded) vs candidate `2` (`0` C1, `1` P1 downgraded, `1` P1 rejected). Candidate restored `2` `MEDIUM` code plausible findings (`code-89-r1/C1-gpt-6.3-astra-high/run-1/full#1` and `#5`, `reject` to `keep`) while newly rejecting `1` `BLOCKING` plan plausible finding (`ud-96-r1/P1-gpt-6.3-astra-high/run-2/plan#4`, `keep` to `reject`).
+- `unknown` rating (`1` total, `code-123-r4-e146/Cd-gpt-6.3-astra-high/run-2/delta#1`): `reject` in both arms.
+- Cost and latency: candidate cost `$1.00` more (`$18.03` vs `$17.03`, `23,799,975` vs `20,749,612` verifier tokens) and ran slower on `P1` (`92.1 s` vs `73.8 s` median), while `Cd` (`77.3 s` vs `78.7 s`), `C1` (`113.3 s` vs `114.2 s`), and `Pd` (`25.9 s` vs `26.5 s`) medians stayed close.
+- Scope limit: directional dev-only paired check (`16` dev cases, `runs: 2`, `31` valid runs, `0` held-out cases). Reusing identical Stage 1 findings removes Stage 1 variance, leaving only verifier run-to-run variance.
+
+### Decision
+
+Drop the candidate `review-verifier.md` changes from closed PR #759 (`b27c5e05` / `4d79f139`) and keep `main`'s `SoT/.omp/plugin/agents/review-verifier.md`. On identical Stage 1 findings with the production `anthropic/claude-sonnet-5-6:high` verifier, both arms kept all `70` matched known-defect findings and all `49` `valid/defect` extras, while the candidate filtered fewer wrong findings (`2/10` vs `5/10`), filtered fewer nits (`6/48` vs `9/48`), added `$1.00` in verifier cost (`$18.03` vs `$17.03`), and increased `P1` median latency (`92.1 s` vs `73.8 s`).
