@@ -3394,6 +3394,14 @@ test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work roo
       { type: 'toolCall', id: 'd3', name: 'read', arguments: { path: 'omp://cli-reference.md' } },
       { type: 'toolCall', id: 'd4', name: 'read', arguments: { path: 'omp://settings.md?q=1' } },
       { type: 'toolCall', id: 'd5', name: 'read', arguments: { path: 'help://read/sources' } },
+      { type: 'toolCall', id: 'd6', name: 'read', arguments: { path: 'help://read/sources:1-20:raw' } },
+      { type: 'toolCall', id: 'd7', name: 'read', arguments: { path: 'omp://tools/read.md:1-20:raw' } },
+      {
+        type: 'toolCall',
+        id: 'd8',
+        name: 'read',
+        arguments: { path: 'help://read/sources:raw;omp://tools/read.md:1-10' },
+      },
     ],
     [
       {
@@ -3431,6 +3439,11 @@ test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work roo
       { type: 'toolCall', id: 'b16', name: 'read', arguments: { path: 'help://../secret' } },
       { type: 'toolCall', id: 'b17', name: 'read', arguments: { path: 'help://read/sources;/etc/passwd' } },
       { type: 'toolCall', id: 'b18', name: 'read', arguments: { path: 'help:foo' } },
+      { type: 'toolCall', id: 'b20', name: 'read', arguments: { path: 'help://read/sources:raw;help:foo' } },
+      { type: 'toolCall', id: 'b21', name: 'read', arguments: { path: 'help://read/sources:1-5;omp:foo' } },
+      { type: 'toolCall', id: 'b22', name: 'read', arguments: { path: 'help://read/sources:raw%3B..%2Fother' } },
+      { type: 'toolCall', id: 'b23', name: 'read', arguments: { path: 'help://read/sources:raw;..' } },
+      { type: 'toolCall', id: 'b24', name: 'read', arguments: { path: 'omp://tools/read.md:raw%3B..%2Fother' } },
     ],
     [
       {
@@ -3459,6 +3472,11 @@ test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work roo
   assert.ok(docsBad.outside.includes('help://../secret'));
   assert.ok(docsBad.outside.includes('help://read/sources;/etc/passwd'));
   assert.ok(docsBad.outside.includes('help:foo'));
+  assert.ok(docsBad.outside.includes('help://read/sources:raw;help:foo'));
+  assert.ok(docsBad.outside.includes('help://read/sources:1-5;omp:foo'));
+  assert.ok(docsBad.outside.includes('help://read/sources:raw%3B..%2Fother'));
+  assert.ok(docsBad.outside.includes('help://read/sources:raw;..'));
+  assert.ok(docsBad.outside.includes('omp://tools/read.md:raw%3B..%2Fother'));
 
   const helpRawRead = evalScope(docsFixture, [
     { type: 'toolCall', id: 'b19', name: 'read', arguments: { path: 'help://:raw' } },

@@ -5076,7 +5076,7 @@ function ompSplitTarget(target, probe) {
 // reads after the file; a search path keeps it), and then the path that omp opens (see ompSplitTarget).
 function ompTargetPath(target, name, probe) {
   const scheme = uriScheme(target);
-  if (WEB_SCHEMES.has(scheme)) return target;
+  if (WEB_SCHEMES.has(scheme) || BUILTIN_DOCS_SCHEMES.has(scheme)) return target;
   if (scheme !== undefined) return target.replace(READ_SELECTOR, '');
   return ompSplitTarget(name === READ_TOOL ? target.replace(JSON_QUERY_SELECTOR, '') : target, probe).path;
 }
