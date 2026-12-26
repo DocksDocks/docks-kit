@@ -4154,3 +4154,92 @@ process.stdout.write('null\\n42\\n"text"\\n[]\\n', () => {
   assert.equal(meta.cumulativeTokens, 300);
   assert.equal(meta.cumulativeCostUsd, 0.014);
 });
+
+test('judgeReadScope allows built-in omp:// documentation reads and searches while rejecting traversal, bare read root, malformed schemes, and delimited bypasses', () => {
+  const root = makeTempRoot();
+  const viewDir = path.join(root, '.judge-view');
+  put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
+  put(root, 'pairs.json', '{"cases":[]}\n');
+
+  const allowedCalls = [
+    { name: 'read', path: 'omp://tools/read.md' },
+    { name: 'read', path: 'omp://tools/' },
+    { name: 'read', path: 'omp://settings.md?q=1' },
+    { name: 'read', path: 'omp://tools/read.md:1-50' },
+    { name: 'read', path: 'omp://tools/read.md:1-50:raw' },
+    { name: 'read', path: 'omp://tools/read.md;omp://cli-reference.md' },
+    { name: 'grep', path: 'omp://', pattern: 'read' },
+    { name: 'grep', path: 'omp://tools/web-search.md', pattern: 'search' },
+    {
+      name: 'grep',
+      path: 'omp://**/*.md',
+      pattern: 'config',
+      resultFiles: ['omp://config-usage.md', 'omp://tools/web_search.md'],
+    },
+    { name: 'glob', path: 'omp://' },
+    { name: 'glob', path: 'omp://tools/' },
+  ];
+
+  for (const call of allowedCalls) {
+    const scope = judgeReadScope([call], viewDir);
+    assert.deepEqual(scope.outside, [], `expected allowed for ${call.name} ${call.path}`);
+  }
+
+  const rejectedReads = [
+    'omp://',
+    'omp://:1-50',
+    'omp://:raw',
+    'omp:///',
+    'omp:///:1-5',
+    'omp://%2f:raw',
+    'omp://?q=1',
+    'omp://#frag',
+    'omp://%3fq=1',
+    'omp://../secret.md',
+    'omp://tools/..:raw',
+    'omp://..:1-5',
+    'omp://%2e%2e/secret.md',
+    'omp://%252e%252e/secret.md',
+    'omp://%252e%252e:1',
+    'omp://%2e%2e%3a1',
+    'omp://%25252525252e%25252525252e/secret.md',
+    'omp://%zz/bad.md',
+    'omp://a/..#read',
+    'omp://..?q=1',
+    'omp:foo',
+    'omp://tools/read.md;../pairs.json',
+    'omp://tools/read.md,../pairs.json',
+    '"omp://tools/read.md,../pairs.json"',
+    'omp://tools/read.md ../pairs.json',
+    'omp://tools/read.md%3b../pairs.json',
+    'omp://tools/read.md%2c../pairs.json',
+    'omp://tools/read.md%20../pairs.json',
+    'omp://tools/read.md?q="{";../pairs.json',
+    'omp://tools/read.md;https://github.com/DocksDocks/docks-kit',
+  ];
+
+  for (const readPath of rejectedReads) {
+    const scope = judgeReadScope([{ name: 'read', path: readPath }], viewDir);
+    assert.ok(scope.outside.length > 0, `expected rejection for read ${readPath}`);
+  }
+
+  const rejectedGreps = [
+    { name: 'grep', path: 'omp://', glob: '../pairs.json', pattern: 'cases' },
+    { name: 'grep', path: 'omp://tools/..:raw', pattern: 'secret' },
+    { name: 'grep', path: 'omp://%252e%252e:1', pattern: 'secret' },
+    { name: 'grep', path: 'omp://**/*.md', pattern: 'secret', resultFiles: ['omp://../secret.md'] },
+    { name: 'grep', path: 'omp://**/*.md', pattern: 'root', resultFiles: ['omp://'] },
+    { name: 'grep', path: 'omp://**/*.md', pattern: 'root-range', resultFiles: ['omp://:1-50'] },
+    { name: 'grep', path: 'omp://**/*.md', pattern: 'root-raw', resultFiles: ['omp://:raw'] },
+    { name: 'grep', path: 'omp://**/*.md', pattern: 'root-slash', resultFiles: ['omp:///'] },
+    { name: 'grep', path: 'omp://**/*.md', pattern: 'traversal-raw', resultFiles: ['omp://tools/..:raw'] },
+    { name: 'grep', path: 'omp://**/*.md', pattern: 'encoded-traversal', resultFiles: ['omp://%252e%252e:1'] },
+    { name: 'grep', path: 'omp://**/*.md', pattern: 'semi', resultFiles: ['omp://a;../pairs.json'] },
+    { name: 'grep', path: 'omp://**/*.md', pattern: 'local', resultFiles: ['../pairs.json'] },
+  ];
+
+  for (const call of rejectedGreps) {
+    const scope = judgeReadScope([call], viewDir);
+    assert.ok(scope.outside.length > 0, `expected rejection for grep ${JSON.stringify(call)}`);
+  }
+});
