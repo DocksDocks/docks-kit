@@ -525,9 +525,21 @@ async function reviewerRun(
 }
 
 const recorded = (log: string, sessionId: string): boolean =>
-  log.includes(`"dispatchKey":"${sessionId}"`);
+  log
+    .split("\n")
+    .slice(0, -1)
+    .some((line) => line.includes(`"dispatchKey":"${sessionId}"`));
 
 const WAIT = { timeout: 20_000, interval: 100 };
+
+async function waitForRecorded(shim: Recorder, sessionIds: ReadonlyArray<string>): Promise<void> {
+  await vi.waitFor(() => {
+    const done = shim.done();
+    for (const sessionId of sessionIds) {
+      expect(recorded(done, sessionId)).toBe(true);
+    }
+  }, WAIT);
+}
 
 function rows(home: string): Array<Record<string, unknown>> {
   if (!existsSync(kitDbFile(home))) return [];
@@ -546,10 +558,13 @@ describe.skipIf(process.platform === "win32")("the review-telemetry extension", 
     async () => {
       const home = tempDir("review-telemetry-");
       cli(home, "on");
-      await reviewerRun(recorder(home), "session-7");
+      const shim = recorder(home);
+      await reviewerRun(shim, "session-7");
 
-      await vi.waitFor(() => expect(rows(home)).toHaveLength(1), WAIT);
-      expect(rows(home)[0]).toMatchObject({
+      await waitForRecorded(shim, ["session-7"]);
+      const recordedRows = rows(home);
+      expect(recordedRows).toHaveLength(1);
+      expect(recordedRows[0]).toMatchObject({
         dispatch_key: "session-7",
         repository: DISPATCH.repository,
         plan: 7,
@@ -576,7 +591,7 @@ describe.skipIf(process.platform === "win32")("the review-telemetry extension", 
       const shim = recorder(home);
       await reviewerRun(shim, "session-7", () => cli(home, "on"));
       await reviewerRun(shim, "session-8");
-      await vi.waitFor(() => expect(recorded(shim.done(), "session-8")).toBe(true), WAIT);
+      await waitForRecorded(shim, ["session-8"]);
       expect(recorded(shim.started(), "session-7")).toBe(false);
       expect(rows(home).map((row) => row["dispatch_key"])).toStrictEqual(["session-8"]);
     },
@@ -606,7 +621,7 @@ describe.skipIf(process.platform === "win32")("the review-telemetry extension", 
         now.mockRestore();
       }
 
-      await vi.waitFor(() => expect(recorded(shim.done(), "session-8")).toBe(true), WAIT);
+      await waitForRecorded(shim, ["session-8"]);
       expect(recorded(shim.started(), "session-7")).toBe(false);
       expect(rows(home)).toMatchObject([{ dispatch_key: "session-8", started_at: enabledSince }]);
     },
@@ -623,7 +638,7 @@ describe.skipIf(process.platform === "win32")("the review-telemetry extension", 
         cli(home, "off");
         cli(home, "on");
       });
-      await vi.waitFor(() => expect(recorded(shim.done(), "session-7")).toBe(true), WAIT);
+      await waitForRecorded(shim, ["session-7"]);
       expect(rows(home)).toStrictEqual([]);
     },
     SPAWN_TIMEOUT_MS,
@@ -691,8 +706,10 @@ describe.skipIf(process.platform === "win32")("the review-telemetry extension", 
         );
       });
 
-      await vi.waitFor(() => expect(rows(home)).toHaveLength(3), WAIT);
-      const byKey = new Map(rows(home).map((row) => [row["dispatch_key"], row]));
+      await waitForRecorded(shim, ["session-case", "session-evicted", "session-recent"]);
+      const recordedRows = rows(home);
+      expect(recordedRows).toHaveLength(3);
+      const byKey = new Map(recordedRows.map((row) => [row["dispatch_key"], row]));
       expect(byKey.get("session-case")).toMatchObject({
         intended_route: "case/one:high",
         fallback_routes: '["case/two:high"]',
@@ -749,8 +766,15 @@ describe.skipIf(process.platform === "win32")("the review-telemetry extension", 
         await runSub("LruParent-256", "session-lru-256");
       });
 
-      await vi.waitFor(() => expect(rows(home)).toHaveLength(4), WAIT);
-      const byKey = new Map(rows(home).map((row) => [row["dispatch_key"], row]));
+      await waitForRecorded(shim, [
+        "session-lru-touch-0",
+        "session-lru-0",
+        "session-lru-1",
+        "session-lru-256",
+      ]);
+      const recordedRows = rows(home);
+      expect(recordedRows).toHaveLength(4);
+      const byKey = new Map(recordedRows.map((row) => [row["dispatch_key"], row]));
       expect(byKey.get("session-lru-touch-0")).toMatchObject({
         intended_route: "lru-0/one:high",
       });
@@ -847,8 +871,10 @@ describe.skipIf(process.platform === "win32")("the review-telemetry extension", 
         }
       });
 
-      await vi.waitFor(() => expect(rows(home)).toHaveLength(3), WAIT);
-      const byKey = new Map(rows(home).map((row) => [row["dispatch_key"], row]));
+      await waitForRecorded(shim, ["session-copy", "session-orphan", "session-clock"]);
+      const recordedRows = rows(home);
+      expect(recordedRows).toHaveLength(3);
+      const byKey = new Map(recordedRows.map((row) => [row["dispatch_key"], row]));
       expect(byKey.get("session-copy")).toMatchObject({
         intended_route: "orig/one:high",
         fallback_routes: '["orig/two:high"]',
