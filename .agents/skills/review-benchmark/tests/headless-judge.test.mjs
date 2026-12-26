@@ -11,6 +11,7 @@ import {
   validateShardJudgment,
 } from '../scripts/judge.mjs';
 import { createManifest, writeManifest } from '../scripts/lib/manifest.mjs';
+import { BUILTIN_DOCS_SCHEMES, OMP_DOCS_SCHEME } from '../scripts/omp.mjs';
 import { neutralScratch, put, readJson, VERIFIED_OMP } from './helpers.mjs';
 
 const tempDirs = [];
@@ -4156,6 +4157,7 @@ process.stdout.write('null\\n42\\n"text"\\n[]\\n', () => {
 });
 
 test('judgeReadScope allows built-in omp:// documentation reads and searches while rejecting traversal, bare read root, malformed schemes, and delimited bypasses', () => {
+  assert.deepEqual([...BUILTIN_DOCS_SCHEMES], [OMP_DOCS_SCHEME, 'help']);
   const root = makeTempRoot();
   const viewDir = path.join(root, '.judge-view');
   put(viewDir, 'code-1/snapshot/src/app.mjs', 'export const x = 1;\n');
@@ -4168,6 +4170,9 @@ test('judgeReadScope allows built-in omp:// documentation reads and searches whi
     { name: 'read', path: 'omp://tools/read.md:1-50' },
     { name: 'read', path: 'omp://tools/read.md:1-50:raw' },
     { name: 'read', path: 'omp://tools/read.md;omp://cli-reference.md' },
+    { name: 'read', path: 'help://read/sources' },
+    { name: 'read', path: 'help://read/sources:1-20:raw' },
+    { name: 'read', path: 'help://read/sources;omp://tools/read.md' },
     { name: 'grep', path: 'omp://', pattern: 'read' },
     { name: 'grep', path: 'omp://tools/web-search.md', pattern: 'search' },
     {
@@ -4176,8 +4181,16 @@ test('judgeReadScope allows built-in omp:// documentation reads and searches whi
       pattern: 'config',
       resultFiles: ['omp://config-usage.md', 'omp://tools/web_search.md'],
     },
+    { name: 'grep', path: 'help://', pattern: 'sources' },
+    {
+      name: 'grep',
+      path: 'help://read/sources',
+      pattern: 'sources',
+      resultFiles: ['help://read/sources'],
+    },
     { name: 'glob', path: 'omp://' },
     { name: 'glob', path: 'omp://tools/' },
+    { name: 'glob', path: 'help://' },
   ];
 
   for (const call of allowedCalls) {
@@ -4216,6 +4229,24 @@ test('judgeReadScope allows built-in omp:// documentation reads and searches whi
     'omp://tools/read.md%20../pairs.json',
     'omp://tools/read.md?q="{";../pairs.json',
     'omp://tools/read.md;https://github.com/DocksDocks/docks-kit',
+    'help://',
+    'help:///',
+    'help://:1-5',
+    'help://:raw',
+    'help://../secret',
+    'help://%2e%2e/secret',
+    'help://read/..:raw',
+    'help://read/sources;../pairs.json',
+    'help://read/sources,../pairs.json',
+    'help://read/sources ../pairs.json',
+    'help:foo',
+    'help:/read/sources',
+    'skill://foo/SKILL.md',
+    'rule://x',
+    'agent://x',
+    'memory://root',
+    'git://HEAD',
+    'vault://secret',
   ];
 
   for (const readPath of rejectedReads) {
@@ -4236,6 +4267,10 @@ test('judgeReadScope allows built-in omp:// documentation reads and searches whi
     { name: 'grep', path: 'omp://**/*.md', pattern: 'encoded-traversal', resultFiles: ['omp://%252e%252e:1'] },
     { name: 'grep', path: 'omp://**/*.md', pattern: 'semi', resultFiles: ['omp://a;../pairs.json'] },
     { name: 'grep', path: 'omp://**/*.md', pattern: 'local', resultFiles: ['../pairs.json'] },
+    { name: 'grep', path: 'help://', pattern: 'root', resultFiles: ['help://'] },
+    { name: 'grep', path: 'help://', pattern: 'root-slash', resultFiles: ['help:///'] },
+    { name: 'grep', path: 'help://', pattern: 'root-raw', resultFiles: ['help://:raw'] },
+    { name: 'grep', path: 'help://', pattern: 'traversal', resultFiles: ['help://../secret'] },
   ];
 
   for (const call of rejectedGreps) {

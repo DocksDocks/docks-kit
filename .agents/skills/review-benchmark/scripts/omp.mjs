@@ -262,6 +262,7 @@ export const ABORTED_STOP_REASON = 'aborted';
 // A read of them shows no repository file.
 export const SPILL_SCHEMES = new Set(['artifact', 'local']);
 export const OMP_DOCS_SCHEME = 'omp';
+export const BUILTIN_DOCS_SCHEMES = new Set([OMP_DOCS_SCHEME, 'help']);
 // `skill://<skill>[/<path>]` resolves to the installed copy of a skill.
 export const SKILL_SCHEME = 'skill';
 // The folders of the installed copy of a plugin skill, as regular expression sources that end at `skills/`: the old

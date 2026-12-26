@@ -20,11 +20,11 @@ import { parseReviewComment, ratedPlanFinding } from '../../../../cli/src/plan/r
 import { extractFrontmatter, parseFrontmatter } from '../../../../cli/src/skills/frontmatter.ts';
 import {
   ABORTED_STOP_REASON,
+  BUILTIN_DOCS_SCHEMES,
   EXCLUSION_PREFIX,
   EXCLUSION_TOOLS,
   GREP_TOOL,
   INSTALLED_SKILL_ROOTS,
-  OMP_DOCS_SCHEME,
   ompPins,
   PATH_LIST_TOOLS,
   READ_TOOL,
@@ -4575,13 +4575,15 @@ export function webPageAllowed(target, { cited = false } = {}) {
 }
 
 function ompDocsAllowed(target) {
-  if (!target.toLowerCase().startsWith(`${OMP_DOCS_SCHEME}://`)) return false;
-  const body = target.slice(OMP_DOCS_SCHEME.length + 3);
+  const match = URI_SCHEME.exec(target);
+  if (!match || !BUILTIN_DOCS_SCHEMES.has(match[1].toLowerCase())) return false;
+  const body = target.slice(match[0].length);
   if (!body) return false;
   let current = body;
   for (let pass = 0; pass < 5; pass += 1) {
     if (current.includes(';')) return false;
-    const pathPart = current.split(/[?#]/, 1)[0];
+    const pathPart = current.split(/[?#]/, 1)[0].replace(/(?::[^:/\\]*)+$/, '');
+    if (/^[/\\]*$/.test(pathPart)) return false;
     if (pathPart.split(/[\\/]/).includes('..')) return false;
     let next;
     try {
@@ -4602,7 +4604,7 @@ function targetAllowed(target, cwd, rules, searches = false) {
   const scheme = uriScheme(target);
   if (scheme === undefined) return localPathAllowed(target, cwd, rules, searches);
   if (SPILL_SCHEMES.has(scheme)) return true;
-  if (scheme === OMP_DOCS_SCHEME) return ompDocsAllowed(target);
+  if (BUILTIN_DOCS_SCHEMES.has(scheme)) return ompDocsAllowed(target);
   if (scheme === SKILL_SCHEME) return skillReadAllowed(skillUriKey(target), rules);
   return WEB_SCHEMES.has(scheme) && webPageAllowed(target);
 }
@@ -5074,7 +5076,7 @@ function ompSplitTarget(target, probe) {
 // reads after the file; a search path keeps it), and then the path that omp opens (see ompSplitTarget).
 function ompTargetPath(target, name, probe) {
   const scheme = uriScheme(target);
-  if (WEB_SCHEMES.has(scheme)) return target;
+  if (WEB_SCHEMES.has(scheme) || BUILTIN_DOCS_SCHEMES.has(scheme)) return target;
   if (scheme !== undefined) return target.replace(READ_SELECTOR, '');
   return ompSplitTarget(name === READ_TOOL ? target.replace(JSON_QUERY_SELECTOR, '') : target, probe).path;
 }
@@ -5528,7 +5530,7 @@ function diffCoverageAliases(tools, files, cwd, probe) {
 //   or a `skill://` URI or an installed plugin copy path of another skill that no measured plugin copy holds and that
 //   is no reviewer skill, for example an always-apply skill such as `unslop` (see skillReadAllowed);
 // - an `artifact://` or `local://` URI (spilled output, omp.mjs SPILL_SCHEMES);
-// - an `omp://` built-in docs URI (`OMP_DOCS_SCHEME`, see `ompDocsAllowed`) with a non-empty body, no `;`, and no `..`
+// - a built-in docs URI (`BUILTIN_DOCS_SCHEMES`: `omp://` or `help://`, see `ompDocsAllowed`) with no `;` or `..`
 //   path segment before or after URI decoding;
 // - a glob or search-tool folder at a clean isolated `workDir` root (`isolatedWorkRootSearchAllowed`) with no `..` glob
 //   segments when every entry and subtree under `workDir` is an allowed input within `walkBudget`;
