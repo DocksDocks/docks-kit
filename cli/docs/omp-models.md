@@ -70,9 +70,16 @@ The index measures harnesses, not omp roles.
 - `retry.fallbackChains.default` is `[]`. After a provider error, the main
   session retries its own model and then reports the error. It does not move
   to a model of another vendor.
-- `code_reviewer` uses GPT-6.3 Astra `high` after the 3-run `dev-smoke-code-8`
-  confirmation benchmark in `.agents/skills/review-benchmark/results.md`, while
-  `reviewer` and `plan_reviewer` stay on GPT-6.3 Astra `medium`.
+- `code_reviewer` uses GPT-6.3 Astra `high`, while `reviewer` and
+  `plan_reviewer` stay on GPT-6.3 Astra `medium`. The 3-run `dev-smoke-code-8`
+  benchmark and the 2026-12-26 directional 1-run held-out confirmation across
+  all 48 held-out code cases (`96/96` valid runs, `default` tier) in
+  `.agents/skills/review-benchmark/results.md` both backed `high`: on held-out
+  code, `high` found `104/142` known defects (`73.2%`, `W = 13.38`) vs
+  `95/142` (`66.9%`, `W = 16.55`, 90% paired bootstrap CI `[0.80, 5.43]`,
+  equal-case-weight `N = +2.86` worse for `medium`) and `2.19` vs `1.94` valid
+  extra defects per run, at `1.89x` Stage 1 cost (`$124.32` vs `$65.81`) and
+  `2.51x` median wall time (`353.6 s` vs `140.9 s`).
 - `review_verifier` uses Claude Sonnet 5.6 `high`, with Claude Opus 5.6
   `medium` as fallback, for optional cross-family Stage 2 finding verification.
   Keeping `review_verifier` on Sonnet 5.6 `high` is a directional dev-only
@@ -87,9 +94,9 @@ The index measures harnesses, not omp roles.
   `dev-smoke-16` batch.
 - The reviewer fallback is Sonnet 5.6 `high`, not Opus 5.6, so a failed
   review round does not draw on the Opus capacity of the main session and its
-  `task` agents. Moving that fallback from Sonnet 5.6 `xhigh` to `high` is a
-  directional dev-only owner trade-off on `dev-smoke-16`, not a formal ship
-  gate. In the 2-run `dev-smoke-16` Wave 2 Claude comparison in
+  `task` agents. Moving and keeping that fallback on Sonnet 5.6 `high` instead
+  of `xhigh` is a directional owner cost-and-latency trade-off, not a formal
+  ship gate. In the 2-run `dev-smoke-16` Wave 2 Claude comparison in
   `.agents/skills/review-benchmark/results.md`, Sonnet 5.6 `high` beat Sonnet
   5.6 `xhigh` on escaped defects per 50 known (`W` `30.00` vs `30.42`, `48` vs
   `47` known defects out of `120`), `C1` raw recall (`0.37` vs `0.33`), median
@@ -99,7 +106,19 @@ The index measures harnesses, not omp roles.
   had higher `C1` raw recall (`0.37` vs `0.24`), and tied on shared-case `W`
   (`30.00` vs `30.00`), while running slower (`180.4 s` vs `148.6 s` median)
   and trailing on equal-case-weight `N` (`-3.70` vs `-6.74` against Opus 5.6
-  `medium`).
+  `medium`). The subsequent 2026-12-26 directional 1-run held-out run across
+  all 96 held-out code and plan cases (`182/192` recorded valid runs, `91` per
+  config, `90` shared cases with known defects, `default`-tier judge
+  transcript-verified on `77` Pass 3 shards / `915` fresh bundles and
+  overlay-configured without retained transcripts on `197` reused Pass 1 and 2
+  bundles) reversed `dev-smoke-16` on recall: `xhigh` found `198/260` known
+  defects (`76.2%`, `W = 11.92`, shared `W = 11.82` vs `14.34`, 90% paired
+  bootstrap CI `[-4.73, -0.39]`, `N = -1.14`) vs `185/259` (`71.4%`,
+  `W = 14.29`) for `high` and `2.40` vs `2.12` valid extra defects per run, at
+  `1.65x` valid-run Stage 1 cost (`$147.48` vs `$89.31`, so `high` is `39%`
+  cheaper) and `2.18x` median wall time (`294.5 s` vs `135.2 s`). Even with
+  that recall lift for `xhigh`, the owner chose to keep `retry.fallbackChains`
+  on `claude-sonnet-5-6:high` for faster, cheaper fallback execution.
 - `task.capEffortAtParent` is `false`. Since omp 19.8.5, omp caps each
   subagent's thinking effort at the parent session's level by default; 19.8.7
   added this setting. Turning that ceiling off keeps the omp 19.7.1 behavior,
