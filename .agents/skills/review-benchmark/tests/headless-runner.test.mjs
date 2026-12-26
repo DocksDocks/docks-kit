@@ -3393,6 +3393,7 @@ test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work roo
       { type: 'toolCall', id: 'd2', name: 'grep', arguments: { path: 'omp://**/*.md', pattern: 'cli' } },
       { type: 'toolCall', id: 'd3', name: 'read', arguments: { path: 'omp://cli-reference.md' } },
       { type: 'toolCall', id: 'd4', name: 'read', arguments: { path: 'omp://settings.md?q=1' } },
+      { type: 'toolCall', id: 'd5', name: 'read', arguments: { path: 'help://read/sources' } },
     ],
     [
       {
@@ -3425,11 +3426,16 @@ test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work roo
       { type: 'toolCall', id: 'b11', name: 'read', arguments: { path: 'omp://%2e%2e?x' } },
       { type: 'toolCall', id: 'b12', name: 'read', arguments: { path: 'omp://%252e%252e/secret.md' } },
       { type: 'toolCall', id: 'b13', name: 'read', arguments: { path: 'omp://' } },
+      { type: 'toolCall', id: 'b14', name: 'read', arguments: { path: 'help://' } },
+      { type: 'toolCall', id: 'b15', name: 'read', arguments: { path: 'help:///' } },
+      { type: 'toolCall', id: 'b16', name: 'read', arguments: { path: 'help://../secret' } },
+      { type: 'toolCall', id: 'b17', name: 'read', arguments: { path: 'help://read/sources;/etc/passwd' } },
+      { type: 'toolCall', id: 'b18', name: 'read', arguments: { path: 'help:foo' } },
     ],
     [
       {
         toolCallId: 'b5',
-        details: { cwd: docsFixture.workDir, files: ['omp://../secret.md'] },
+        details: { cwd: docsFixture.workDir, files: ['omp://../secret.md', 'help://:raw'] },
         content: [{ type: 'text', text: 'matched' }],
       },
     ],
@@ -3439,6 +3445,7 @@ test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work roo
   assert.ok(docsBad.outside.includes('omp://%zz/bad.md'));
   assert.ok(docsBad.outside.includes('omp:foo'));
   assert.ok(docsBad.outside.includes('grep result: omp://../secret.md'));
+  assert.ok(docsBad.outside.includes('grep result: help://:raw'));
   assert.ok(docsBad.outside.includes('omp://cli-reference.md;/etc/passwd'));
   assert.ok(docsBad.outside.includes('omp://cli-reference.md;/etc/passwd;https://github.com/DocksDocks/docks-kit'));
   assert.ok(docsBad.outside.includes('omp://cli-reference.md%3b/etc/passwd'));
@@ -3447,6 +3454,16 @@ test('evaluateHeadlessReadScope allows omp docs URIs and clean isolated work roo
   assert.ok(docsBad.outside.includes('omp://%2e%2e?x'));
   assert.ok(docsBad.outside.includes('omp://%252e%252e/secret.md'));
   assert.ok(docsBad.outside.includes('omp://'));
+  assert.ok(docsBad.outside.includes('help://'));
+  assert.ok(docsBad.outside.includes('help:///'));
+  assert.ok(docsBad.outside.includes('help://../secret'));
+  assert.ok(docsBad.outside.includes('help://read/sources;/etc/passwd'));
+  assert.ok(docsBad.outside.includes('help:foo'));
+
+  const helpRawRead = evalScope(docsFixture, [
+    { type: 'toolCall', id: 'b19', name: 'read', arguments: { path: 'help://:raw' } },
+  ]);
+  assert.ok(helpRawRead.outside.length > 0);
 
   const cleanFixture = makeFixture('clean-work', 'code');
   const cleanScope = evalScope(cleanFixture, [

@@ -6,10 +6,10 @@ import { readManifest, redactSensitiveText } from './lib/manifest.mjs';
 import { runPool, spawnProcessGroup } from './lib/process.mjs';
 import { hasProvider, modelFamily, sameModelFamily } from './lib/selectors.mjs';
 import {
+  BUILTIN_DOCS_SCHEMES,
   EFFORT_LEVELS,
   GREP_TOOL,
   OMP_COMMAND,
-  OMP_DOCS_SCHEME,
   PATH_LIST_TOOLS,
   READ_TOOL,
   SEARCH_TOOLS,
@@ -546,10 +546,11 @@ function collectReadListForms(raw, realRoot = null) {
   return forms;
 }
 
-function ompDocsAllowed(target, { allowRoot = false } = {}) {
-  const prefix = `${OMP_DOCS_SCHEME}://`;
-  if (typeof target !== 'string' || !target.toLowerCase().startsWith(prefix)) return false;
-  const body = target.slice(prefix.length);
+function builtinDocsAllowed(target, { allowRoot = false } = {}) {
+  if (typeof target !== 'string') return false;
+  const match = /^([a-z][a-z0-9+.-]*):\/\//i.exec(target);
+  if (!match || !BUILTIN_DOCS_SCHEMES.has(match[1].toLowerCase())) return false;
+  const body = target.slice(match[0].length);
   if (!body) return allowRoot;
   let current = body;
   for (let pass = 0; pass < 5; pass += 1) {
@@ -569,15 +570,18 @@ function ompDocsAllowed(target, { allowRoot = false } = {}) {
   return false;
 }
 
-function isMalformedOmpDocsTarget(value) {
-  const lower = value.toLowerCase();
-  return lower.startsWith(`${OMP_DOCS_SCHEME}:`) && !lower.startsWith(`${OMP_DOCS_SCHEME}://`);
+function isMalformedBuiltinDocsTarget(value) {
+  const match = /^([a-z][a-z0-9+.-]*):/i.exec(value);
+  return Boolean(
+    match && BUILTIN_DOCS_SCHEMES.has(match[1].toLowerCase()) && !value.slice(match[0].length).startsWith('//'),
+  );
 }
 
 function isJudgeUrlTarget(norm) {
+  const docMatch = /^([a-z][a-z0-9+.-]*):\/\//i.exec(norm);
   return (
     (/^(?:https?:\/\/|www\.|artifact:\/\/|local:\/\/)/i.test(norm) && !/\s/.test(norm)) ||
-    (norm.toLowerCase().startsWith(`${OMP_DOCS_SCHEME}://`) && !/[;,\s"']/.test(norm))
+    (Boolean(docMatch && BUILTIN_DOCS_SCHEMES.has(docMatch[1].toLowerCase())) && !/[;,\s"']/.test(norm))
   );
 }
 
@@ -931,7 +935,7 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null, { all
   if (isDisallowedWindowsPath(unprefixed)) {
     return { violation: `${name}: ${rawTarget}` };
   }
-  if (/^https?:\/(?!\/)/i.test(unprefixed) || isMalformedOmpDocsTarget(unprefixed)) {
+  if (/^https?:\/(?!\/)/i.test(unprefixed) || isMalformedBuiltinDocsTarget(unprefixed)) {
     return { violation: `${name}: ${rawTarget}` };
   }
   if (/^www\./i.test(unprefixed)) {
@@ -940,7 +944,7 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null, { all
   }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(unprefixed)) {
     if (/^(?:artifact|local):\/\//i.test(unprefixed)) return null;
-    if (ompDocsAllowed(unprefixed, { allowRoot: SEARCH_TOOLS.has(name) })) return null;
+    if (builtinDocsAllowed(unprefixed, { allowRoot: SEARCH_TOOLS.has(name) })) return null;
     if (/^https?:\/\//i.test(unprefixed)) {
       const urlViolation = validateJudgeWebUrl(unprefixed, name, rawTarget);
       return urlViolation ? { violation: urlViolation } : null;
@@ -962,7 +966,7 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null, { all
     if (isDisallowedWindowsPath(checkVal)) {
       return { violation: `${name}: ${rawTarget}` };
     }
-    if (/^https?:\/(?!\/)/i.test(checkVal) || isMalformedOmpDocsTarget(checkVal)) {
+    if (/^https?:\/(?!\/)/i.test(checkVal) || isMalformedBuiltinDocsTarget(checkVal)) {
       return { violation: `${name}: ${rawTarget}` };
     }
     if (/^(?:https?:\/\/|www\.)/i.test(checkVal)) {
@@ -972,7 +976,7 @@ function checkJudgeLocalTarget(rawTarget, name, realRoot, urlCache = null, { all
     }
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(checkVal)) {
       if (/^(?:artifact|local):\/\//i.test(checkVal)) continue;
-      if (ompDocsAllowed(checkVal, { allowRoot: SEARCH_TOOLS.has(name) })) continue;
+      if (builtinDocsAllowed(checkVal, { allowRoot: SEARCH_TOOLS.has(name) })) continue;
       return { violation: `${name}: ${rawTarget}` };
     }
     if (hasDisallowedBraceBranch(checkVal, realRoot)) {
@@ -1132,7 +1136,7 @@ export function judgeReadScope(toolCalls, judgeViewDir, { sessionFile = null } =
     if (SEARCH_TOOLS.has(name)) {
       for (const resultFile of call.resultFiles ?? []) {
         if (/^(?:artifact|local):\/\//i.test(resultFile)) continue;
-        if (ompDocsAllowed(resultFile)) continue;
+        if (builtinDocsAllowed(resultFile)) continue;
         if (
           name === GREP_TOOL &&
           urlCache !== null &&
