@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-26 - docks-kit 0.44.2: telemetry SQLite busy retries and ablation/model doc updates
+## 2026-12-27 - docks-kit 0.44.2: telemetry SQLite busy retries and ablation/model doc updates
 
 ### Fixed
 
