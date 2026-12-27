@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-27 - docks-kit 0.44.2: telemetry SQLite busy retries and ablation/model doc updates
+
+### Fixed
+
+- `docks-kit telemetry` read probes (`probeKitDb` in `cli/src/telemetry/kitDb.ts`) now retry transient
+  `SQLITE_BUSY` failures during snapshot acquisition up to a 5,000 ms retry deadline while keeping non-busy
+  errors immediate and leaving missing, v1, and closed WAL databases untouched (#775).
+
+### Changed
+
+- `SoT/.omp/plugin/skills/setup/references/ablation.md` parameterizes `--thinking <effort>`, requires
+  pre-registering and holding fixed the supported task and judge models and thinking efforts across arms, and
+  adds thinking-effort verification to the grading checks (#766).
+- `docks-kit docs omp-models` (`cli/docs/omp-models.md`) records the 2026-12-26 directional held-out reviewer
+  confirmation results backing `code_reviewer` at `openai-codex/gpt-6.3-astra:high` and documenting the
+  cost-and-latency trade-off behind keeping `retry.fallbackChains` on `anthropic/claude-sonnet-5-6:high` (#774).
+
 ## 2026-12-25 - docks-kit 0.44.1: task effort tuning and Sonnet high reviewer fallbacks
 
 ### Changed
