@@ -1,5 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -15,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, type FileSystem } from "effect";
+import { Effect, type FileSystem, Result } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { openTelemetrySnapshot } from "../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
@@ -24,6 +23,7 @@ import {
   parseDispatchRow,
   recordDispatch,
   setTelemetry,
+  telemetryState,
 } from "../../src/telemetry/reviewTelemetry";
 import { KIT_VERSION } from "../../src/kitVersion";
 import config from "../../scripts/pluginContent/config.json" with { type: "json" };
@@ -246,7 +246,10 @@ describe("docks-kit telemetry", () => {
           timeout: 30_000,
           killSignal: "SIGKILL",
         });
-        expect(result.status, result.stderr).toBe(0);
+        expect(
+          result.status,
+          `signal=${String(result.signal)} error=${String(result.error)} stderr=${result.stderr}`,
+        ).toBe(0);
         expect(result.stdout).toBe("ERR_SQLITE_ERROR:8\n");
       };
       expectReadOnly();
@@ -507,104 +510,106 @@ describe("docks-kit telemetry", () => {
     }
   });
 
-  it(
-    "retries SQLITE_BUSY in probeKitDb while an exclusive writer holds kit.db, and fails fast on corrupt files",
-    async () => {
-      const spawnTelemetry = (home: string, args: ReadonlyArray<string>, input = "") => {
-        const child = spawn(BUN_RUNTIME, [cliEntry(), "telemetry", ...args], {
-          cwd: home,
-          env: childEnv({ HOME: home, USERPROFILE: home }),
-          stdio: ["pipe", "pipe", "pipe"],
-        });
-        let stdout = "";
-        let stderr = "";
-        child.stdout.setEncoding("utf8");
-        child.stderr.setEncoding("utf8");
-        child.stdout.on("data", (chunk: string) => {
-          stdout += chunk;
-        });
-        child.stderr.on("data", (chunk: string) => {
-          stderr += chunk;
-        });
-        child.stdin.end(input);
-        const done = once(child, "close").then(([code]: ReadonlyArray<unknown>) => ({
-          code,
-          stdout,
-          stderr,
-        }));
-        return { child, done };
-      };
+  it("retries SQLITE_BUSY in probeKitDb across an exclusive lock and fails immediately on non-busy errors", async () => {
+    const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
+      Effect.runPromise(effect.pipe(Effect.provide(BunServices.layer)));
+    const home = newHome();
+    await run(setTelemetry(home, true, 1_000));
+    const parsed = parseDispatchRow(rowText());
+    if (typeof parsed === "string") throw new Error(parsed);
 
-      const home = newHome();
-      const on = telemetry(home, ["on"]);
-      expect(on.status, on.stderr).toBe(0);
-
-      const db = new DatabaseSync(kitDbFile(home));
-      let timer: ReturnType<typeof setTimeout> | undefined;
+    const runUnderExclusiveLock = async <T>(file: string, action: () => Promise<T>): Promise<T> => {
+      const locker = new DatabaseSync(file);
       let inTransaction = false;
-      let dbClosed = false;
-      const spawned: Array<ReturnType<typeof spawnTelemetry>> = [];
-      const releaseLock = () => {
-        if (dbClosed) return;
-        dbClosed = true;
+      let released = false;
+      const releaseLocker = () => {
+        if (released) return;
+        released = true;
         try {
           if (inTransaction) {
             inTransaction = false;
-            db.exec("COMMIT");
+            locker.exec("COMMIT");
           }
         } finally {
-          db.close();
+          locker.close();
         }
       };
-
-      try {
-        db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE;");
-        inTransaction = true;
-
-        const record = spawnTelemetry(home, ["record"], rowText());
-        const status = spawnTelemetry(home, ["status"]);
-        spawned.push(record, status);
-
-        const releaseDone = new Promise<void>((resolveRelease, rejectRelease) => {
-          timer = setTimeout(() => {
-            try {
-              releaseLock();
-              resolveRelease();
-            } catch (error) {
-              rejectRelease(error);
+      let busyHits = 0;
+      const origPrepare: (this: DatabaseSync, sql: string) => StatementSync = Reflect.get(
+        DatabaseSync.prototype,
+        "prepare",
+      );
+      const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
+        this: DatabaseSync,
+        sql: string,
+      ) {
+        const statement = origPrepare.call(this, sql);
+        if (sql !== "PRAGMA user_version") return statement;
+        const origGet = statement.get.bind(statement);
+        Reflect.set(statement, "get", (...args: Parameters<typeof origGet>) => {
+          try {
+            return origGet(...args);
+          } catch (error) {
+            const errcode =
+              typeof error === "object" && error !== null
+                ? Reflect.get(error, "errcode")
+                : undefined;
+            if (typeof errcode === "number" && (errcode & 0xff) === 5) {
+              busyHits += 1;
+              releaseLocker();
             }
-          }, 300);
+            throw error;
+          }
         });
-
-        const [, recordResult, statusResult] = await Promise.all([
-          releaseDone,
-          record.done,
-          status.done,
-        ]);
-        expect(recordResult.code, recordResult.stderr).toBe(0);
-        expect(recordResult.stderr).toBe("");
-        expect(statusResult.code, statusResult.stderr).toBe(0);
-        expect(statusResult.stderr).toBe("");
+        return statement;
+      });
+      try {
+        locker.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE;");
+        inTransaction = true;
+        const result = await action();
+        expect(busyHits).toBeGreaterThanOrEqual(1);
+        return result;
       } finally {
-        if (timer !== undefined) clearTimeout(timer);
-        releaseLock();
-        for (const { child } of spawned) {
-          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-        }
+        spy.mockRestore();
+        releaseLocker();
       }
+    };
 
-      expect(storedRows(home).map((row) => row["dispatch_key"])).toStrictEqual(["session-1"]);
+    expect(
+      await runUnderExclusiveLock(kitDbFile(home), () => run(recordDispatch(home, parsed, 2_000))),
+    ).toBe(true);
+    expect(storedRows(home).map((row) => row["dispatch_key"])).toStrictEqual(["session-1"]);
 
-      const corruptHome = newHome();
-      const corruptFile = kitDbFile(corruptHome);
-      mkdirSync(dirname(corruptFile), { recursive: true, mode: 0o700 });
-      writeFileSync(corruptFile, "not a sqlite file");
-      const startedAt = performance.now();
-      const corrupt = telemetry(corruptHome, ["status"]);
-      const elapsedMs = performance.now() - startedAt;
-      expect(corrupt.status).not.toBe(0);
-      expect(elapsedMs).toBeLessThan(2_000);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+    expect(
+      await runUnderExclusiveLock(kitDbFile(home), () => run(telemetryState(home))),
+    ).toStrictEqual({ enabledSince: 1_000, rows: 1 });
+
+    const corruptHome = newHome();
+    const corruptFile = kitDbFile(corruptHome);
+    mkdirSync(dirname(corruptFile), { recursive: true, mode: 0o700 });
+    writeFileSync(corruptFile, "not a sqlite file");
+
+    let openAttempts = 0;
+    const origExec: (this: DatabaseSync, sql: string) => void = Reflect.get(
+      DatabaseSync.prototype,
+      "exec",
+    );
+    const execSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
+      if (sql === "PRAGMA busy_timeout = 75") openAttempts += 1;
+      origExec.call(this, sql);
+    });
+    try {
+      const outcome = await run(Effect.result(telemetryState(corruptHome)));
+      expect(Result.isFailure(outcome)).toBe(true);
+      if (Result.isFailure(outcome)) {
+        expect(outcome.failure.message).toMatch(/not a database/i);
+      }
+      expect(openAttempts).toBe(1);
+    } finally {
+      execSpy.mockRestore();
+    }
+  });
 });

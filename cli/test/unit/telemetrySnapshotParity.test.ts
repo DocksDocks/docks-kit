@@ -263,7 +263,10 @@ describe("telemetrySnapshot parity with review-telemetry-core", () => {
           timeout: 30_000,
           killSignal: "SIGKILL",
         });
-        expect(result.status, result.stderr).toBe(0);
+        expect(
+          result.status,
+          `signal=${String(result.signal)} error=${String(result.error)} stderr=${result.stderr}`,
+        ).toBe(0);
         const parsed: { cli: unknown; plugin: unknown } = JSON.parse(result.stdout.trim());
         expect(parsed.cli).toStrictEqual(parsed.plugin);
         return parsed.cli;
