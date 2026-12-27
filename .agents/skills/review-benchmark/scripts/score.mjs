@@ -5071,9 +5071,8 @@ function ompSplitTarget(target, probe) {
   return strict;
 }
 
-// The path of a target of a call of the tool `name` that the read scope checks first: a web URL as it is; an internal
-// URI without its read selector; a local path, for a `read` call without its JSON query selector (`?q=`, which omp
-// reads after the file; a search path keeps it), and then the path that omp opens (see ompSplitTarget).
+// Target path checked first for tool `name`: web URLs and built-in docs URIs as-is; other internal URIs without
+// their read selector; local paths without `?q=` on `read` (searches keep it), then `ompSplitTarget`.
 function ompTargetPath(target, name, probe) {
   const scheme = uriScheme(target);
   if (WEB_SCHEMES.has(scheme) || BUILTIN_DOCS_SCHEMES.has(scheme)) return target;
@@ -5530,8 +5529,8 @@ function diffCoverageAliases(tools, files, cwd, probe) {
 //   or a `skill://` URI or an installed plugin copy path of another skill that no measured plugin copy holds and that
 //   is no reviewer skill, for example an always-apply skill such as `unslop` (see skillReadAllowed);
 // - an `artifact://` or `local://` URI (spilled output, omp.mjs SPILL_SCHEMES);
-// - a built-in docs URI (`BUILTIN_DOCS_SCHEMES`: `omp://` or `help://`, see `ompDocsAllowed`) with no `;` or `..`
-//   path segment before or after URI decoding;
+// - a built-in docs URI (`BUILTIN_DOCS_SCHEMES`: `omp://` or `help://`, see `ompDocsAllowed`) with a non-empty,
+//   non-root path and no `;` or `..` segment before or after URI decoding;
 // - a glob or search-tool folder at a clean isolated `workDir` root (`isolatedWorkRootSearchAllowed`) with no `..` glob
 //   segments when every entry and subtree under `workDir` is an allowed input within `walkBudget`;
 // - an http or https URL that cannot show the benchmark repository (`webPageAllowed`);
@@ -5540,7 +5539,7 @@ function diffCoverageAliases(tools, files, cwd, probe) {
 //   when all targets are allowed web URLs. Any other cache read, or a cache inside the benchmark folder, is outside.
 // Every target inside the live benchmark folder, including via symlinks (`insideBenchmark`), and every benchmark
 // `skill://` URI is outside (`BENCHMARK_DIRS`, `BENCHMARK_SKILL`). Allowed local targets must also land in scope
-// (`landsInScope`), and non-isolated search roots or globs must not reach outside, into or above the benchmark folder,
+// (`landsInScope`), and other search roots or globs must not reach outside, into or above the benchmark folder,
 // or exhaust `walkBudget` (`searchLeavesScope`).
 // Every other target is outside, also the other skills of the repository that holds a plugin root: the reviewed
 // repository has its own copy of them under `snapshot/`. A `skill://` URI or an installed plugin copy of the
