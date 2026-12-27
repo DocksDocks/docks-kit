@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { Clock, Effect, Exit, FileSystem, Schema } from "effect";
+import { Clock, Effect, Exit, FileSystem, Result, Schema } from "effect";
 
 import { openTelemetrySnapshot } from "./telemetrySnapshot";
 import { KIT_VERSION } from "../kitVersion";
@@ -191,6 +191,31 @@ export const withKitDb = Effect.fnUntraced(function* <A, E, R>(
   );
 });
 
+const SQLITE_BUSY = 5;
+const PROBE_BUSY_TIMEOUT_MS = 5_000;
+const PROBE_RETRY_DELAY_MS = 25;
+
+function isSqliteBusy(cause: unknown): boolean {
+  return (
+    cause instanceof Error &&
+    "errcode" in cause &&
+    typeof cause.errcode === "number" &&
+    (cause.errcode & 0xff) === SQLITE_BUSY
+  );
+}
+
+const openProbeSnapshot = Effect.fnUntraced(function* (file: string) {
+  const deadline = performance.now() + PROBE_BUSY_TIMEOUT_MS;
+  for (;;) {
+    const attempt = yield* Effect.result(sqlite(() => openTelemetrySnapshot(file)));
+    if (Result.isSuccess(attempt)) return attempt.success;
+    if (!isSqliteBusy(attempt.failure.cause)) return yield* Effect.fail(attempt.failure);
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) return yield* Effect.fail(attempt.failure);
+    yield* Effect.interruptible(Effect.sleep(Math.min(PROBE_RETRY_DELAY_MS, remaining)));
+  }
+});
+
 export const probeKitDb = Effect.fnUntraced(function* <A>(
   home: string,
   minimumVersion: number,
@@ -199,7 +224,7 @@ export const probeKitDb = Effect.fnUntraced(function* <A>(
   const file = kitDbFile(home);
   if (!(yield* pathExists(file))) return undefined;
   return yield* Effect.acquireUseRelease(
-    sqlite(() => openTelemetrySnapshot(file)),
+    openProbeSnapshot(file),
     ({ db, version }) =>
       Effect.gen(function* () {
         if (version > KIT_DB_SCHEMA_VERSION) return yield* tooNew(version);

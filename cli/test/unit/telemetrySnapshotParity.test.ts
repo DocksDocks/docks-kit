@@ -260,7 +260,7 @@ describe("telemetrySnapshot parity with review-telemetry-core", () => {
           cwd: REPO_DIR,
           env: isolatedHomeEnv(dir),
           encoding: "utf8",
-          timeout: 5_000,
+          timeout: 30_000,
           killSignal: "SIGKILL",
         });
         expect(result.status, result.stderr).toBe(0);

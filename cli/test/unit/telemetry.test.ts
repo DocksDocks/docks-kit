@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -8,6 +9,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -241,7 +243,7 @@ describe("docks-kit telemetry", () => {
           cwd: REPO_DIR,
           env: isolatedHomeEnv(home),
           encoding: "utf8",
-          timeout: 5_000,
+          timeout: 30_000,
           killSignal: "SIGKILL",
         });
         expect(result.status, result.stderr).toBe(0);
@@ -504,4 +506,105 @@ describe("docks-kit telemetry", () => {
       spy.mockRestore();
     }
   });
+
+  it(
+    "retries SQLITE_BUSY in probeKitDb while an exclusive writer holds kit.db, and fails fast on corrupt files",
+    async () => {
+      const spawnTelemetry = (home: string, args: ReadonlyArray<string>, input = "") => {
+        const child = spawn(BUN_RUNTIME, [cliEntry(), "telemetry", ...args], {
+          cwd: home,
+          env: childEnv({ HOME: home, USERPROFILE: home }),
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+        child.stdout.on("data", (chunk: string) => {
+          stdout += chunk;
+        });
+        child.stderr.on("data", (chunk: string) => {
+          stderr += chunk;
+        });
+        child.stdin.end(input);
+        const done = once(child, "close").then(([code]: ReadonlyArray<unknown>) => ({
+          code,
+          stdout,
+          stderr,
+        }));
+        return { child, done };
+      };
+
+      const home = newHome();
+      const on = telemetry(home, ["on"]);
+      expect(on.status, on.stderr).toBe(0);
+
+      const db = new DatabaseSync(kitDbFile(home));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let inTransaction = false;
+      let dbClosed = false;
+      const spawned: Array<ReturnType<typeof spawnTelemetry>> = [];
+      const releaseLock = () => {
+        if (dbClosed) return;
+        dbClosed = true;
+        try {
+          if (inTransaction) {
+            inTransaction = false;
+            db.exec("COMMIT");
+          }
+        } finally {
+          db.close();
+        }
+      };
+
+      try {
+        db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE;");
+        inTransaction = true;
+
+        const record = spawnTelemetry(home, ["record"], rowText());
+        const status = spawnTelemetry(home, ["status"]);
+        spawned.push(record, status);
+
+        const releaseDone = new Promise<void>((resolveRelease, rejectRelease) => {
+          timer = setTimeout(() => {
+            try {
+              releaseLock();
+              resolveRelease();
+            } catch (error) {
+              rejectRelease(error);
+            }
+          }, 300);
+        });
+
+        const [, recordResult, statusResult] = await Promise.all([
+          releaseDone,
+          record.done,
+          status.done,
+        ]);
+        expect(recordResult.code, recordResult.stderr).toBe(0);
+        expect(recordResult.stderr).toBe("");
+        expect(statusResult.code, statusResult.stderr).toBe(0);
+        expect(statusResult.stderr).toBe("");
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        releaseLock();
+        for (const { child } of spawned) {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        }
+      }
+
+      expect(storedRows(home).map((row) => row["dispatch_key"])).toStrictEqual(["session-1"]);
+
+      const corruptHome = newHome();
+      const corruptFile = kitDbFile(corruptHome);
+      mkdirSync(dirname(corruptFile), { recursive: true, mode: 0o700 });
+      writeFileSync(corruptFile, "not a sqlite file");
+      const startedAt = performance.now();
+      const corrupt = telemetry(corruptHome, ["status"]);
+      const elapsedMs = performance.now() - startedAt;
+      expect(corrupt.status).not.toBe(0);
+      expect(elapsedMs).toBeLessThan(2_000);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });
